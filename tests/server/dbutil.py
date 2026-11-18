@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import uuid
 
 import psycopg
@@ -69,3 +70,25 @@ def make_job(conn: psycopg.Connection, *, kind: str = "ingest", status: str = "r
 
 def drop_job(conn: psycopg.Connection, job_id: str) -> None:
     conn.execute("delete from jobs where job_id = %s", (job_id,))
+
+
+def demo_sha256(demo_path) -> str:
+    """sha256 of the decompressed .dem (what `matches.dem_sha256` holds), cached per file."""
+    from pathlib import Path
+
+    return _demo_sha256(Path(demo_path))
+
+
+@functools.lru_cache(maxsize=8)
+def _demo_sha256(path) -> str:
+    from impactagent.parse.demo import demo_file
+
+    with demo_file(path) as (_plain, sha):
+        return sha
+
+
+def drop_demo_match(conn: psycopg.Connection, demo_path) -> str:
+    """Remove a match an earlier run (or the compose demo) left for this demo file."""
+    sha = demo_sha256(demo_path)
+    conn.execute("delete from matches where dem_sha256 = %s", (sha,))
+    return sha

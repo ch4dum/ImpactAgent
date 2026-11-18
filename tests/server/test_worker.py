@@ -77,6 +77,7 @@ def _job(pg, job_id: str) -> dict:
 
 def test_worker_ingests_a_demo_until_done(env, demo_path):
     worker, store, pg = env
+    dbutil.drop_demo_match(pg, demo_path)
     user = dbutil.make_user(pg, STEAM)
     job_id, ext = _queued_job(pg, user, store, demo_path)
     match_dem = None

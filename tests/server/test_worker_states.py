@@ -65,6 +65,7 @@ def _queued(store, pg, user: str, demo, ext=".dem.bz2", payload: bytes | None = 
 def test_finish_job_saying_stale_is_not_an_error(env, demo_path):
     """The job was reaped meanwhile: process returns stale and writes no job_errors."""
     worker, store, pg = env
+    dbutil.drop_demo_match(pg, demo_path)
     user = dbutil.make_user(pg, STEAM)
     job_id = _queued(store, pg, user, demo_path)
     try:
@@ -102,6 +103,7 @@ def test_missing_upload_is_input_and_fails_immediately(env):
 
 def test_parse_timeout_retries_once_then_fails_with_the_demo_in_failed(env, demo_path):
     worker, store, pg = env
+    dbutil.drop_demo_match(pg, demo_path)
     user = dbutil.make_user(pg, STEAM)
 
     def timeout(*args, **kwargs):
@@ -127,6 +129,7 @@ def test_parse_timeout_retries_once_then_fails_with_the_demo_in_failed(env, demo
 
 def test_exhausted_infra_job_moves_the_demo_to_failed(env, demo_path):
     worker, store, pg = env
+    dbutil.drop_demo_match(pg, demo_path)
     user = dbutil.make_user(pg, STEAM)
 
     def boom(*args, **kwargs):
