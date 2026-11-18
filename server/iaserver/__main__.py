@@ -20,7 +20,7 @@ def _cmd_bundle(args: argparse.Namespace) -> int:
     from iaserver.pipeline.bundle import write_bundle
     from iaserver.pipeline.run import run_match
 
-    b = run_match(args.demo, timeout=args.timeout or None)
+    b = run_match(args.demo, timeout=args.timeout or None, with_replay=not args.no_replay)
     out = Path(args.out or f"data/bundles/{_demo_stem(args.demo)}")
     m = write_bundle(b, out)
     for layer, info in m["layers"].items():
@@ -63,6 +63,8 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--out", help="default data/bundles/<demo stem>")
     b.add_argument("--timeout", type=float, default=PARSE_TIMEOUT_SECONDS,
                    help=f"parse timeout in s (default {PARSE_TIMEOUT_SECONDS}; 0 = none, parse in-process)")
+    b.add_argument("--no-replay", action="store_true",
+                   help="skip the 8 Hz replay layer (events / snapshot / derived only)")
     b.set_defaults(func=_cmd_bundle)
     r = sub.add_parser("recompute", help="bundle events/ + snapshot/ -> new derived/ (no demo needed)")
     r.add_argument("bundles", nargs="*", type=Path)

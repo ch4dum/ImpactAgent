@@ -22,6 +22,7 @@ from impactagent.parse.io import parsed_tables
 from impactagent.ratings.credit import build_rating_events, check_invariants, player_round_ratings
 from impactagent.ratings.wp_states import StateSnapshot, build_wp_states, read_state_snapshots, state_ticks_of
 
+from iaserver.pipeline.replay import Replay, build_replay
 from iaserver.pipeline.versions import components, pipeline_version
 
 METRIC_VALUE_COLUMNS = ["match_id", "steam_id", "metric_id", "scope", "value", "numerator", "denominator"]
@@ -47,6 +48,8 @@ class MatchBundle:
     timings: dict[str, float] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
     wp_stats: dict = field(default_factory=dict)
+    # 8 Hz replay track (replay/r{N}/); None when built with with_replay=False
+    replay: Replay | None = None
     # ParsedDemo fields that are not tables (kept in snapshot/header.json, p2)
     match_end_tick: int | None = None
     visibility_backend: str = ""
@@ -105,7 +108,7 @@ def derive(p, snap: StateSnapshot) -> tuple[dict[str, pd.DataFrame], dict, dict[
 
 
 def run_match(dem_path: str | Path, timeout: float | None = PARSE_TIMEOUT_SECONDS,
-              max_bytes: int | None = MAX_DEMO_BYTES) -> MatchBundle:
+              max_bytes: int | None = MAX_DEMO_BYTES, with_replay: bool = True) -> MatchBundle:
     """Raises DemoTooLargeError / ParseTimeoutError (from parse) or InvariantError."""
     path = Path(dem_path)
     if not path.exists():
@@ -120,6 +123,9 @@ def run_match(dem_path: str | Path, timeout: float | None = PARSE_TIMEOUT_SECOND
         t1 = time.perf_counter()
         snap = read_state_snapshots(plain, state_ticks_of(p))
         t["snapshot"] = time.perf_counter() - t1
+        t1 = time.perf_counter()
+        replay = build_replay(plain, p) if with_replay else None
+        t["replay"] = time.perf_counter() - t1
     p = replace(p, path=path)  # the temp .dem is gone; keep the original for messages
 
     derived, wp_stats, td = derive(p, snap)
@@ -129,7 +135,7 @@ def run_match(dem_path: str | Path, timeout: float | None = PARSE_TIMEOUT_SECOND
         source=path, sha256=p.sha256, map_name=p.map_name, tickrate=p.tickrate,
         client_build=p.client_build, rounds_played=len(p.rounds),
         events=parsed_tables(p), snapshot=snap, derived=derived,
-        versions=comps, pipeline_version=pipeline_version(comps),
+        versions=comps, pipeline_version=pipeline_version(comps), replay=replay,
         timings=t, warnings=list(p.warnings) + list(wp_stats.get("timer_warns", [])), wp_stats=wp_stats,
         match_end_tick=p.rounds.attrs.get("match_end_tick"), visibility_backend=p.visibility_backend,
         parse_warnings=list(p.warnings),

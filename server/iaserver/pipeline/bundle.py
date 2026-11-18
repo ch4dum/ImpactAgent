@@ -4,6 +4,7 @@ backend.md §3):
   manifest.json
   events/p{N}/{table}.parquet
   snapshot/p{N}/state_ticks.parquet, defuse_starts.parquet, cvars.parquet, header.json
+  replay/r{N}/meta.json, round_{NN}.parquet, bomb.parquet
   derived/{pipeline_version}/{table}.parquet
 
 Parquet `match_id` (wp_states, rating_events, …) = dem_sha256, the permanent key of a match
@@ -24,6 +25,7 @@ from impactagent.parse.demo import ParsedDemo
 from impactagent.parse.io import parquet_ready, read_table, write_tables
 from impactagent.ratings.wp_states import StateSnapshot
 
+from iaserver.pipeline.replay import REPLAY_VERSION, write_replay
 from iaserver.pipeline.run import MatchBundle, derive
 from iaserver.pipeline.versions import BUNDLE_FORMAT, components, pipeline_version
 
@@ -84,6 +86,8 @@ def write_bundle(b: MatchBundle, out_dir: str | Path) -> dict:
     layers["snapshot"] = {"prefix": f"snapshot/{pv}", "files": files}
 
     layers["derived"] = _write_derived(out, b.pipeline_version, b.derived)
+    if b.replay is not None:
+        layers["replay"] = write_replay(out, b.replay)
 
     manifest = {
         "bundle_format": BUNDLE_FORMAT,
@@ -94,6 +98,7 @@ def write_bundle(b: MatchBundle, out_dir: str | Path) -> dict:
         "client_build": b.client_build,
         "rounds_played": b.rounds_played,
         "pipeline_version": b.pipeline_version,
+        "replay_version": REPLAY_VERSION if b.replay is not None else None,
         "versions": b.versions,
         "layers": layers,
         "derived_history": [],
@@ -107,12 +112,18 @@ def write_bundle(b: MatchBundle, out_dir: str | Path) -> dict:
     return manifest
 
 
-def read_bundle(bundle_dir: str | Path) -> dict:
-    """-> {"manifest", "events": {table: df}, "snapshot": {...}, "derived": {table: df}}."""
+def read_bundle(bundle_dir: str | Path, layers: tuple[str, ...] | None = None) -> dict:
+    """-> {"manifest", "events": {table: df}, "snapshot": {...}, "derived": {table: df}}.
+
+    `layers`: only these layers are read (e.g. ("events", "snapshot") for recompute, which does
+    not need replay/ or the old derived/). None = every layer in the manifest.
+    """
     d = Path(bundle_dir)
     manifest = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
     out: dict = {"manifest": manifest}
     for layer, info in manifest["layers"].items():
+        if layers is not None and layer not in layers:
+            continue
         tables = {}
         for fname in info["files"]:
             f = d / info["prefix"] / fname
@@ -127,7 +138,7 @@ def read_bundle(bundle_dir: str | Path) -> dict:
 def load_inputs(bundle_dir: str | Path) -> tuple[ParsedDemo, StateSnapshot, dict]:
     """Rebuild the ParsedDemo + StateSnapshot of a bundle (events/ + snapshot/), without the demo.
     `path` points nowhere: any code that tries to open the demo fails."""
-    b = read_bundle(bundle_dir)
+    b = read_bundle(bundle_dir, layers=("events", "snapshot"))
     m, ev, sn = b["manifest"], b["events"], b["snapshot"]
     hdr = sn["header.json"]
     rounds = ev["rounds"]

@@ -17,7 +17,8 @@ from impactagent.ratings.wp_model import _MODEL_PATH
 # Bump by hand when the parser's tables / rules or the state snapshot change (events/, snapshot/).
 # p2 (2026-11-06): bool + None columns kept as nullable bool (p1 wrote them as strings), and
 # header.json gained match_end_tick / visibility_backend / parse_warnings.
-PARSE_VERSION = "p2"
+# p3 (2026-11-19): the bundle gained the 8 Hz replay layer (replay/r{N}/, backend.md §6.3).
+PARSE_VERSION = "p3"
 # Bump by hand when impact-spec credit rules change in code without a credit.yaml change.
 IMPACT_SPEC_REV = "is1"
 # Bundle layout (manifest format).
