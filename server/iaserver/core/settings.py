@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -46,7 +47,7 @@ class Settings(BaseSettings):
     # alternative). Empty = https://{account}.r2.cloudflarestorage.com.
     r2_endpoint: str = ""
     r2_region: str = "auto"
-    r2_url_style: str = "path"
+    r2_url_style: Literal["path", "vhost"] = "path"
     r2_presign_seconds: int = 900    # 15 minutes (backend.md §4)
     r2_incoming_ttl_days: int = 2    # lifecycle, backend.md §3
     r2_failed_ttl_days: int = 7
@@ -103,6 +104,11 @@ class Settings(BaseSettings):
     @property
     def r2_use_ssl(self) -> bool:
         return self.r2_endpoint_url.startswith("https://")
+
+    @property
+    def r2_addressing_style(self) -> str:
+        """boto3 spelling of `r2_url_style` (DuckDB says vhost, boto3 says virtual)."""
+        return "virtual" if self.r2_url_style == "vhost" else "path"
 
     @property
     def cookie_name(self) -> str:

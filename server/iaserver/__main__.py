@@ -75,10 +75,12 @@ def _cmd_worker(args: argparse.Namespace) -> int:
 
     worker = Worker()
     if args.once:
-        status = worker.run_once()
-        print(status or "no job")
+        print(worker.run_once() or "no job")
         return 0
-    worker.run_forever()
+    try:
+        worker.run_forever()
+    except KeyboardInterrupt:
+        worker.stop()
     return 0
 
 

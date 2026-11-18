@@ -4,6 +4,10 @@ The worker is the only component that touches the demo itself. It speaks to Post
 `worker_role` (only the job functions, backend.md §2.3) and to R2 through `R2Store`. Failures
 are classified into the three fault classes of §5.4 so the job gets retried (infra) or closed
 (input / ours) with a user-facing message.
+
+Lost jobs: if a heartbeat returns false the job was reaped and claimed by another worker, so
+this worker stops touching R2 / `job_errors` and lets `finish_job` / `fail_job` report `stale`
+(review R42).
 """
 
 from __future__ import annotations
@@ -45,13 +49,14 @@ class InputFailure(JobFailure):
     code = "bad_input"
 
 
-class InfraFailure(JobFailure):
-    fault = "infra"
-    code = "infra"
+class StaleJob(JobFailure):
+    """Another worker owns this job now: touch nothing (§5.2)."""
 
 
 def classify(exc: BaseException) -> tuple[str, str, str]:
     """-> (fault, code, message) for fail_job (§5.4)."""
+    if isinstance(exc, StaleJob):
+        return "infra", "stale", str(exc)
     if isinstance(exc, JobFailure):
         return exc.fault, exc.code, str(exc)
     if isinstance(exc, InvalidUpload):
@@ -71,13 +76,23 @@ def classify(exc: BaseException) -> tuple[str, str, str]:
     return "ours", type(exc).__name__, str(exc)
 
 
-class Heartbeat:
-    """Calls heartbeat_job every `interval` seconds while a job is running (§5.2)."""
+def is_stale(exc: BaseException) -> bool:
+    if isinstance(exc, StaleJob):
+        return True
+    return isinstance(exc, psycopg.errors.RaiseException) and "not running under worker" in str(exc)
 
-    def __init__(self, beat: Callable[[str], None], interval: float):
+
+class Heartbeat:
+    """Calls heartbeat_job every `interval` seconds while a job is running (§5.2).
+
+    `lost` flips when the job no longer belongs to this worker; the stage stays in the `stage`
+    column only, so the recompute `progress` (the target list) is never overwritten (R43)."""
+
+    def __init__(self, beat: Callable[[str], bool], interval: float):
         self._beat = beat
-        self.interval = max(1.0, float(interval))
-        self.stage = ""
+        self.interval = max(0.5, float(interval))
+        self.stage = "downloading"
+        self.lost = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -89,9 +104,18 @@ class Heartbeat:
     def _loop(self) -> None:
         while not self._stop.wait(self.interval):
             try:
-                self._beat(self.stage)
+                if not self._beat(self.stage):
+                    self.lost.set()
+                    return
             except Exception:  # noqa: BLE001 - a missed heartbeat must not kill the job
                 pass
+
+    def set_stage(self, stage: str) -> None:
+        self.stage = stage
+
+    def check(self) -> None:
+        if self.lost.is_set():
+            raise StaleJob("job was reaped and claimed by another worker")
 
     def stop(self) -> None:
         self._stop.set()
@@ -142,10 +166,10 @@ class Worker:
             job = rpc(conn, "claim_job", self.worker_id)
         return job if job and job.get("job_id") else None
 
-    def heartbeat(self, job_id: str, stage: str | None = None) -> None:
+    def heartbeat(self, job_id: str, stage: str | None = None) -> bool:
+        """-> False when this worker no longer holds the job."""
         with self.conn() as conn:
-            rpc(conn, "heartbeat_job", job_id, self.worker_id, stage,
-                Jsonb({"stage": stage}) if stage else None)
+            return bool(rpc(conn, "heartbeat_job", job_id, self.worker_id, stage))
 
     # ------------------------------------------------------------------ loop
     def run_once(self) -> str | None:
@@ -175,13 +199,10 @@ class Worker:
         job_id = str(job["job_id"])
         kind = job["kind"]
         self.log(f"job {job_id} kind={kind} attempt={job.get('attempts')}")
-
-        def beat(stage: str) -> None:
-            self.heartbeat(job_id, stage)
-
+        hb = Heartbeat(lambda stage: self.heartbeat(job_id, stage),
+                       self.settings.worker_heartbeat_seconds)
         try:
-            with Heartbeat(beat, self.settings.worker_heartbeat_seconds) as hb:
-                self._hb = hb
+            with hb:
                 with tempfile.TemporaryDirectory(prefix="ia-worker-") as tmp:
                     if kind == "ingest":
                         return self._ingest(job, Path(tmp), hb)
@@ -189,24 +210,28 @@ class Worker:
                         return self._recompute(job, Path(tmp), hb)
                     raise JobFailure(f"unknown job kind {kind}")
         except Exception as exc:  # noqa: BLE001 - every failure becomes a job state (§5.4)
-            return self._fail(job, exc)
-        finally:
-            self._hb = None
+            if is_stale(exc):
+                self.log("  stale: another worker owns this job now")
+                return "stale"
+            return self._fail(job, exc, hb)
 
     # ------------------------------------------------------------------ stages
     def _stage(self, hb: Heartbeat, stage: str) -> None:
-        hb.stage = stage
+        hb.set_stage(stage)
+        hb.check()
         self.log(f"  stage {stage}")
 
     def _ingest(self, job: dict, tmp: Path, hb: Heartbeat) -> str:
         job_id = str(job["job_id"])
         ext = job.get("ext") or ".dem"
         self._stage(hb, "downloading")
+        if not self.store.has_incoming(job_id, ext):
+            raise InputFailure("the uploaded file is not in storage")
         local = self.store.download_incoming(job_id, ext, tmp / f"upload{ext}")
 
         self._stage(hb, "verifying")
         if not local.is_file():
-            raise InputFailure("uploaded file is missing")
+            raise InputFailure("the uploaded file is missing")
         size = local.stat().st_size
         if job.get("declared_size") and size != int(job["declared_size"]):
             raise InputFailure(f"uploaded {size} bytes, declared {job['declared_size']}")
@@ -218,11 +243,12 @@ class Worker:
         with demo_file(local, MAX_DEMO_BYTES) as (plain, dem_sha):
             existing = self._match_for(dem_sha)
             if existing is not None:
-                # §5.3 match layer: the .dem is already in the library, so no parse is needed.
+                # §5.3 match layer: the .dem is already in the library, no parse needed.
                 self._stage(hb, "storing")
                 result = self._finish(job, {
                     "status": "duplicate",
                     "dem_sha256": dem_sha,
+                    "upload_sha256": upload_sha,
                     "versions": rows.versions_payload(components(), pipeline_version()),
                 })
                 self.store.delete_incoming(job_id)
@@ -239,6 +265,8 @@ class Worker:
         self.store.upload_bundle(bundle_dir, bundle.sha256)
         payload = rows.bundle_payload(manifest, bundle.events, bundle.derived,
                                       versions=bundle.versions)
+        payload["upload_sha256"] = upload_sha
+        payload["dem_sha256"] = bundle.sha256
         result = self._finish(job, payload)
         self.store.delete_incoming(job_id)
         return result["status"]
@@ -250,28 +278,30 @@ class Worker:
         if not targets:
             raise JobFailure("recompute job has no targets in progress")
 
+        done_targets: list[dict] = []
         version = None
-        artifacts: list[dict] = []
-        match_ids: list[str] = []
-        parse_version = targets[0].get("parse_version")
         for target in targets:
             dem_sha = target["dem_sha256"]
-            match_ids.append(target["match_id"])
             self._stage(hb, f"downloading {dem_sha[:8]}")
             bundle_dir = tmp / dem_sha
             self.store.download_bundle(dem_sha, bundle_dir, layers=("events", "snapshot"))
             self._stage(hb, f"computing {dem_sha[:8]}")
             manifest = recompute(bundle_dir)
-            version = manifest["pipeline_version"]
+            target_version = manifest["pipeline_version"]
+            version = target_version
             self._stage(hb, f"storing {dem_sha[:8]}")
             uploaded = self.store.upload_bundle(bundle_dir, dem_sha, layers=("derived",))
-            artifacts = rows.artifact_rows(
-                {"layers": {"derived": uploaded["manifest"]["layers"]["derived"]}})
+            done_targets.append({
+                "match_id": target["match_id"],
+                "version": target_version,
+                "artifacts": rows.artifact_rows(
+                    {"layers": {"derived": uploaded["manifest"]["layers"]["derived"]}}),
+            })
 
+        parse_version = targets[0].get("parse_version")
         return self._finish(job, {
-            "match_ids": match_ids,
+            "targets": done_targets,
             "version": version,
-            "artifacts": artifacts,
             "versions": rows.versions_payload(components(parse_version=parse_version), version),
         })["status"]
 
@@ -284,47 +314,48 @@ class Worker:
         with self.conn() as conn:
             return rpc(conn, "finish_job", str(job["job_id"]), self.worker_id, Jsonb(payload))
 
-    def _record_error(self, job: dict, fault: str, code: str, message: str,
-                      trace: str) -> None:
+    def _record_error(self, job: dict, stage: str | None, fault: str, code: str,
+                      message: str, trace: str) -> None:
         try:
             with self.conn() as conn:
                 conn.execute(
                     """insert into job_errors (job_id, attempt, stage, worker_id,
                                                pipeline_version, error_code, message, traceback)
                        values (%s, %s, %s, %s, %s, %s, %s, %s)""",
-                    (job["job_id"], job.get("attempts"), job.get("stage"), self.worker_id,
+                    (job["job_id"], job.get("attempts"), stage, self.worker_id,
                      self.version, code, message[:2000], trace[-8000:]),
                 )
         except Exception as exc:  # noqa: BLE001 - never let logging hide the real failure
             self.log(f"  cannot record job_errors: {type(exc).__name__}: {exc}")
 
-    def _fail(self, job: dict, exc: BaseException) -> str:
+    def _fail(self, job: dict, exc: BaseException, hb: Heartbeat) -> str:
         fault, code, message = classify(exc)
-        self.log(f"  FAILED ({fault}/{code}): {message}")
-        self._record_error(job, fault, code, message, traceback.format_exc())
-        if job["kind"] == "ingest" and fault != "infra":
+        self.log(f"  FAILED ({fault}/{code}) at {hb.stage}: {message}")
+
+        # §5.4: a parse timeout gets exactly one retry; a missing upload is permanent.
+        retry = True
+        if code == "parse_timeout" and int(job.get("attempts") or 0) >= 2:
+            retry = False
+        if code in ("bad_input", "upload_missing", "demo_too_large"):
+            retry = False
+
+        with self.conn() as conn:
+            result = rpc(conn, "fail_job", str(job["job_id"]), self.worker_id, fault, code,
+                         message[:2000], retry)
+        status = result.get("status")
+        if status == "stale":
+            self.log("  stale: fail ignored")
+            return "stale"
+
+        self._record_error(job, hb.stage, fault, code, message, traceback.format_exc())
+        if status == "failed" and job["kind"] == "ingest":
+            # §5.5: only a permanently failed job keeps its demo, in failed/{job}/.
             ext = job.get("ext") or ".dem"
             try:
                 self.store.move_to_failed(str(job["job_id"]), ext, {
                     "code": code, "fault": fault, "message": message[:2000],
-                    "stage": job.get("stage"), "pipeline_version": self.version,
+                    "stage": hb.stage, "pipeline_version": self.version,
                 })
             except R2Error as move_exc:
                 self.log(f"  cannot move the demo to failed/: {move_exc}")
-        with self.conn() as conn:
-            result = rpc(conn, "fail_job", str(job["job_id"]), self.worker_id, fault, code,
-                         message[:2000])
-        return result.get("status", "failed")
-
-
-def main(once: bool = False) -> int:
-    worker = Worker()
-    if once:
-        status = worker.run_once()
-        print(status or "no job")
-        return 0
-    try:
-        worker.run_forever()
-    except KeyboardInterrupt:
-        worker.stop()
-    return 0
+        return status or "failed"

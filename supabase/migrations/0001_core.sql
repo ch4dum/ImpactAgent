@@ -496,11 +496,14 @@ begin
          where match_id = v_match_id;
 
     elsif j.kind = 'recompute' then
-        for v_mid in select * from jsonb_array_elements(coalesce(p_payload -> 'match_ids', '[]'::jsonb))
+        -- targets: [{"match_id": …, "version": …, "artifacts": [{layer, version, r2_prefix, bytes, files}]}]
+        for v_mid in select * from jsonb_array_elements(coalesce(p_payload -> 'targets', '[]'::jsonb))
         loop
-            v_match_id := (v_mid #>> '{}')::uuid;
-            update matches set pipeline_version = p_payload ->> 'version' where match_id = v_match_id;
-            for r in select * from jsonb_array_elements(coalesce(p_payload -> 'artifacts', '[]'::jsonb))
+            v_match_id := (v_mid ->> 'match_id')::uuid;
+            if v_mid ->> 'version' is not null then
+                update matches set pipeline_version = v_mid ->> 'version' where match_id = v_match_id;
+            end if;
+            for r in select * from jsonb_array_elements(coalesce(v_mid -> 'artifacts', '[]'::jsonb))
             loop
                 insert into match_artifacts (match_id, layer, version, r2_prefix, bytes, files)
                 values (v_match_id, (r ->> 'layer')::artifact_layer, r ->> 'version',
@@ -527,7 +530,9 @@ begin
 
     update jobs
        set status = v_status::job_status, stage = null, finished_at = now(), updated_at = now(),
-           match_id = coalesce(v_match_id, match_id), progress = null
+           match_id = coalesce(v_match_id, match_id), progress = null,
+           upload_sha256 = coalesce(p_payload ->> 'upload_sha256', upload_sha256),
+           dem_sha256 = coalesce(p_payload ->> 'dem_sha256', dem_sha256)
      where job_id = p_job_id;
 
     update workers set status = 'idle', current_job_id = null, heartbeat_at = now()
@@ -538,8 +543,11 @@ end
 $$;
 
 -- fail_job: retry only transient infra faults, with the 1 / 5 / 30 minute backoff of §5.4.
+-- `p_retry = false` closes the job as failed even when attempts are left (e.g. a parse timeout
+-- gets exactly one retry, §5.4).
 create or replace function fail_job(
-    p_job_id uuid, p_worker_id text, p_fault job_fault, p_error_code text, p_error_message text
+    p_job_id uuid, p_worker_id text, p_fault job_fault, p_error_code text, p_error_message text,
+    p_retry boolean default true
 ) returns jsonb
 language plpgsql security definer set search_path = public
 as $$
@@ -558,7 +566,7 @@ begin
         return jsonb_build_object('status', 'stale');
     end if;
 
-    if p_fault = 'infra' and j.attempts < j.max_attempts then
+    if p_retry and p_fault = 'infra' and j.attempts < j.max_attempts then
         v_status := 'retry_wait';
         v_wait := (array[1, 5, 30])[least(greatest(j.attempts, 1), 3)] * interval '1 minute';
     else
@@ -685,7 +693,7 @@ revoke execute on function
     public.claim_job(text),
     public.heartbeat_job(uuid, text, text, jsonb),
     public.finish_job(uuid, text, jsonb),
-    public.fail_job(uuid, text, job_fault, text, text),
+    public.fail_job(uuid, text, job_fault, text, text, boolean),
     public.reap_jobs(),
     public.retry_job(uuid),
     public.upload_quota_left(uuid, int),
@@ -697,7 +705,7 @@ grant execute on function
     public.claim_job(text),
     public.heartbeat_job(uuid, text, text, jsonb),
     public.finish_job(uuid, text, jsonb),
-    public.fail_job(uuid, text, job_fault, text, text),
+    public.fail_job(uuid, text, job_fault, text, text, boolean),
     public.match_by_dem(text)
   to worker_role;
 

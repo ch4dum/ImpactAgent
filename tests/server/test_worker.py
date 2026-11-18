@@ -15,9 +15,10 @@ from pathlib import Path
 import pytest
 
 from iaserver.core.db import open_pool, rpc, set_role
-from iaserver.core.r2 import R2Store, r2_available
+from iaserver.core.r2 import R2Store, sha256_file
 from iaserver.pipeline.run import InvariantError
 from iaserver.worker.main import Worker
+from tests.server.conftest import r2_test_target
 
 from . import dbutil
 
@@ -40,7 +41,7 @@ def demo_path():
 
 @pytest.fixture()
 def env(settings, pg):
-    ok, why = r2_available(settings)
+    ok, why = r2_test_target(settings)
     if not ok:
         pytest.skip(f"R2 not available: {why}")
     prefix = f"test/pytest-worker-{uuid.uuid4().hex[:8]}"
@@ -87,6 +88,8 @@ def test_worker_ingests_a_demo_until_done(env, demo_path):
 
         match = pg.execute("select * from matches where match_id = %s", (job["match_id"],)).fetchone()
         match_dem = match["dem_sha256"]
+        assert job["dem_sha256"] == match_dem
+        assert job["upload_sha256"] == sha256_file(demo_path)
         assert match["rounds_played"] > 0 and match["map"].startswith("de_")
         assert pg.execute("select count(*) as n from match_players where match_id = %s",
                           (job["match_id"],)).fetchone()["n"] == 10
@@ -134,7 +137,12 @@ def test_invariant_error_is_ours_and_the_demo_is_kept(env, demo_path):
         job = _job(pg, job_id)
         assert job["status"] == "failed" and job["fault"] == "ours"
         assert job["error_code"] == "invariant"
+        errors = pg.execute("select * from job_errors where job_id = %s order by id desc",
+                            (job_id,)).fetchall()
+        assert errors[0]["error_code"] == "invariant"
+        assert errors[0]["stage"] == "parsing"
         assert store.head(store.failed_key(job_id, ext)) is not None
+        assert store.get_json(store.key("failed", job_id, "error.json"))["stage"] == "parsing"
     finally:
         worker.run_match_fn = original
         dbutil.drop_job(pg, job_id)
@@ -168,6 +176,48 @@ def test_second_upload_of_the_same_demo_is_duplicate(env, demo_path):
         dbutil.drop_user(pg, user)
 
 
+def test_stale_job_does_not_touch_the_demo_or_errors(env, demo_path):
+    """Worker A's job was reaped and claimed by B: A must leave R2 and job_errors alone."""
+    worker, store, pg = env
+    user = dbutil.make_user(pg, STEAM)
+    job_id, ext = _queued_job(pg, user, store, demo_path)
+    try:
+        job = worker.claim()
+        assert job is not None
+        pg.execute("update jobs set locked_by = 'other-worker' where job_id = %s", (job_id,))
+        status = worker.process(job)
+        assert status == "stale"
+        assert _job(pg, job_id)["status"] == "running"
+        assert store.has_incoming(job_id, ext)
+        assert not store.head(store.failed_key(job_id, ext))
+        assert pg.execute("select count(*) as n from job_errors where job_id = %s",
+                          (job_id,)).fetchone()["n"] == 0
+    finally:
+        dbutil.drop_job(pg, job_id)
+        dbutil.drop_user(pg, user)
+
+
+def test_match_by_dem_finds_an_existing_match_only_for_the_worker(env, demo_path):
+    worker, store, pg = env
+    user = dbutil.make_user(pg, STEAM)
+    job_id, ext = _queued_job(pg, user, store, demo_path)
+    match_dem = None
+    try:
+        assert worker.run_once() == "done"
+        job = _job(pg, job_id)
+        match_dem = job["dem_sha256"]
+        with worker.conn() as conn:
+            found = rpc(conn, "match_by_dem", match_dem)
+            missing = rpc(conn, "match_by_dem", "f" * 64)
+        assert found and str(found["match_id"]) == str(job["match_id"])
+        assert missing is None
+    finally:
+        dbutil.drop_job(pg, job_id)
+        if match_dem:
+            dbutil.drop_match(pg, match_dem)
+        dbutil.drop_user(pg, user)
+
+
 def test_reaper_requeues_a_silent_job_and_fails_after_max_attempts(pg):
     user = dbutil.make_user(pg, STEAM)
     job_id = dbutil.make_job(pg, status="running", worker=WORKER_ID, user_id=user)
@@ -194,10 +244,3 @@ def test_reaper_requeues_a_silent_job_and_fails_after_max_attempts(pg):
         dbutil.drop_job(pg, job_id)
         dbutil.drop_job(pg, other)
         dbutil.drop_user(pg, user)
-
-
-def test_match_by_dem_is_visible_to_the_worker_only(env, demo_path):
-    worker, store, pg = env
-    with worker.conn() as conn:
-        missing = rpc(conn, "match_by_dem", "f" * 64)
-    assert missing is None

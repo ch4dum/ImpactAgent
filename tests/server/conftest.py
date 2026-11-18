@@ -73,3 +73,25 @@ def worker_conn(pg):
 def env_has(name: str) -> bool:
     value = os.environ.get(name, "")
     return bool(value) and "review-disabled" not in value
+
+
+# Hosts the R2 tests may write to without an explicit opt-in: a local MinIO / LocalStack, or
+# the compose `minio` service. The real Cloudflare bucket is only used with IA_TEST_REAL_R2=1
+# (review R39); everything a test writes still goes under a `test/…` prefix and is deleted.
+LOCAL_S3_HOSTS = {"127.0.0.1", "localhost", "::1", "minio", "localstack", "s3"}
+
+
+def r2_test_target(settings) -> tuple[bool, str]:
+    from iaserver.core.r2 import r2_available
+
+    if os.environ.get("IA_TEST_REAL_R2") == "1":
+        pass
+    else:
+        host = ""
+        if settings.r2_endpoint:
+            host = settings.r2_endpoint.split("://", 1)[-1].split("/", 1)[0]
+        host = host.split(":")[0].lower()
+        if host not in LOCAL_S3_HOSTS:
+            return False, ("set R2_ENDPOINT to a local MinIO / LocalStack, or IA_TEST_REAL_R2=1 "
+                           "for the R2 dev bucket")
+    return r2_available(settings)

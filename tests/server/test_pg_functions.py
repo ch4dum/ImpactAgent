@@ -50,6 +50,7 @@ def test_anon_and_authenticated_cannot_call_worker_functions(pg):
             ("register_worker", (WORKER, "host", "v1")),
             ("retry_job", (str(uuid.uuid4()),)),
             ("upload_quota_left", (str(uuid.uuid4()), 10)),
+            ("match_by_dem", ("f" * 64,)),
             ("reap_jobs", ()),
         ]:
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
@@ -86,6 +87,7 @@ def test_api_role_cannot_run_worker_functions(pg):
         ("finish_job", (str(uuid.uuid4()), WORKER, Jsonb({}))),
         ("fail_job", (str(uuid.uuid4()), WORKER, "ours", "x", "x")),
         ("register_worker", (WORKER, "host", "v1")),
+        ("match_by_dem", ("f" * 64,)),
     ]:
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             _call_as(pg, "api_role", fn, *params)

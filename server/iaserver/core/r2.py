@@ -124,7 +124,7 @@ class R2Store:
                 region_name=s.r2_region,
                 config=Config(signature_version="s3v4", retries={"max_attempts": 3},
                               max_pool_connections=16,
-                              s3={"addressing_style": s.r2_url_style}),
+                              s3={"addressing_style": s.r2_addressing_style}),
             )
         return self._client
 

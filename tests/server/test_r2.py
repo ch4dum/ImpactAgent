@@ -23,16 +23,16 @@ from iaserver.core.r2 import (
     R2Store,
     check_magic,
     extension_of,
-    r2_available,
     sha256_file,
 )
+from tests.server.conftest import r2_test_target
 
 pytestmark = [pytest.mark.integration, pytest.mark.r2]
 
 
 @pytest.fixture()
 def store(settings):
-    ok, why = r2_available(settings)
+    ok, why = r2_test_target(settings)
     if not ok:
         pytest.skip(f"R2 not available: {why}")
     prefix = f"test/pytest-{uuid.uuid4().hex[:12]}"
@@ -269,4 +269,20 @@ def test_endpoint_override_and_ssl_flag(settings):
     https = settings.model_copy(update={"r2_endpoint": "https://minio.example.com/"})
     assert https.r2_endpoint_url == "https://minio.example.com"
     assert https.r2_use_ssl is True
+
+
+def test_url_style_maps_to_the_same_option_in_both_libraries(settings):
+    """DuckDB says vhost, boto3 says virtual; one setting must reach both (review R40)."""
+    for style, duck, boto in [("path", "path", "path"), ("vhost", "vhost", "virtual")]:
+        s = settings.model_copy(update={"r2_url_style": style})
+        reader = ParquetReader(R2Store(settings=s, client=object()), s)
+        con = reader._connect()
+        try:
+            value = con.execute(
+                "select secret_string from duckdb_secrets() where name = 'ia_r2'").fetchone()
+        finally:
+            con.close()
+        assert value is not None
+        assert s.r2_url_style == duck
+        assert s.r2_addressing_style == boto
 
