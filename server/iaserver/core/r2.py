@@ -89,11 +89,13 @@ class StoredObject:
 
 
 def r2_available(settings: Settings | None = None) -> tuple[bool, str]:
-    """(usable?, reason). Tests skip instead of failing when R2 credentials are absent."""
+    """(usable?, reason). Tests skip instead of failing when R2 credentials are absent.
+    With R2_ENDPOINT set (MinIO) the account id is not needed (review R33)."""
     s = settings or get_settings()
-    if not (s.r2_account_id and s.r2_access_key_id.get_secret_value()
-            and s.r2_secret_access_key.get_secret_value()):
+    if not (s.r2_access_key_id.get_secret_value() and s.r2_secret_access_key.get_secret_value()):
         return False, "R2 credentials are not set"
+    if not s.r2_endpoint and not s.r2_account_id:
+        return False, "neither R2_ACCOUNT_ID nor R2_ENDPOINT is set"
     try:
         R2Store(settings=s).head_bucket()
         return True, "ok"
@@ -119,9 +121,10 @@ class R2Store:
                 endpoint_url=s.r2_endpoint_url,
                 aws_access_key_id=s.r2_access_key_id.get_secret_value(),
                 aws_secret_access_key=s.r2_secret_access_key.get_secret_value(),
-                region_name="auto",
+                region_name=s.r2_region,
                 config=Config(signature_version="s3v4", retries={"max_attempts": 3},
-                              max_pool_connections=16),
+                              max_pool_connections=16,
+                              s3={"addressing_style": s.r2_url_style}),
             )
         return self._client
 
@@ -294,10 +297,17 @@ class R2Store:
 
     def restore_failed(self, job_id: str) -> str | None:
         """failed/{job}/upload.* -> incoming/{job}/upload.* for an admin retry (§5.6).
-        Keeps failed/{job}/error.json so the history stays visible."""
+        Idempotent: a second call returns the incoming key that already exists. Keeps
+        failed/{job}/error.json so the history stays visible."""
         uploads = [o for o in self.list(self.key("failed", job_id))
                    if Path(o.key).name.startswith("upload")]
+        if len(uploads) > 1:
+            raise R2Error(f"restore_failed: {len(uploads)} uploads under failed/{job_id}, "
+                          f"keeping only one is ambiguous")
         if not uploads:
+            for ext in EXTENSIONS:
+                if self.has_incoming(job_id, ext):
+                    return self.incoming_key(job_id, ext)
             return None
         src = uploads[0]
         name = Path(src.key).name
@@ -324,12 +334,23 @@ class R2Store:
                       *, verify: bool = True, layers: tuple[str, ...] | None = None) -> dict:
         """Upload every file of a local bundle (or only `layers`), checking it against
         manifest.json first. manifest.json is written last, so a half-finished upload is never
-        readable. `dem_sha256` must be the manifest's own match key."""
+        readable; when only some layers are uploaded, every skipped layer must already be on
+        R2 or the manifest would point at missing files (review R35)."""
         d = Path(bundle_dir)
         manifest = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
         if manifest.get("dem_sha256") != dem_sha256:
             raise ManifestMismatch(f"manifest dem_sha256 {manifest.get('dem_sha256')} != {dem_sha256}")
         prefix = self.bundle_prefix(dem_sha256)
+        if layers is not None:
+            remote = {o.key for o in self.list(prefix + "/")}
+            expected = {f"{prefix}/{info['prefix']}/{name}"
+                        for name, info in ((n, i) for n, i in manifest["layers"].items()
+                                           if n not in layers)
+                        for name in info["files"]}
+            missing = sorted(expected - remote)
+            if missing:
+                raise ManifestMismatch(f"{len(missing)} files of the other layers are not on R2 "
+                                       f"yet, e.g. {missing[:3]}")
         uploaded = 0
         total = 0
         for layer, info in manifest["layers"].items():

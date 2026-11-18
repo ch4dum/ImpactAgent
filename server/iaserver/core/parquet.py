@@ -4,8 +4,11 @@ The event / derived tables of a match live in `matches/{dem_sha256}/` in the buc
 reads them through DuckDB's httpfs S3 client, so filters run next to the storage instead of
 downloading whole tables. A bounded LRU keeps the last few results for the pages.
 
-Paths are validated here, not only quoted: DuckDB expands globs in `read_parquet`, so a value
-coming from a URL (`dem_sha256=*`) could otherwise read every match's table (§9 privacy).
+* S3 credentials go into a DuckDB `SECRET`, which lives in the database and therefore applies
+  to every cursor; each call gets its own cursor, so requests do not queue behind each other
+  (review R34). Only the cache is behind a lock.
+* Paths are validated here, not only quoted: DuckDB expands globs in `read_parquet`, so a value
+  coming from a URL (`dem_sha256=*`) could otherwise read every match's table (§9 privacy).
 """
 
 from __future__ import annotations
@@ -22,7 +25,9 @@ from iaserver.core.settings import Settings, get_settings
 
 CACHE_MAX = 32
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-LAYER_RE = re.compile(r"^(events|snapshot|replay)/[A-Za-z0-9._-]+$|^derived/[A-Za-z0-9._-]+$")
+# backend.md §3: events/ + snapshot/ are p{N}, replay is r{N}, derived is a pipeline_version.
+PIPELINE_VERSION = r"p\d+-m[0-9a-f]{8}-wp\d+-c[0-9a-f]{8}-is\d+"
+LAYER_RE = re.compile(rf"^(?:(?:events|snapshot)/p\d+|replay/r\d+|derived/{PIPELINE_VERSION})$")
 # Table names a bundle can contain (backend.md §3, §2.2). Anything else is rejected.
 KNOWN_TABLES = frozenset({
     "blinds", "bomb", "damages", "death_inventory", "detonations", "engagements", "grenades",
@@ -59,28 +64,19 @@ class ParquetReader:
         except duckdb.Error as exc:
             raise ParquetError(f"duckdb httpfs: {exc}") from exc
         s = self.settings
-        for name, value in (
-            ("s3_endpoint", s.r2_endpoint_host),
-            ("s3_region", s.r2_region),
-            ("s3_url_style", s.r2_url_style),
-            ("s3_use_ssl", "true" if s.r2_use_ssl else "false"),
-            ("s3_access_key_id", s.r2_access_key_id.get_secret_value()),
-            ("s3_secret_access_key", s.r2_secret_access_key.get_secret_value()),
-        ):
-            con.execute(f"set {name} = {_lit(value)}")
+        con.execute(
+            "create or replace secret ia_r2 (type s3, "
+            f"key_id {_lit(s.r2_access_key_id.get_secret_value())}, "
+            f"secret {_lit(s.r2_secret_access_key.get_secret_value())}, "
+            f"region {_lit(s.r2_region)}, endpoint {_lit(s.r2_endpoint_host)}, "
+            f"url_style {_lit(s.r2_url_style)}, use_ssl {'true' if s.r2_use_ssl else 'false'})")
         return con
 
-    def _run(self, sql: str, *, fetch: str = "df"):
-        """Run one statement on the shared connection.
-
-        DuckDB settings live on the connection object and `con.cursor()` starts a fresh one
-        without the S3 credentials, so queries are serialised behind the lock instead of using
-        cursors (review R27). Inside the lock the statement is executed *and* fetched."""
+    def _cursor(self) -> duckdb.DuckDBPyConnection:
         with self._lock:
             if self._con is None:
                 self._con = self._connect()
-            cur = self._con.execute(sql)
-            return cur.fetch_df() if fetch == "df" else cur.fetchone()[0]
+            return self._con.cursor()
 
     def close(self) -> None:
         with self._lock:
@@ -105,12 +101,13 @@ class ParquetReader:
         """The whole table as a DataFrame; cached (bounded LRU, copies on the way out)."""
         url = self.url(dem_sha256, prefix, table)
         cache_key = (dem_sha256, prefix, table)
-        with self._lock:  # the cache check is cheap; the query runs under the same lock
+        with self._lock:
             if cache_key in self._cache:
                 self._cache.move_to_end(cache_key)
                 return self._cache[cache_key].copy()
         try:
-            df = self._run(f"select * from read_parquet({_lit(url)})")
+            df = self._cursor().execute(
+                f"select * from read_parquet({_lit(url)})").fetch_df()
         except duckdb.Error as exc:
             raise ParquetError(f"read {url}: {exc}") from exc
         with self._lock:
@@ -123,6 +120,7 @@ class ParquetReader:
     def count(self, dem_sha256: str, prefix: str, table: str) -> int:
         url = self.url(dem_sha256, prefix, table)
         try:
-            return int(self._run(f"select count(*) from read_parquet({_lit(url)})", fetch="one"))
+            return int(self._cursor().execute(
+                f"select count(*) from read_parquet({_lit(url)})").fetchone()[0])
         except duckdb.Error as exc:
             raise ParquetError(f"count {url}: {exc}") from exc

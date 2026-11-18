@@ -19,6 +19,7 @@ from iaserver.core.parquet import ParquetError, ParquetReader
 from iaserver.core.r2 import (
     InvalidUpload,
     ManifestMismatch,
+    R2Error,
     R2Store,
     check_magic,
     extension_of,
@@ -167,7 +168,22 @@ def test_incoming_move_to_failed_and_restore(store):
     assert store.has_incoming(job_id, ".dem")
     assert store.head(failed_key) is None
 
+    # idempotent: a retried admin retry finds the file already back in incoming/
+    assert store.restore_failed(job_id) == restored
+
     store.delete_incoming(job_id)
+    store.delete_prefix(store.key("failed", job_id) + "/")
+
+
+def test_failed_helpers_reject_unknown_or_missing_uploads(store):
+    job_id = str(uuid.uuid4())
+    with pytest.raises(R2Error):
+        store.move_to_failed(job_id, ".dem", {"code": "x"})
+
+    store.put_bytes(store.failed_key(job_id, ".zip"), b"not a demo")
+    with pytest.raises(R2Error):
+        store.restore_failed(job_id)
+    assert store.restore_failed(str(uuid.uuid4())) is None
     store.delete_prefix(store.key("failed", job_id) + "/")
 
 
@@ -215,16 +231,31 @@ def test_lifecycle_rules_match_the_documented_windows(settings):
     assert all(r["Status"] == "Enabled" for r in rules)
 
 
+def test_bundle_layer_only_upload_needs_the_other_layers(store, bundle_dir):
+    """recompute uploads only derived/ but writes the whole manifest (review R35)."""
+    manifest = json.loads((bundle_dir / "manifest.json").read_text(encoding="utf-8"))
+    dem_sha = manifest["dem_sha256"]
+    with pytest.raises(ManifestMismatch):
+        store.upload_bundle(bundle_dir, dem_sha, layers=("derived",))
+
+    store.upload_bundle(bundle_dir, dem_sha)
+    summary = store.upload_bundle(bundle_dir, dem_sha, layers=("derived",))
+    assert summary["files"] == len(manifest["layers"]["derived"]["files"])
+    remote = store.bundle_manifest(dem_sha)
+    assert set(remote["layers"]) == set(manifest["layers"])
+
+
 def test_parquet_paths_are_validated(settings):
-    """Globs or unknown tables in a URL must not reach DuckDB (review R28)."""
+    """Globs or unknown tables in a URL must not reach DuckDB (review R28, R37)."""
     store = R2Store(settings=settings, client=object())
     reader = ParquetReader(store, settings)
     sha = "a" * 64
-    assert reader.url(sha, "derived/p2-m1234-wp2-c5678-is1", "rating_events").endswith(
-        "/derived/p2-m1234-wp2-c5678-is1/rating_events.parquet")
+    assert reader.url(sha, "derived/p2-m36c70e68-wp2-c0ba4dc37-is1", "rating_events").endswith(
+        "/derived/p2-m36c70e68-wp2-c0ba4dc37-is1/rating_events.parquet")
     for bad in [("*", "events/p2", "kills"), (sha, "events/*", "kills"),
-                (sha, "events/p2", "../../etc/passwd"), (sha, "derived/p2", "secrets"),
-                (sha, "replay/r2", "round_01")]:
+                (sha, "events/..", "kills"), (sha, "derived/p2", "secrets"),
+                (sha, "derived/p2-m123-wp2-c0ba4dc37-is1", "rating_events"),
+                (sha, "events/p2", "../../etc/passwd"), (sha, "replay/r2", "round_01")]:
         with pytest.raises(ValueError):
             reader.url(*bad)
 
