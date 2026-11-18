@@ -98,6 +98,11 @@ def test_download_detects_remote_corruption(store, bundle_dir, tmp_path):
         store.download_bundle(dem_sha, tmp_path / "corrupt")
 
 
+def test_upload_rejects_a_manifest_for_another_match(store, bundle_dir):
+    with pytest.raises(ManifestMismatch):
+        store.upload_bundle(bundle_dir, "0" * 64)
+
+
 def test_presigned_put_accepts_exactly_the_declared_size(store):
     key = store.key("incoming", "pytest-presign", "upload.bin")
     body = b"hello world"
@@ -153,6 +158,10 @@ def test_incoming_move_to_failed_and_restore(store):
     error = store.get_json(store.key("failed", job_id, "error.json"))
     assert error["code"] == "invariant"
 
+    # idempotent: a retried move (worker died after the copy) does not blow up
+    assert store.move_to_failed(job_id, ".dem", {"code": "invariant", "stage": "computing"}) \
+        == failed_key
+
     restored = store.restore_failed(job_id)
     assert restored == store.incoming_key(job_id, ".dem")
     assert store.has_incoming(job_id, ".dem")
@@ -162,11 +171,71 @@ def test_incoming_move_to_failed_and_restore(store):
     store.delete_prefix(store.key("failed", job_id) + "/")
 
 
-def test_lifecycle_rules_match_the_documented_windows(store):
+def test_parquet_reader_is_thread_safe(store, bundle_dir):
+    """The API calls the reader from FastAPI's threadpool (review R27)."""
+    import threading
+
+    manifest = json.loads((bundle_dir / "manifest.json").read_text(encoding="utf-8"))
+    dem_sha, pv = manifest["dem_sha256"], manifest["pipeline_version"]
+    store.upload_bundle(bundle_dir, dem_sha)
+    reader = ParquetReader(store, store.settings)
+    try:
+        warm = reader.read(dem_sha, f"derived/{pv}", "rating_events")
+        results: list[int] = []
+        errors: list[BaseException] = []
+
+        def work():
+            try:
+                for _ in range(3):
+                    results.append(len(reader.read(dem_sha, f"derived/{pv}", "rating_events")))
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=work) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert not errors
+        assert results and set(results) == {len(warm)}
+    finally:
+        reader.close()
+
+
+def test_lifecycle_rules_match_the_documented_windows(settings):
+    """Offline: no bucket needed, the rules are pure (review R29)."""
+    store = R2Store(settings=settings.model_copy(update={"r2_key_prefix": "test/x"}),
+                    client=object())
     rules = store.lifecycle_rules()
     by_id = {r["ID"]: r for r in rules}
-    assert by_id["ia-incoming-expire"]["Filter"]["Prefix"].endswith("/incoming/")
+    assert by_id["ia-incoming-expire"]["Filter"]["Prefix"] == "test/x/incoming/"
     assert by_id["ia-incoming-expire"]["Expiration"]["Days"] == 2
-    assert by_id["ia-failed-expire"]["Filter"]["Prefix"].endswith("/failed/")
+    assert by_id["ia-failed-expire"]["Filter"]["Prefix"] == "test/x/failed/"
     assert by_id["ia-failed-expire"]["Expiration"]["Days"] == 7
     assert all(r["Status"] == "Enabled" for r in rules)
+
+
+def test_parquet_paths_are_validated(settings):
+    """Globs or unknown tables in a URL must not reach DuckDB (review R28)."""
+    store = R2Store(settings=settings, client=object())
+    reader = ParquetReader(store, settings)
+    sha = "a" * 64
+    assert reader.url(sha, "derived/p2-m1234-wp2-c5678-is1", "rating_events").endswith(
+        "/derived/p2-m1234-wp2-c5678-is1/rating_events.parquet")
+    for bad in [("*", "events/p2", "kills"), (sha, "events/*", "kills"),
+                (sha, "events/p2", "../../etc/passwd"), (sha, "derived/p2", "secrets"),
+                (sha, "replay/r2", "round_01")]:
+        with pytest.raises(ValueError):
+            reader.url(*bad)
+
+
+def test_endpoint_override_and_ssl_flag(settings):
+    """A MinIO endpoint can replace R2 for local tests (backend.md §11, review R29)."""
+    http = settings.model_copy(update={"r2_endpoint": "http://localhost:9000"})
+    assert http.r2_endpoint_url == "http://localhost:9000"
+    assert http.r2_endpoint_host == "localhost:9000"
+    assert http.r2_use_ssl is False
+    https = settings.model_copy(update={"r2_endpoint": "https://minio.example.com/"})
+    assert https.r2_endpoint_url == "https://minio.example.com"
+    assert https.r2_use_ssl is True
+

@@ -135,7 +135,7 @@ class R2Store:
     def head_bucket(self) -> None:
         try:
             self.client.head_bucket(Bucket=self.bucket)
-        except ClientError as exc:
+        except (ClientError, BotoCoreError) as exc:
             raise R2Error(f"bucket {self.bucket}: {exc}") from exc
 
     # ------------------------------------------------------------------ objects
@@ -173,7 +173,7 @@ class R2Store:
     def get_bytes(self, key: str) -> bytes:
         try:
             return self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read()
-        except ClientError as exc:
+        except (ClientError, BotoCoreError) as exc:
             raise R2Error(f"get {key}: {exc}") from exc
 
     def get_json(self, key: str) -> dict:
@@ -187,13 +187,15 @@ class R2Store:
             if code in ("404", "NoSuchKey", "NotFound"):
                 return None
             raise R2Error(f"head {key}: {exc}") from exc
+        except BotoCoreError as exc:
+            raise R2Error(f"head {key}: {exc}") from exc
         return StoredObject(key, int(r.get("ContentLength", 0)), str(r.get("ETag", "")).strip('"'),
                             str(r.get("LastModified")) if r.get("LastModified") else None)
 
     def delete(self, key: str) -> None:
         try:
             self.client.delete_object(Bucket=self.bucket, Key=key)
-        except ClientError as exc:
+        except (ClientError, BotoCoreError) as exc:
             raise R2Error(f"delete {key}: {exc}") from exc
 
     def list(self, prefix: str) -> list[StoredObject]:
@@ -205,7 +207,7 @@ class R2Store:
                 kw["ContinuationToken"] = token
             try:
                 page = self.client.list_objects_v2(**kw)
-            except ClientError as exc:
+            except (ClientError, BotoCoreError) as exc:
                 raise R2Error(f"list {prefix}: {exc}") from exc
             for obj in page.get("Contents", []):
                 out.append(StoredObject(obj["Key"], int(obj["Size"]),
@@ -222,7 +224,7 @@ class R2Store:
             try:
                 self.client.delete_objects(Bucket=self.bucket,
                                            Delete={"Objects": batch, "Quiet": True})
-            except ClientError as exc:
+            except (ClientError, BotoCoreError) as exc:
                 raise R2Error(f"delete {len(batch)} objects under {prefix}: {exc}") from exc
         return len(keys)
 
@@ -230,7 +232,7 @@ class R2Store:
         try:
             self.client.copy_object(Bucket=self.bucket, Key=dst_key,
                                     CopySource={"Bucket": self.bucket, "Key": src_key})
-        except ClientError as exc:
+        except (ClientError, BotoCoreError) as exc:
             raise R2Error(f"copy {src_key} -> {dst_key}: {exc}") from exc
 
     # ------------------------------------------------------------------ presigned PUT (§4)
@@ -248,9 +250,12 @@ class R2Store:
             raise R2Error(f"presign {key}: {exc}") from exc
 
     def presign_get(self, key: str, expires: int | None = None) -> str:
-        return self.client.generate_presigned_url(
-            "get_object", Params={"Bucket": self.bucket, "Key": key},
-            ExpiresIn=int(expires or self.settings.r2_presign_seconds))
+        try:
+            return self.client.generate_presigned_url(
+                "get_object", Params={"Bucket": self.bucket, "Key": key},
+                ExpiresIn=int(expires or self.settings.r2_presign_seconds))
+        except (ClientError, BotoCoreError) as exc:
+            raise R2Error(f"presign get {key}: {exc}") from exc
 
     # ------------------------------------------------------------------ demo uploads (§5.5)
     def incoming_key(self, job_id: str, ext: str) -> str:
@@ -274,25 +279,34 @@ class R2Store:
         return self.delete_prefix(self.key("incoming", job_id))
 
     def move_to_failed(self, job_id: str, ext: str, error: dict) -> str:
-        """incoming/{job}/upload.ext -> failed/{job}/upload.ext + error.json (§5.5)."""
+        """incoming/{job}/upload.ext -> failed/{job}/upload.ext + error.json (§5.5).
+
+        Idempotent (§5.2): a retried call skips the copy when failed/ already has the file."""
         src = self.incoming_key(job_id, ext)
         dst = self.failed_key(job_id, ext)
-        self.copy(src, dst)
+        if self.head(dst) is None:
+            if self.head(src) is None:
+                raise R2Error(f"move_to_failed: neither {src} nor {dst} exists")
+            self.copy(src, dst)
         self.put_json(self.key("failed", job_id, "error.json"), error)
         self.delete_incoming(job_id)
         return dst
 
     def restore_failed(self, job_id: str) -> str | None:
-        """failed/{job}/upload.* -> incoming/{job}/upload.* for an admin retry (§5.6)."""
+        """failed/{job}/upload.* -> incoming/{job}/upload.* for an admin retry (§5.6).
+        Keeps failed/{job}/error.json so the history stays visible."""
         uploads = [o for o in self.list(self.key("failed", job_id))
                    if Path(o.key).name.startswith("upload")]
         if not uploads:
             return None
         src = uploads[0]
         name = Path(src.key).name
-        ext = next((e for e in EXTENSIONS if name.endswith(e)), ".dem")
+        ext = next((e for e in EXTENSIONS if name.endswith(e)), None)
+        if ext is None:
+            raise R2Error(f"restore_failed: {src.key} has no known demo extension")
         dst = self.incoming_key(job_id, ext)
-        self.copy(src.key, dst)
+        if self.head(dst) is None:
+            self.copy(src.key, dst)
         self.delete(src.key)
         return dst
 
@@ -307,27 +321,34 @@ class R2Store:
         return self.get_json(self.manifest_key(dem_sha256))
 
     def upload_bundle(self, bundle_dir: str | Path, dem_sha256: str,
-                      *, verify: bool = True) -> dict:
-        """Upload every file of a local bundle, checking it against manifest.json first.
-        manifest.json is written last, so a half-finished upload is never readable."""
+                      *, verify: bool = True, layers: tuple[str, ...] | None = None) -> dict:
+        """Upload every file of a local bundle (or only `layers`), checking it against
+        manifest.json first. manifest.json is written last, so a half-finished upload is never
+        readable. `dem_sha256` must be the manifest's own match key."""
         d = Path(bundle_dir)
         manifest = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
+        if manifest.get("dem_sha256") != dem_sha256:
+            raise ManifestMismatch(f"manifest dem_sha256 {manifest.get('dem_sha256')} != {dem_sha256}")
         prefix = self.bundle_prefix(dem_sha256)
         uploaded = 0
         total = 0
-        for info in manifest["layers"].values():
+        for layer, info in manifest["layers"].items():
+            if layers is not None and layer not in layers:
+                continue
             rel_prefix = info["prefix"]
             for name, expected in info["files"].items():
                 path = d / rel_prefix / name
                 if not path.is_file():
                     raise ManifestMismatch(f"{rel_prefix}/{name} is missing from {d}")
+                if "sha256" not in expected or "bytes" not in expected:
+                    raise ManifestMismatch(f"{rel_prefix}/{name}: manifest has no sha256 / bytes")
                 if verify:
                     size = path.stat().st_size
-                    if int(expected.get("bytes", size)) != size:
+                    if int(expected["bytes"]) != size:
                         raise ManifestMismatch(f"{rel_prefix}/{name}: {size} bytes, "
-                                               f"manifest says {expected.get('bytes')}")
+                                               f"manifest says {expected['bytes']}")
                     digest = sha256_file(path)
-                    if expected.get("sha256") and digest != expected["sha256"]:
+                    if digest != expected["sha256"]:
                         raise ManifestMismatch(f"{rel_prefix}/{name}: sha256 {digest} != "
                                                f"manifest {expected['sha256']}")
                 self.put_file(f"{prefix}/{rel_prefix}/{name}", path)
@@ -338,18 +359,26 @@ class R2Store:
 
     def download_bundle(self, dem_sha256: str, dest: str | Path,
                         *, layers: tuple[str, ...] | None = None, verify: bool = True) -> dict:
-        """Download a bundle to `dest` and verify every file against manifest.json."""
+        """Download a bundle to `dest` and verify every file's size and sha256."""
         dest = Path(dest)
         manifest = self.bundle_manifest(dem_sha256)
+        if manifest.get("dem_sha256") != dem_sha256:
+            raise ManifestMismatch(f"manifest dem_sha256 {manifest.get('dem_sha256')} != {dem_sha256}")
         prefix = self.bundle_prefix(dem_sha256)
         for layer, info in manifest["layers"].items():
             if layers is not None and layer not in layers:
                 continue
             rel_prefix = info["prefix"]
             for name, expected in info["files"].items():
+                if "sha256" not in expected or "bytes" not in expected:
+                    raise ManifestMismatch(f"{rel_prefix}/{name}: manifest has no sha256 / bytes")
                 target = dest / rel_prefix / name
                 self.get_file(f"{prefix}/{rel_prefix}/{name}", target)
-                if verify and expected.get("sha256"):
+                if verify:
+                    size = target.stat().st_size
+                    if int(expected["bytes"]) != size:
+                        raise ManifestMismatch(f"{rel_prefix}/{name}: {size} bytes, "
+                                               f"manifest says {expected['bytes']}")
                     digest = sha256_file(target)
                     if digest != expected["sha256"]:
                         raise ManifestMismatch(f"{rel_prefix}/{name}: sha256 {digest} != "

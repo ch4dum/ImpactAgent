@@ -42,6 +42,11 @@ class Settings(BaseSettings):
     r2_secret_access_key: SecretStr = SecretStr("")
     r2_bucket: str = "impactagent-dev"
     r2_key_prefix: str = ""          # e.g. "test/" in automated tests; must end with "/"
+    # Override for MinIO / another S3-compatible store (backend.md §11: MinIO is the local test
+    # alternative). Empty = https://{account}.r2.cloudflarestorage.com.
+    r2_endpoint: str = ""
+    r2_region: str = "auto"
+    r2_url_style: str = "path"
     r2_presign_seconds: int = 900    # 15 minutes (backend.md §4)
     r2_incoming_ttl_days: int = 2    # lifecycle, backend.md §3
     r2_failed_ttl_days: int = 7
@@ -87,7 +92,17 @@ class Settings(BaseSettings):
 
     @property
     def r2_endpoint_url(self) -> str:
+        if self.r2_endpoint:
+            return self.r2_endpoint.rstrip("/")
         return f"https://{self.r2_account_id}.r2.cloudflarestorage.com"
+
+    @property
+    def r2_endpoint_host(self) -> str:
+        return self.r2_endpoint_url.split("://", 1)[-1]
+
+    @property
+    def r2_use_ssl(self) -> bool:
+        return self.r2_endpoint_url.startswith("https://")
 
     @property
     def cookie_name(self) -> str:
