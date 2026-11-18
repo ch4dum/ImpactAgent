@@ -667,6 +667,16 @@ as $$
        and status not in ('canceled', 'expired');
 $$;
 
+-- The worker may not read `matches` (§2.3), but it must know whether a .dem is already in the
+-- library before parsing it (§5.3 match layer). -> the match row as jsonb, or null.
+create or replace function match_by_dem(p_dem_sha256 text) returns jsonb
+language sql security definer set search_path = public
+as $$
+    select to_jsonb(m)
+      from (select match_id, dem_sha256, map, rounds_played, pipeline_version
+              from matches where dem_sha256 = p_dem_sha256) m;
+$$;
+
 -- Function privileges (backend.md §2.3). These functions are SECURITY DEFINER, so EXECUTE is a
 -- data-access right: Postgres grants it to PUBLIC by default and Supabase's default privileges
 -- also hand it to anon / authenticated. Revoke all of it, then grant per role.
@@ -678,7 +688,8 @@ revoke execute on function
     public.fail_job(uuid, text, job_fault, text, text),
     public.reap_jobs(),
     public.retry_job(uuid),
-    public.upload_quota_left(uuid, int)
+    public.upload_quota_left(uuid, int),
+    public.match_by_dem(text)
   from public, anon, authenticated;
 
 grant execute on function
@@ -686,7 +697,8 @@ grant execute on function
     public.claim_job(text),
     public.heartbeat_job(uuid, text, text, jsonb),
     public.finish_job(uuid, text, jsonb),
-    public.fail_job(uuid, text, job_fault, text, text)
+    public.fail_job(uuid, text, job_fault, text, text),
+    public.match_by_dem(text)
   to worker_role;
 
 grant execute on function

@@ -70,6 +70,18 @@ def _cmd_r2_lifecycle(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_worker(args: argparse.Namespace) -> int:
+    from iaserver.worker.main import Worker
+
+    worker = Worker()
+    if args.once:
+        status = worker.run_once()
+        print(status or "no job")
+        return 0
+    worker.run_forever()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -96,6 +108,9 @@ def main(argv: list[str] | None = None) -> int:
     lc.add_argument("--incoming-days", type=int, help="default from settings (2)")
     lc.add_argument("--failed-days", type=int, help="default from settings (7)")
     lc.set_defaults(func=_cmd_r2_lifecycle)
+    w = sub.add_parser("worker", help="pull worker: claim_job -> download -> parse -> bundle -> finish_job")
+    w.add_argument("--once", action="store_true", help="process at most one job and exit")
+    w.set_defaults(func=_cmd_worker)
     args = ap.parse_args(argv)
     return args.func(args)
 
