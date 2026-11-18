@@ -50,12 +50,15 @@ def create_upload(db: psycopg.Connection, store: R2Store, settings: Settings, us
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    quota = db.execute("select public.upload_quota_left(%s, %s) as left",
-                       (user_id, settings.uploads_per_day)).fetchone()["left"]
-    if quota <= 0:
-        raise HTTPException(status_code=429, detail="daily upload limit reached")
-
     with db.transaction():
+        # §4 quota, inside the transaction and serialised per user so parallel requests cannot
+        # both slip under the 10/day limit (review R56).
+        db.execute("select pg_advisory_xact_lock(hashtext(%s))", (f"uploads:{user_id}",))
+        quota = db.execute("select public.upload_quota_left(%s, %s) as left",
+                           (user_id, settings.uploads_per_day)).fetchone()["left"]
+        if quota <= 0:
+            raise HTTPException(status_code=429, detail="daily upload limit reached")
+
         # 1. this exact upload was parsed before: link the match, no upload needed
         done = db.execute(
             """select job_id, match_id from jobs
@@ -81,11 +84,20 @@ def create_upload(db: psycopg.Connection, store: R2Store, settings: Settings, us
                   and status in ('awaiting_upload', 'queued', 'running', 'retry_wait')
                 limit 1""", (sha256,)).fetchone()
         if job is None:
-            # 3. new job
-            job = db.execute(
-                """insert into jobs (kind, status, ext, declared_size, declared_sha256)
-                   values ('ingest', 'awaiting_upload', %s, %s, %s) returning *""",
-                (ext, size, sha256)).fetchone()
+            # 3. new job; the partial unique index is the last line of defence for a race
+            db.execute("savepoint insert_job")
+            try:
+                job = db.execute(
+                    """insert into jobs (kind, status, ext, declared_size, declared_sha256)
+                       values ('ingest', 'awaiting_upload', %s, %s, %s) returning *""",
+                    (ext, size, sha256)).fetchone()
+            except psycopg.errors.UniqueViolation:
+                db.execute("rollback to savepoint insert_job")
+                job = db.execute(
+                    """select * from jobs
+                        where kind = 'ingest' and declared_sha256 = %s
+                          and status in ('awaiting_upload', 'queued', 'running', 'retry_wait')
+                        limit 1""", (sha256,)).fetchone()
 
         req_status = "awaiting_upload" if job["status"] == "awaiting_upload" else "processing"
         req = db.execute(

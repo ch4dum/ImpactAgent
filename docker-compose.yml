@@ -1,0 +1,71 @@
+# Beta stack on the homelab (backend.md §0, §11): API + pull worker in one compose file.
+# Cloudflare Tunnel is a separate profile so the stack also runs without a tunnel.
+#
+#   docker compose up -d --build                  # api + worker
+#   docker compose --profile tunnel up -d         # + cloudflared (needs CLOUDFLARE_TUNNEL_TOKEN)
+#   docker compose --profile test up -d minio     # local S3 for the R2 tests
+#
+# The DATABASE_URL_* defaults point at the local Supabase on the host (port 54322). On the real
+# server set DOCKER_DATABASE_URL_API / DOCKER_DATABASE_URL_WORKER (see docs/deploy/homelab.md).
+services:
+  api:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    env_file: .env
+    environment:
+      DATABASE_URL_API: ${DOCKER_DATABASE_URL_API:-postgresql://postgres:postgres@host.docker.internal:54322/postgres}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "8000:8000"
+    restart: always
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  worker:
+    build:
+      context: .
+      dockerfile: docker/worker.Dockerfile
+    env_file: .env
+    environment:
+      DATABASE_URL_WORKER: ${DOCKER_DATABASE_URL_WORKER:-postgresql://postgres:postgres@host.docker.internal:54322/postgres}
+      WORKER_ID: ${WORKER_ID:-homelab-worker}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - awpy-cache:/root/.awpy
+    mem_limit: 3g       # §6.4: 0.46-0.73 GB peak per match, leave room for awpy + the bundle
+    cpus: 2.0
+    restart: always
+    depends_on:
+      - api
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: ["tunnel"]
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    restart: always
+    depends_on:
+      - api
+
+  # Only for the automated R2 tests (backend.md §11). Console at :9001.
+  minio:
+    image: minio/minio:latest
+    profiles: ["test"]
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+
+volumes:
+  awpy-cache:
+  minio-data:

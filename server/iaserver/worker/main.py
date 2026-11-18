@@ -292,6 +292,14 @@ class Worker:
         done_targets: list[dict] = []
         for target in targets:
             dem_sha = target["dem_sha256"]
+            if target.get("rollback_to"):
+                # §3: rollback only repoints PG at a derived prefix that is still in R2.
+                done_targets.append({
+                    "match_id": target["match_id"],
+                    "version": target["rollback_to"],
+                    "artifacts": [self._remote_artifact(dem_sha, target["rollback_to"])],
+                })
+                continue
             self._stage(hb, f"downloading {dem_sha[:8]}")
             bundle_dir = tmp / dem_sha
             self.store.download_bundle(dem_sha, bundle_dir, layers=("events", "snapshot"))
@@ -314,6 +322,17 @@ class Worker:
             "targets": done_targets,
             "version": done_targets[-1]["version"],
         })["status"]
+
+    def _remote_artifact(self, dem_sha: str, version: str) -> dict:
+        """match_artifacts row for a derived prefix that already exists in R2 (rollback)."""
+        prefix = f"{self.store.bundle_prefix(dem_sha)}/derived/{version}"
+        objects = self.store.list(prefix + "/")
+        if not objects:
+            raise JobFailure(f"rollback target derived/{version} is not in storage")
+        files = {Path(o.key).name: {"bytes": o.bytes} for o in objects}
+        return {"layer": "derived", "version": version,
+                "r2_prefix": f"derived/{version}", "bytes": sum(o.bytes for o in objects),
+                "files": files}
 
     # ------------------------------------------------------------------ helpers
     def _redact(self, job: dict, tmp: Path, hb: Heartbeat) -> str:
@@ -339,7 +358,8 @@ class Worker:
             self.store.upload_bundle(bundle_dir, dem_sha)
         return self._finish(job, {"steam_ids": steam_ids, "match_ids": match_ids})["status"]
 
-    def _match_for(self, dem_sha256: str) -> dict | None:        with self.conn() as conn:
+    def _match_for(self, dem_sha256: str) -> dict | None:
+        with self.conn() as conn:
             return rpc(conn, "match_by_dem", dem_sha256)
 
     def _finish(self, job: dict, payload: dict) -> dict:
@@ -380,14 +400,14 @@ class Worker:
         if status == "failed" and job["kind"] == "ingest":
             # §5.5: only a permanently failed job keeps its demo, in failed/{job}/.
             ext = job.get("ext") or ".dem"
-            if not self.store.has_incoming(str(job["job_id"]), ext):
-                self.log("  nothing to move to failed/ (the upload was never there)")
-            else:
-                try:
+            try:
+                if not self.store.has_incoming(str(job["job_id"]), ext):
+                    self.log("  nothing to move to failed/ (the upload was never there)")
+                else:
                     self.store.move_to_failed(str(job["job_id"]), ext, {
                         "code": code, "fault": fault, "message": message[:2000],
                         "stage": hb.stage, "pipeline_version": self.version,
                     })
-                except R2Error as move_exc:
-                    self.log(f"  cannot move the demo to failed/: {move_exc}")
+            except R2Error as move_exc:
+                self.log(f"  cannot move the demo to failed/: {move_exc}")
         return status or "failed"
