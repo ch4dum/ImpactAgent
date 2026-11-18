@@ -1,8 +1,9 @@
-"""CLI: python -m iaserver bundle DEMO [--out DIR] | recompute BUNDLE... [--all DIR]"""
+"""CLI: python -m iaserver bundle DEMO | recompute BUNDLE... [--all DIR] | r2-lifecycle [--apply]"""
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -50,6 +51,25 @@ def _cmd_recompute(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_r2_lifecycle(args: argparse.Namespace) -> int:
+    from iaserver.core.r2 import R2PermissionError, R2Store
+
+    store = R2Store()
+    rules = store.lifecycle_rules(incoming_days=args.incoming_days, failed_days=args.failed_days)
+    print(f"bucket {store.bucket} prefix {store.prefix!r}")
+    print(json.dumps(rules, ensure_ascii=False, indent=1))
+    if not args.apply:
+        print("dry run (pass --apply to write the bucket lifecycle configuration)")
+        return 0
+    try:
+        store.apply_lifecycle(rules)
+    except R2PermissionError as exc:
+        print("NEEDS_OWNER: " + str(exc))
+        return 2
+    print("applied")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -70,6 +90,12 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("bundles", nargs="*", type=Path)
     r.add_argument("--all", metavar="DIR", help="every bundle folder in DIR (e.g. data/bundles)")
     r.set_defaults(func=_cmd_recompute)
+    lc = sub.add_parser("r2-lifecycle",
+                        help="print the R2 lifecycle rules (incoming 2 days, failed 7 days); --apply writes them")
+    lc.add_argument("--apply", action="store_true", help="write the rules to the bucket")
+    lc.add_argument("--incoming-days", type=int, help="default from settings (2)")
+    lc.add_argument("--failed-days", type=int, help="default from settings (7)")
+    lc.set_defaults(func=_cmd_r2_lifecycle)
     args = ap.parse_args(argv)
     return args.func(args)
 
