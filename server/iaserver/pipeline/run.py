@@ -114,6 +114,7 @@ def run_match(dem_path: str | Path, timeout: float | None = PARSE_TIMEOUT_SECOND
     if not path.exists():
         raise FileNotFoundError(path)
     t: dict[str, float] = {}
+    extra_warnings: list[str] = []
     t0 = time.perf_counter()
     with demo_file(path, max_bytes) as (plain, _sha):
         t["decompress"] = time.perf_counter() - t0
@@ -124,7 +125,12 @@ def run_match(dem_path: str | Path, timeout: float | None = PARSE_TIMEOUT_SECOND
         snap = read_state_snapshots(plain, state_ticks_of(p))
         t["snapshot"] = time.perf_counter() - t1
         t1 = time.perf_counter()
-        replay = build_replay(plain, p) if with_replay else None
+        replay = None
+        if with_replay:
+            try:
+                replay = build_replay(plain, p)
+            except Exception as exc:  # noqa: BLE001 - the replay is optional, the match is not
+                extra_warnings.append(f"replay skipped: {type(exc).__name__}: {exc}")
         t["replay"] = time.perf_counter() - t1
     p = replace(p, path=path)  # the temp .dem is gone; keep the original for messages
 
@@ -136,7 +142,9 @@ def run_match(dem_path: str | Path, timeout: float | None = PARSE_TIMEOUT_SECOND
         client_build=p.client_build, rounds_played=len(p.rounds),
         events=parsed_tables(p), snapshot=snap, derived=derived,
         versions=comps, pipeline_version=pipeline_version(comps), replay=replay,
-        timings=t, warnings=list(p.warnings) + list(wp_stats.get("timer_warns", [])), wp_stats=wp_stats,
+        timings=t,
+        warnings=list(p.warnings) + extra_warnings + list(wp_stats.get("timer_warns", [])),
+        wp_stats=wp_stats,
         match_end_tick=p.rounds.attrs.get("match_end_tick"), visibility_backend=p.visibility_backend,
         parse_warnings=list(p.warnings),
     )

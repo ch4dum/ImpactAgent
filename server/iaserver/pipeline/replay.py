@@ -86,9 +86,14 @@ def _xyz_scale(raw: pd.DataFrame) -> float:
     return max(_MIN_XYZ_SCALE, math.ceil(max_abs / _XYZ_STEPS * 100.0) / 100.0)
 
 
-def _quantize(v, scale: float, dtype: str, lo: int, hi: int, what: str) -> np.ndarray:
+def _quantize(v, scale: float, dtype: str, lo: int, hi: int, what: str,
+              clip: bool = False) -> np.ndarray:
+    """Round to integer steps. `clip`: saturate at lo/hi instead of failing (HP / armor / pitch,
+    where a slightly out-of-range value is not worth losing the whole replay for)."""
     q = np.rint(np.asarray(v, dtype="float64") / scale)
     q = np.nan_to_num(q, nan=0.0, posinf=hi, neginf=lo)
+    if clip:
+        return np.clip(q, lo, hi).astype(dtype)
     over = (q > hi) | (q < lo)
     if over.any():  # only when a demo coordinate is far outside the usual map bounds
         raise ValueError(f"replay: {int(over.sum())} {what} values outside the int16 range "
@@ -256,9 +261,9 @@ def build_replay(plain_dem: Path, p) -> Replay:
         "y": _quantize(raw["Y"], scale, "int16", -32767, 32767, "y"),
         "z": _quantize(raw["Z"], scale, "int16", -32767, 32767, "z"),
         "yaw": _quantize(_norm_yaw(raw["yaw"]), _YAW_SCALE, "int16", -18000, 18000, "yaw"),
-        "pitch": _quantize(raw["pitch"].fillna(0), 1.0, "int8", -90, 90, "pitch"),
-        "hp": _quantize(raw["health"].fillna(0), 1.0, "int8", 0, 100, "hp"),
-        "armor": _quantize(raw["armor_value"].fillna(0), 1.0, "int8", 0, 100, "armor"),
+        "pitch": _quantize(raw["pitch"].fillna(0), 1.0, "int8", -90, 90, "pitch", clip=True),
+        "hp": _quantize(raw["health"].fillna(0), 1.0, "int8", 0, 127, "hp", clip=True),
+        "armor": _quantize(raw["armor_value"].fillna(0), 1.0, "int8", 0, 127, "armor", clip=True),
         "weapon": raw["active_weapon_name"].astype("string").str.lower().map(weapon_id)
         .fillna(0).astype("int8"),
         "alive": raw["is_alive"].fillna(False).astype(bool).astype("int8"),
