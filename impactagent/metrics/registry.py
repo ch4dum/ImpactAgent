@@ -9,16 +9,21 @@ import yaml
 
 REGISTRY_PATH = Path(__file__).with_name("registry.yaml")
 
-REQUIRED = ("id", "label", "category", "unit", "direction", "aggregation", "aggregate",
+REQUIRED = ("id", "label", "category", "unit", "direction", "aggregation", "cross_match",
             "source", "scopes", "status")
 CATEGORIES = {"rating", "general", "aim", "positioning", "utility"}
 DIRECTIONS = {"higher_better", "lower_better", "neutral"}
 AGGREGATIONS = {"ratio", "median", "sum", "mean"}
-# How a per-match value is combined across matches (backend.md §2.1):
-#   sum_numden = Σ numerator / Σ denominator (every `ratio` metric)
+# How a per-match value is combined across matches (backend.md §2.1). Not derivable from
+# `aggregation`: the mean metrics split — impact and rws are means over rounds (Σnum/Σden),
+# hltv_rating is a formula over summed inputs (recompute).
+#   sum_numden = Σ numerator / Σ denominator (metric_values carries num/den)
 #   sum        = add the values (counts)
-#   recompute  = must be recomputed from the event / derived tables; num/den stay null
-AGGREGATES = {"sum_numden", "sum", "recompute"}
+#   recompute  = recompute from the event / derived tables; num/den stay null
+CROSS_MATCHES = {"sum_numden", "sum", "recompute"}
+# allowed `cross_match` per `aggregation`
+CROSS_MATCH_ALLOWED = {"ratio": {"sum_numden"}, "median": {"recompute"}, "sum": {"sum"},
+                       "mean": {"sum_numden", "recompute"}}
 STATUSES = {"exact", "calibrating", "custom"}
 SCOPES = {"all", "CT", "T"}
 
@@ -55,12 +60,11 @@ def check_registry(computed_columns: set[str] | None = None) -> list[str]:
             problems.append(f"{mid}: bad direction {m.get('direction')!r}")
         if m.get("aggregation") not in AGGREGATIONS:
             problems.append(f"{mid}: bad aggregation {m.get('aggregation')!r}")
-        if m.get("aggregate") not in AGGREGATES:
-            problems.append(f"{mid}: bad aggregate {m.get('aggregate')!r}")
-        if m.get("aggregation") == "ratio" and m.get("aggregate") != "sum_numden":
-            problems.append(f"{mid}: ratio must aggregate as sum_numden")
-        if m.get("aggregation") != "ratio" and m.get("aggregate") == "sum_numden":
-            problems.append(f"{mid}: aggregate sum_numden needs aggregation ratio")
+        if m.get("cross_match") not in CROSS_MATCHES:
+            problems.append(f"{mid}: bad cross_match {m.get('cross_match')!r}")
+        elif m.get("cross_match") not in CROSS_MATCH_ALLOWED.get(m.get("aggregation"), set()):
+            problems.append(f"{mid}: cross_match {m.get('cross_match')!r} does not fit "
+                            f"aggregation {m.get('aggregation')!r}")
         if m.get("aggregation") == "ratio" and not (m.get("numerator") and m.get("denominator")):
             problems.append(f"{mid}: ratio needs numerator and denominator")
         if m.get("status") not in STATUSES:

@@ -358,11 +358,16 @@ def player_round_ratings(events: pd.DataFrame, p) -> pd.DataFrame:
 
 def impact_metrics(p, events: pd.DataFrame | None = None) -> pd.DataFrame:
     """-> DataFrame indexed by steam_id: impact, impact_ct, impact_t in % per round played
-    (the one ×100, `PCT`). Across matches aggregate Σ rating / Σ rounds, never mean of means."""
+    (the one ×100, `PCT`). Mean over rounds, so `impact` also gets numerator / denominator
+    (Σ rating × 100 / rounds played, metrics/numden.py) and aggregates as Σnum / Σden across
+    matches, never as a mean of means."""
     if events is None:
         events, _ = build_rating_events(p)
     prr = player_round_ratings(events, p)
     out = pd.DataFrame(index=pd.Index(p.players["steam_id"], name="steam_id"))
     for col, sub in (("impact", prr), ("impact_ct", prr[prr["side"] == "CT"]), ("impact_t", prr[prr["side"] == "T"])):
         out[col] = (sub.groupby("steam_id")["rating"].mean() * PCT).reindex(out.index)
+    by_sid = prr.groupby("steam_id")["rating"]
+    out["impact_num"] = (by_sid.sum() * PCT).reindex(out.index)
+    out["impact_den"] = by_sid.size().reindex(out.index)
     return out

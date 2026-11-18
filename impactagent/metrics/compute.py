@@ -143,7 +143,8 @@ def general_metrics(p: ParsedDemo, pr: pd.DataFrame) -> pd.DataFrame:
     out["opening_attempt_pct"] = out["opening_attempts"] / len(p.rounds)
     out["opening_success_pct"] = out["opening_wins"] / out["opening_attempts"].replace(0, np.nan)
 
-    # numerator / denominator of the ratio metrics (metrics/numden.py, data-model §2.5).
+    # numerator / denominator of the metrics that aggregate as Σnum/Σden (numden.py,
+    # data-model §2.5).
     out["kd_num"] = out["kills"]
     out["kd_den"] = out["deaths"]
     out["adr_num"] = out["damage"]
@@ -315,6 +316,9 @@ def trade_metrics(p: ParsedDemo) -> pd.DataFrame:
                   "traded_death_opportunities", "traded_death_attempts", "traded_deaths_succeed"):
             out[c] = 0
         out["opening_traded_pct"] = np.nan
+        # helper pair present but null: the metric itself is null too (no trade windows)
+        out["opening_traded_pct_num"] = np.nan
+        out["opening_traded_pct_den"] = np.nan
         return out
     tw = trade_flags(tw)
     per_death = tw.groupby(["dead_id", "death_tick"])[["had_opportunity", "attempted", "succeeded"]].any().reset_index()
@@ -403,8 +407,9 @@ def clutch_metrics(p: ParsedDemo, clutches: pd.DataFrame) -> pd.DataFrame:
 def match_tables(p: ParsedDemo, events: pd.DataFrame | None = None) -> dict[str, pd.DataFrame]:
     """-> {"metrics": per-player metrics, "player_rounds", "clutches", "numden"} for one match.
 
-    `numden`: long `(steam_id, metric_id, numerator, denominator)` for the `ratio` metrics
-    (metrics/numden.py); the `<id>_num` / `<id>_den` helper columns are not in `metrics`.
+    `numden`: long `(steam_id, metric_id, numerator, denominator)` for the metrics whose
+    registry `cross_match` is sum_numden (metrics/numden.py); the `<id>_num` / `<id>_den`
+    helper columns are not in `metrics`.
 
     `events`: rating_events already built for this match (credit.build_rating_events);
     None = build them here (reads the demo again for wp_states).

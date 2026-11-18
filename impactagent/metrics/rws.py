@@ -112,6 +112,10 @@ def rws_metrics(p: ParsedDemo) -> pd.DataFrame:
     rws_t = t.groupby("steam_id")["points"].sum() / t.groupby("steam_id")["round_no"].count()
 
     out["rws"] = rws_all.reindex(out.index).fillna(0.0)
+    # Mean over rounds played -> numerator / denominator (metrics/numden.py); the `ct` / `t`
+    # splits are not registry ids, so they carry no helpers.
+    out["rws_num"] = played.groupby("steam_id")["points"].sum().reindex(out.index)
+    out["rws_den"] = played.groupby("steam_id")["round_no"].count().reindex(out.index)
     out["rws_ct"] = rws_ct.reindex(out.index).fillna(0.0)
     out["rws_t"] = rws_t.reindex(out.index).fillna(0.0)
     out.attrs["zero_dmg_rounds"] = zero_dmg_rounds

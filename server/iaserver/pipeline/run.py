@@ -57,9 +57,9 @@ def metric_values_long(metrics: pd.DataFrame, match_id: str,
                        numden: pd.DataFrame | None = None) -> pd.DataFrame:
     """Wide per-player metrics -> long metric_values (scope `all`).
 
-    `numden` (`match_tables()["numden"]`) fills numerator / denominator for the `ratio`
-    metrics; every other metric keeps them null (its `aggregate` in registry.yaml says how to
-    combine it across matches, backend.md §2.1)."""
+    `numden` (`match_tables()["numden"]`) fills numerator / denominator for the metrics that
+    aggregate as Σnum/Σden; every other metric keeps them null (its `cross_match` in
+    registry.yaml says how to combine it across matches, backend.md §2.1)."""
     ids = [m["id"] for m in load_registry() if m["id"] in metrics.columns]
     long = (metrics[ids].reset_index().melt(id_vars="steam_id", var_name="metric_id", value_name="value"))
     long.insert(0, "match_id", match_id)
