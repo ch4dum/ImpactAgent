@@ -214,6 +214,8 @@ class Worker:
                         return self._ingest(job, Path(tmp), hb)
                     if kind == "recompute":
                         return self._recompute(job, Path(tmp), hb)
+                    if kind == "redact":
+                        return self._redact(job, Path(tmp), hb)
                     raise JobFailure(f"unknown job kind {kind}")
         except Exception as exc:  # noqa: BLE001 - every failure becomes a job state (§5.4)
             if is_stale(exc):
@@ -314,8 +316,30 @@ class Worker:
         })["status"]
 
     # ------------------------------------------------------------------ helpers
-    def _match_for(self, dem_sha256: str) -> dict | None:
-        with self.conn() as conn:
+    def _redact(self, job: dict, tmp: Path, hb: Heartbeat) -> str:
+        """§9: rewrite the Parquet files of every match of the requester and publish them."""
+        from iaserver.api.privacy import redact_bundle
+
+        progress = job.get("progress") or {}
+        steam_ids = [str(s) for s in (progress.get("steam_ids") or [])]
+        targets = progress.get("targets") or []
+        if not steam_ids or not targets:
+            raise JobFailure("redact job has no steam_ids / targets in progress")
+        salt = self.settings.session_secret.get_secret_value()
+        match_ids: list[str] = []
+        for target in targets:
+            dem_sha = target["dem_sha256"]
+            match_ids.append(target["match_id"])
+            self._stage(hb, f"downloading {dem_sha[:8]}")
+            bundle_dir = tmp / dem_sha
+            self.store.download_bundle(dem_sha, bundle_dir)
+            self._stage(hb, f"redacting {dem_sha[:8]}")
+            redact_bundle(bundle_dir, steam_ids, salt)
+            self._stage(hb, f"storing {dem_sha[:8]}")
+            self.store.upload_bundle(bundle_dir, dem_sha)
+        return self._finish(job, {"steam_ids": steam_ids, "match_ids": match_ids})["status"]
+
+    def _match_for(self, dem_sha256: str) -> dict | None:        with self.conn() as conn:
             return rpc(conn, "match_by_dem", dem_sha256)
 
     def _finish(self, job: dict, payload: dict) -> dict:

@@ -19,7 +19,7 @@ def make_user(conn: psycopg.Connection, steam_id: str, name: str = "tester",
                                    is_sso_user, is_anonymous, created_at, updated_at)
            values (%s, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
                    %s, '', now(), '{}'::jsonb, '{}'::jsonb, false, false, now(), now())""",
-        (user_id, f"{TEST_PREFIX}{steam_id}@example.invalid"),
+        (user_id, f"{TEST_PREFIX}{steam_id}-{uuid.uuid4().hex[:8]}@example.invalid"),
     )
     conn.execute(
         """insert into profiles (user_id, steam_id, persona_name, is_admin, last_login_at)
