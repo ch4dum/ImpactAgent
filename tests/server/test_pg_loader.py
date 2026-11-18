@@ -162,6 +162,13 @@ def test_worker_cannot_read_profiles(pg, bundle_dir):
     try:
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             pg.execute("select count(*) from profiles")
+            pg.fetchone()
+    finally:
+        pg.execute("reset role")
+
+    set_role(pg, "worker_role")
+    try:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
             pg.execute("delete from profiles")
     finally:
         pg.execute("reset role")

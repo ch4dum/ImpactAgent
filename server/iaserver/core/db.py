@@ -1,9 +1,9 @@
 """Postgres access (Supabase). Two pools: the API one and the worker one (backend.md §2.3).
 
 Connections are opened with the login role from the URL and then `SET ROLE` to `api_role` /
-`worker_role`, so the code runs with exactly the privileges and RLS policies those roles have.
-Local dev and the compose files connect as `postgres` (a member of both roles); production uses
-`api_login` / `worker_login` created with `IN ROLE` (docs/deploy/homelab.md).
+`worker_role`, so the code runs with exactly the privileges and RLS policies those roles have
+(backend.md §2.3). Local dev and the compose files connect as `postgres` (a member of both
+roles); production uses `api_login` / `worker_login` created with `IN ROLE`.
 """
 
 from __future__ import annotations
@@ -14,10 +14,15 @@ from typing import Any
 
 import psycopg
 from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 from iaserver.core.settings import Settings, get_settings
+
+# Hosts a test may connect to (local Supabase, or the compose `db` service). Anything else is
+# treated as a real database and skipped instead of touched.
+LOCAL_DB_HOSTS = {"127.0.0.1", "localhost", "::1", "db"}
 
 
 def set_role(conn: psycopg.Connection, role: str | None) -> None:
@@ -87,12 +92,17 @@ def connect_worker(settings: Settings | None = None) -> Iterator[psycopg.Connect
 
 def db_available(settings: Settings | None = None) -> tuple[bool, str]:
     """(reachable?, reason). Tests skip instead of failing when no local Supabase is running.
-    Non-localhost URLs are never contacted (the reviewer's environment points them nowhere)."""
+    Only hosts in `LOCAL_DB_HOSTS` are contacted (the reviewer's environment points
+    DATABASE_URL nowhere near localhost)."""
     s = settings or get_settings()
     url = s.database_url_api.get_secret_value()
     if not url:
         return False, "DATABASE_URL_API is not set"
-    if "127.0.0.1" not in url and "localhost" not in url and "@db:" not in url:
+    try:
+        host = (conninfo_to_dict(url).get("host") or "").strip().lower()
+    except psycopg.ProgrammingError as exc:
+        return False, f"unparsable DATABASE_URL_API: {exc}"
+    if host not in LOCAL_DB_HOSTS:
         return False, "DATABASE_URL_API is not a local database"
     try:
         with psycopg.connect(url, connect_timeout=3) as conn:

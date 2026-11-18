@@ -243,14 +243,12 @@ grant select, insert, update, delete on
     jobs, job_errors, workers, pipeline_versions, match_artifacts, redactions
     to api_role;
 grant usage, select on sequence job_errors_id_seq to api_role;
-grant execute on all functions in schema public to api_role;
 
 -- worker_role: jobs only through the functions below; owns its worker row, pipeline versions
 -- and error log; the match summary tables are written inside finish_job (security definer).
 grant select, insert, update on workers, pipeline_versions to worker_role;
 grant select, insert on job_errors to worker_role;
 grant usage, select on sequence job_errors_id_seq to worker_role;
-grant execute on all functions in schema public to worker_role;
 
 -- ---------------------------------------------------------------- RLS (backend.md §2.3)
 alter table profiles          enable row level security;
@@ -366,6 +364,18 @@ begin
         raise exception 'job % is not running under worker %', p_job_id, p_worker_id;
     end if;
 
+    -- §5.1: an ingest job finishes as done or duplicate; recompute / redact only as done.
+    if j.kind = 'ingest' then
+        if v_status is null or v_status not in ('done', 'duplicate') then
+            raise exception 'ingest job % cannot finish with status %', p_job_id, v_status;
+        end if;
+    else
+        if v_status is not null and v_status <> 'done' then
+            raise exception '% job % cannot finish with status %', j.kind, p_job_id, v_status;
+        end if;
+        v_status := 'done';
+    end if;
+
     if v_versions is not null and v_versions ->> 'version' is not null then
         insert into pipeline_versions (version, parse_version, metrics_version, wp_model,
                                        credit_version, impact_spec, git_sha, components, is_current)
@@ -402,7 +412,8 @@ begin
                 tickrate = excluded.tickrate, rounds_played = excluded.rounds_played,
                 score_a = excluded.score_a, score_b = excluded.score_b,
                 winner = excluded.winner, client_build = excluded.client_build,
-                played_at = excluded.played_at, pipeline_version = excluded.pipeline_version
+                played_at = coalesce(matches.played_at, excluded.played_at),
+                pipeline_version = excluded.pipeline_version
             returning match_id into v_match_id;
 
             -- Upserts, not delete + insert: re-ingesting a match must keep `redacted`.
@@ -419,7 +430,8 @@ begin
                         (r ->> 'hs_pct')::real, (r ->> 'impact')::real,
                         r -> 'metrics', coalesce((r ->> 'redacted')::bool, false))
                 on conflict (match_id, steam_id) do update set
-                    name = excluded.name, team = excluded.team, played_at = excluded.played_at,
+                    name = excluded.name, team = excluded.team,
+                    played_at = coalesce(match_players.played_at, excluded.played_at),
                     map = excluded.map, rounds_played = excluded.rounds_played,
                     kills = excluded.kills, deaths = excluded.deaths, assists = excluded.assists,
                     adr = excluded.adr, kast_pct = excluded.kast_pct, hs_pct = excluded.hs_pct,
@@ -514,7 +526,7 @@ begin
     end if;
 
     update jobs
-       set status = (v_status)::job_status, stage = null, finished_at = now(), updated_at = now(),
+       set status = v_status::job_status, stage = null, finished_at = now(), updated_at = now(),
            match_id = coalesce(v_match_id, match_id), progress = null
      where job_id = p_job_id;
 
@@ -539,6 +551,11 @@ begin
     select * into j from jobs where job_id = p_job_id for update;
     if j.job_id is null then
         raise exception 'job % not found', p_job_id;
+    end if;
+    -- Only the worker that currently holds the job may fail it: a worker whose job was reaped
+    -- and claimed again gets {"status": "stale"} and must not touch the job or the workers row.
+    if j.locked_by is distinct from p_worker_id or j.status <> 'running' then
+        return jsonb_build_object('status', 'stale');
     end if;
 
     if p_fault = 'infra' and j.attempts < j.max_attempts then
@@ -649,6 +666,38 @@ as $$
        and created_at > now() - interval '24 hours'
        and status not in ('canceled', 'expired');
 $$;
+
+-- Function privileges (backend.md §2.3). These functions are SECURITY DEFINER, so EXECUTE is a
+-- data-access right: Postgres grants it to PUBLIC by default and Supabase's default privileges
+-- also hand it to anon / authenticated. Revoke all of it, then grant per role.
+revoke execute on function
+    public.register_worker(text, text, text, text),
+    public.claim_job(text),
+    public.heartbeat_job(uuid, text, text, jsonb),
+    public.finish_job(uuid, text, jsonb),
+    public.fail_job(uuid, text, job_fault, text, text),
+    public.reap_jobs(),
+    public.retry_job(uuid),
+    public.upload_quota_left(uuid, int)
+  from public, anon, authenticated;
+
+grant execute on function
+    public.register_worker(text, text, text, text),
+    public.claim_job(text),
+    public.heartbeat_job(uuid, text, text, jsonb),
+    public.finish_job(uuid, text, jsonb),
+    public.fail_job(uuid, text, job_fault, text, text)
+  to worker_role;
+
+grant execute on function
+    public.reap_jobs(),
+    public.retry_job(uuid),
+    public.upload_quota_left(uuid, int)
+  to api_role;
+
+-- Keep later migrations from re-opening the same hole.
+alter default privileges in schema public
+    revoke execute on functions from public, anon, authenticated;
 
 -- pg_cron is available on Supabase (local + hosted); keep migration usable without it.
 do $$

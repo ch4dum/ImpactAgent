@@ -65,18 +65,18 @@ def score(rounds: pd.DataFrame) -> tuple[int, int, str]:
 
 def fingerprint(map_name: str, rounds_played: int, score_a: int, score_b: int,
                 steam_ids) -> str:
-    """Same content as `impactagent.ratings.wp_states.match_fingerprint`, as one text value."""
+    """`map|rounds|score_a-score_b|steam_ids` — the same match identity as
+    `impactagent.ratings.wp_states.match_fingerprint` but with team a/b scores instead of the
+    T/CT split, stored as one text column."""
     ids = ",".join(sorted(str(s) for s in steam_ids))
     return f"{map_name}|{rounds_played}|{score_a}-{score_b}|{ids}"
 
 
-def metric_jsonb(metric_values: pd.DataFrame) -> dict[str, dict[str, list]]:
-    """long `metric_values` (scope `all`) -> {"all": {"adr": [value, num, den], …}} (backend.md §2.1)."""
-    out: dict[str, dict[str, list]] = {"all": {}}
-    for row in metric_values.itertuples(index=False):
-        out["all"][row.metric_id] = [_clean(row.value), _clean(row.numerator),
-                                     _clean(row.denominator)]
-    return out
+def metric_jsonb(metric_values: pd.DataFrame, steam_id: str) -> dict[str, dict[str, list]]:
+    """One player's long `metric_values` (scope `all`) -> {"all": {"adr": [value, num, den]}}."""
+    rows = metric_values[metric_values["steam_id"].astype(str) == str(steam_id)]
+    return {"all": {r.metric_id: [_clean(r.value), _clean(r.numerator), _clean(r.denominator)]
+                    for r in rows.itertuples(index=False)}}
 
 
 def match_row(manifest: dict, events: dict, *, played_at: datetime | None = None) -> dict:
@@ -100,18 +100,14 @@ def match_row(manifest: dict, events: dict, *, played_at: datetime | None = None
 
 
 def player_rows(metrics: pd.DataFrame, metric_values: pd.DataFrame, map_name: str,
-                played_at: datetime | None = None) -> list[dict]:
+                played_at: datetime) -> list[dict]:
     """Scoreboard columns + the full metric jsonb, one dict per player.
 
     `adr` / `kast_pct` / `hs_pct` keep the raw fraction of `metrics` (`hs_pct` is the
-    `hs_kill_pct` metric); the UI multiplies by 100 for display, exactly like the jsonb."""
-    played = _iso(played_at or datetime.now(timezone.utc))
-    per_player: dict[str, dict[str, list]] = {}
-    for sid in metrics["steam_id"].astype(str):
-        rows = metric_values[metric_values["steam_id"].astype(str) == sid]
-        per_player[sid] = {r.metric_id: [_clean(r.value), _clean(r.numerator),
-                                         _clean(r.denominator)]
-                           for r in rows.itertuples(index=False)}
+    `hs_kill_pct` metric); the UI multiplies by 100 for display, exactly like the jsonb.
+    `played_at` is the match's single value (backend.md §13: upload time when the demo has no
+    date) — the caller passes the same one to `match_row`, so both rows agree."""
+    played = _iso(played_at)
     out = []
     for _, r in metrics.iterrows():
         sid = str(r["steam_id"])
@@ -129,7 +125,7 @@ def player_rows(metrics: pd.DataFrame, metric_values: pd.DataFrame, map_name: st
             "kast_pct": _clean(r.get("kast")),
             "hs_pct": _clean(r.get("hs_kill_pct")),
             "impact": _clean(r.get("impact")),
-            "metrics": {"all": per_player.get(sid, {})},
+            "metrics": metric_jsonb(metric_values, sid),
             "redacted": False,
         })
     return out
@@ -223,13 +219,16 @@ def versions_payload(versions: dict, version: str) -> dict:
 def bundle_payload(manifest: dict, events: dict, derived: dict,
                    versions: dict | None = None,
                    played_at: datetime | None = None) -> dict:
-    """ingest payload for finish_job: {"status": "done", "match": {...}, "players": [...], …}."""
+    """ingest payload for finish_job: {"status": "done", "match": {...}, "players": [...], …}.
+
+    `played_at` is chosen once here and used for `matches` and every `match_players` row."""
     map_name = manifest["map"]
+    played = played_at or datetime.now(timezone.utc)
     return {
         "status": "done",
-        "match": match_row(manifest, events, played_at=played_at),
+        "match": match_row(manifest, events, played_at=played),
         "players": player_rows(derived["metrics"], derived["metric_values"], map_name,
-                               played_at=played_at),
+                               played_at=played),
         "rounds": round_rows(events),
         "player_rounds": player_round_rows(derived),
         "artifacts": artifact_rows(manifest),
