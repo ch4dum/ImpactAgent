@@ -324,6 +324,8 @@ create or replace function heartbeat_job(
 ) returns bool
 language plpgsql security definer set search_path = public
 as $$
+declare
+    v_owner int;
 begin
     update jobs
        set heartbeat_at = now(),
@@ -331,18 +333,20 @@ begin
            progress = coalesce(p_progress, progress),
            updated_at = now()
      where job_id = p_job_id and locked_by = p_worker_id and status = 'running';
+    get diagnostics v_owner = row_count;
     update workers set heartbeat_at = now() where worker_id = p_worker_id;
-    return found;
+    return v_owner > 0;
 end
 $$;
 
 -- finish_job: one transaction that writes the match summary + links every requester of the job
 -- (backend.md §5.3). `p_payload` is built by iaserver/core/db.py.
---   ingest done:      {"status":"done","match":{...},"players":[...],"rounds":[...],
---                      "player_rounds":[...],"artifacts":[...],"versions":{...}}
---   ingest duplicate: {"status":"duplicate","dem_sha256":"...","versions":{...},"artifacts":[...]}
---   recompute done:   {"match_ids":[...],"version":"p2-m...","artifacts":[...]}
---   redact done:      {"steam_ids":[...],"match_ids":[...]}
+--   ingest done:      {"status":"done","match":{…},"players":[…],"rounds":[…],
+--                      "player_rounds":[…],"artifacts":[…],"versions":{…},
+--                      "upload_sha256":"…","dem_sha256":"…"}
+--   ingest duplicate: {"status":"duplicate","dem_sha256":"…","upload_sha256":"…","versions":{…}}
+--   recompute done:   {"targets":[{"match_id","version","versions","artifacts"}],"version":"…"}
+--   redact done:      {"steam_ids":[…],"match_ids":[…]}
 create or replace function finish_job(p_job_id uuid, p_worker_id text, p_payload jsonb)
 returns jsonb
 language plpgsql security definer set search_path = public
@@ -496,9 +500,23 @@ begin
          where match_id = v_match_id;
 
     elsif j.kind = 'recompute' then
-        -- targets: [{"match_id": …, "version": …, "artifacts": [{layer, version, r2_prefix, bytes, files}]}]
+        -- targets: [{"match_id": …, "version": …, "versions": {…}, "artifacts": [{layer, …}]}]
+        -- register every target's pipeline_version before matches.pipeline_version points at it.
         for v_mid in select * from jsonb_array_elements(coalesce(p_payload -> 'targets', '[]'::jsonb))
         loop
+            if v_mid -> 'versions' ->> 'version' is not null then
+                insert into pipeline_versions (version, parse_version, metrics_version, wp_model,
+                                               credit_version, impact_spec, git_sha, components,
+                                               is_current)
+                values (v_mid -> 'versions' ->> 'version', v_mid -> 'versions' ->> 'parse_version',
+                        v_mid -> 'versions' ->> 'metrics_version',
+                        v_mid -> 'versions' ->> 'wp_model',
+                        v_mid -> 'versions' ->> 'credit_version',
+                        v_mid -> 'versions' ->> 'impact_spec',
+                        v_mid -> 'versions' ->> 'git_sha',
+                        coalesce(v_mid -> 'versions' -> 'components', v_mid -> 'versions'), false)
+                on conflict (version) do nothing;
+            end if;
             v_match_id := (v_mid ->> 'match_id')::uuid;
             if v_mid ->> 'version' is not null then
                 update matches set pipeline_version = v_mid ->> 'version' where match_id = v_match_id;

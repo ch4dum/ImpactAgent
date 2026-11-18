@@ -49,6 +49,12 @@ class InputFailure(JobFailure):
     code = "bad_input"
 
 
+class UploadMissing(InputFailure):
+    """The object the job points at is not in incoming/ anymore."""
+
+    code = "upload_missing"
+
+
 class StaleJob(JobFailure):
     """Another worker owns this job now: touch nothing (§5.2)."""
 
@@ -226,12 +232,12 @@ class Worker:
         ext = job.get("ext") or ".dem"
         self._stage(hb, "downloading")
         if not self.store.has_incoming(job_id, ext):
-            raise InputFailure("the uploaded file is not in storage")
+            raise UploadMissing("the uploaded file is not in storage")
         local = self.store.download_incoming(job_id, ext, tmp / f"upload{ext}")
 
         self._stage(hb, "verifying")
         if not local.is_file():
-            raise InputFailure("the uploaded file is missing")
+            raise UploadMissing("the uploaded file is missing")
         size = local.stat().st_size
         if job.get("declared_size") and size != int(job["declared_size"]):
             raise InputFailure(f"uploaded {size} bytes, declared {job['declared_size']}")
@@ -277,9 +283,11 @@ class Worker:
         targets = progress.get("targets") or []
         if not targets:
             raise JobFailure("recompute job has no targets in progress")
+        parse_versions = {t.get("parse_version") for t in targets}
+        if len(parse_versions) > 1:
+            raise JobFailure(f"recompute targets mix parse versions: {sorted(parse_versions)}")
 
         done_targets: list[dict] = []
-        version = None
         for target in targets:
             dem_sha = target["dem_sha256"]
             self._stage(hb, f"downloading {dem_sha[:8]}")
@@ -288,7 +296,6 @@ class Worker:
             self._stage(hb, f"computing {dem_sha[:8]}")
             manifest = recompute(bundle_dir)
             target_version = manifest["pipeline_version"]
-            version = target_version
             self._stage(hb, f"storing {dem_sha[:8]}")
             uploaded = self.store.upload_bundle(bundle_dir, dem_sha, layers=("derived",))
             done_targets.append({
@@ -296,13 +303,14 @@ class Worker:
                 "version": target_version,
                 "artifacts": rows.artifact_rows(
                     {"layers": {"derived": uploaded["manifest"]["layers"]["derived"]}}),
+                # every target registers its own version before matches.pipeline_version moves
+                "versions": rows.versions_payload(
+                    components(parse_version=target.get("parse_version")), target_version),
             })
 
-        parse_version = targets[0].get("parse_version")
         return self._finish(job, {
             "targets": done_targets,
-            "version": version,
-            "versions": rows.versions_payload(components(parse_version=parse_version), version),
+            "version": done_targets[-1]["version"],
         })["status"]
 
     # ------------------------------------------------------------------ helpers
@@ -332,12 +340,9 @@ class Worker:
         fault, code, message = classify(exc)
         self.log(f"  FAILED ({fault}/{code}) at {hb.stage}: {message}")
 
-        # §5.4: a parse timeout gets exactly one retry; a missing upload is permanent.
-        retry = True
-        if code == "parse_timeout" and int(job.get("attempts") or 0) >= 2:
-            retry = False
-        if code in ("bad_input", "upload_missing", "demo_too_large"):
-            retry = False
+        # §5.4: a parse timeout gets exactly one retry; everything else follows fail_job's rule
+        # (input faults never retry, infra retries while attempts are left).
+        retry = not (code == "parse_timeout" and int(job.get("attempts") or 0) >= 2)
 
         with self.conn() as conn:
             result = rpc(conn, "fail_job", str(job["job_id"]), self.worker_id, fault, code,
@@ -351,11 +356,14 @@ class Worker:
         if status == "failed" and job["kind"] == "ingest":
             # §5.5: only a permanently failed job keeps its demo, in failed/{job}/.
             ext = job.get("ext") or ".dem"
-            try:
-                self.store.move_to_failed(str(job["job_id"]), ext, {
-                    "code": code, "fault": fault, "message": message[:2000],
-                    "stage": hb.stage, "pipeline_version": self.version,
-                })
-            except R2Error as move_exc:
-                self.log(f"  cannot move the demo to failed/: {move_exc}")
+            if not self.store.has_incoming(str(job["job_id"]), ext):
+                self.log("  nothing to move to failed/ (the upload was never there)")
+            else:
+                try:
+                    self.store.move_to_failed(str(job["job_id"]), ext, {
+                        "code": code, "fault": fault, "message": message[:2000],
+                        "stage": hb.stage, "pipeline_version": self.version,
+                    })
+                except R2Error as move_exc:
+                    self.log(f"  cannot move the demo to failed/: {move_exc}")
         return status or "failed"

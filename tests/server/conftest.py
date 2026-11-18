@@ -84,9 +84,7 @@ LOCAL_S3_HOSTS = {"127.0.0.1", "localhost", "::1", "minio", "localstack", "s3"}
 def r2_test_target(settings) -> tuple[bool, str]:
     from iaserver.core.r2 import r2_available
 
-    if os.environ.get("IA_TEST_REAL_R2") == "1":
-        pass
-    else:
+    if os.environ.get("IA_TEST_REAL_R2") != "1":
         host = ""
         if settings.r2_endpoint:
             host = settings.r2_endpoint.split("://", 1)[-1].split("/", 1)[0]

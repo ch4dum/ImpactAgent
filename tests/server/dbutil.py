@@ -43,13 +43,14 @@ def make_job(conn: psycopg.Connection, *, kind: str = "ingest", status: str = "r
              target_version: str | None = None, user_id: str | None = None) -> str:
     """Insert a job row directly (the API/worker paths are exercised by their own tests)."""
     declared_sha256 = declared_sha256 or f"{TEST_PREFIX}{uuid.uuid4().hex}"
+    attempts = 0 if status in ("queued", "awaiting_upload") else 1
     job_id = conn.execute(
         """insert into jobs (kind, status, stage, upload_key, ext, declared_sha256, dem_sha256,
                              target_version, locked_by, locked_at, heartbeat_at, attempts)
-           values (%s, %s, 'downloading', %s, %s, %s, %s, %s, %s, now(), now(), 1)
+           values (%s, %s, 'downloading', %s, %s, %s, %s, %s, %s, now(), now(), %s)
            returning job_id""",
         (kind, status, upload_key, ext, declared_sha256, dem_sha256, target_version,
-         worker if status == "running" else None),
+         worker if status == "running" else None, attempts),
     ).fetchone()["job_id"]
     if kind == "ingest" and status in ("queued", "running"):
         req = conn.execute(
