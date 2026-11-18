@@ -53,16 +53,25 @@ class MatchBundle:
     parse_warnings: list[str] = field(default_factory=list)
 
 
-def metric_values_long(metrics: pd.DataFrame, match_id: str) -> pd.DataFrame:
-    """Wide per-player metrics -> long metric_values (scope `all`). numerator / denominator
-    are null until the metric functions return them (roadmap 3.1c)."""
+def metric_values_long(metrics: pd.DataFrame, match_id: str,
+                       numden: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Wide per-player metrics -> long metric_values (scope `all`).
+
+    `numden` (`match_tables()["numden"]`) fills numerator / denominator for the `ratio`
+    metrics; every other metric keeps them null (its `aggregate` in registry.yaml says how to
+    combine it across matches, backend.md §2.1)."""
     ids = [m["id"] for m in load_registry() if m["id"] in metrics.columns]
     long = (metrics[ids].reset_index().melt(id_vars="steam_id", var_name="metric_id", value_name="value"))
     long.insert(0, "match_id", match_id)
     long["scope"] = "all"
     long["value"] = pd.to_numeric(long["value"], errors="coerce").astype("float64")
-    long["numerator"] = pd.Series(pd.NA, index=long.index, dtype="Float64")
-    long["denominator"] = pd.Series(pd.NA, index=long.index, dtype="Float64")
+    if numden is not None and len(numden):
+        long = long.merge(numden, on=["steam_id", "metric_id"], how="left")
+    else:
+        long["numerator"] = pd.Series(pd.NA, index=long.index, dtype="Float64")
+        long["denominator"] = pd.Series(pd.NA, index=long.index, dtype="Float64")
+    for col in ("numerator", "denominator"):
+        long[col] = long[col].astype("Float64")
     return long[METRIC_VALUE_COLUMNS]
 
 
@@ -89,7 +98,7 @@ def derive(p, snap: StateSnapshot) -> tuple[dict[str, pd.DataFrame], dict, dict[
         "player_rounds": mt["player_rounds"],
         "clutches": mt["clutches"],
         "metrics": metrics.reset_index(),
-        "metric_values": metric_values_long(metrics, p.sha256),
+        "metric_values": metric_values_long(metrics, p.sha256, mt.get("numden")),
     }
     t["metrics"] = time.perf_counter() - t1
     return derived, wp_stats, t

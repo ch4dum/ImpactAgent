@@ -5,6 +5,9 @@
 #   hypothesis; reported by validate but not gating) · custom (our own metric, no reference).
 # Rule-by-rule evidence: docs/metrics/leetify-metrics-spec.md §8.
 # note: free text; calibrating entries say they are our own definition.
+# aggregate: how a per-match value is combined across matches (backend.md §2.1):
+#   sum_numden = Σ numerator / Σ denominator (every `ratio` metric; metric_values carries num/den)
+#   sum = add the values (counts) · recompute = recompute from the event tables (median / ratings)
 # scopes: only `all` is computed so far (CT / T splits come later).
 
 # ------------------------------------------------------------------ general
@@ -15,6 +18,7 @@
   format: "0"
   direction: higher_better
   aggregation: sum
+  aggregate: sum
   source: kills WHERE NOT is_team_kill AND NOT is_suicide AND NOT post_match
   scopes: [all]
   coach_hint: Number of enemies killed.
@@ -28,6 +32,7 @@
   format: "0"
   direction: lower_better
   aggregation: sum
+  aggregate: sum
   source: kills.victim_id, every death incl. team kills / suicides / leaving the server, NOT post_match
   scopes: [all]
   coach_hint: Times you died. Dying early without a trade costs your team the most.
@@ -41,6 +46,7 @@
   format: "0"
   direction: higher_better
   aggregation: sum
+  aggregate: sum
   source: kills.assister_id on every death (team kills too) when the assister is an enemy of the victim; flash assists excluded
   scopes: [all]
   coach_hint: Damage that helped a teammate get the kill.
@@ -54,6 +60,7 @@
   format: "0.00"
   direction: higher_better
   aggregation: ratio
+  aggregate: sum_numden
   numerator: kills
   denominator: deaths
   source: kills
@@ -67,6 +74,7 @@
   format: "0"
   direction: higher_better
   aggregation: sum
+  aggregate: sum
   source: damages.dmg_effective to enemies (capped at HP left; killing tick = all HP left)
   scopes: [all]
   status: exact
@@ -78,6 +86,7 @@
   format: "0"
   direction: higher_better
   aggregation: ratio
+  aggregate: sum_numden
   numerator: sum of effective damage to enemies
   denominator: rounds played
   source: player_rounds.damage
@@ -93,6 +102,7 @@
   format: "0%"
   direction: higher_better
   aggregation: ratio
+  aggregate: sum_numden
   numerator: rounds with a kill, an assist or flash assist, survival, or a traded death (4.0 s)
   denominator: rounds played
   source: player_rounds.kast
@@ -108,6 +118,7 @@
   format: "0%"
   direction: higher_better
   aggregation: ratio
+  aggregate: sum_numden
   numerator: headshot kills
   denominator: kills
   source: kills.headshot
@@ -121,6 +132,7 @@
   format: "0"
   direction: neutral
   aggregation: sum
+  aggregate: sum
   source: player_rounds.survived
   scopes: [all]
   status: exact
@@ -132,6 +144,7 @@
   format: "0"
   direction: neutral
   aggregation: ratio
+  aggregate: sum_numden
   numerator: sum of freeze_end equip_value
   denominator: rounds played
   source: player_rounds.equip_value
@@ -147,6 +160,7 @@
   format: "0"
   direction: higher_better
   aggregation: sum
+  aggregate: sum
   source: player_rounds.kills == 2
   scopes: [all]
   status: exact
@@ -158,6 +172,7 @@
   format: "0"
   direction: higher_better
   aggregation: sum
+  aggregate: sum
   source: player_rounds.kills == 3
   scopes: [all]
   status: exact
@@ -169,6 +184,7 @@
   format: "0"
   direction: higher_better
   aggregation: sum
+  aggregate: sum
   source: player_rounds.kills == 4
   scopes: [all]
   status: exact
@@ -180,6 +196,7 @@
   format: "0"
   direction: higher_better
   aggregation: sum
+  aggregate: sum
   source: player_rounds.kills == 5
   scopes: [all]
   status: exact
@@ -191,6 +208,7 @@
   format: "0.00"
   direction: higher_better
   aggregation: mean
+  aggregate: recompute
   numerator: recompute from summed kills, deaths, multi-kills and rounds (public 1.0 formula); do not average per-match values
   source: player_rounds
   scopes: [all]
@@ -203,6 +221,7 @@
   format: "0.00"
   direction: higher_better
   aggregation: mean
+  aggregate: recompute
   source: winning rounds split 100 points by effective-damage share (bomb rounds give the planter/defuser 30 then split 70); lost rounds 0; mean over rounds played
   scopes: [all, CT, T]
   ref: docs/metrics/impact-spec.md#4-rws
@@ -216,6 +235,7 @@
   format: "+0.0"
   direction: higher_better
   aggregation: mean
+  aggregate: recompute
   numerator: Σ player_round_ratings.rating (fraction of a round win)
   denominator: rounds played
   source: rating_events (impact-spec §3) — share of each event's win-probability change, mean per round played
@@ -231,6 +251,7 @@
   format: "0%"
   direction: neutral
   aggregation: ratio
+  aggregate: sum_numden
   numerator: rounds where you got or gave the first kill (no team kill / suicide)
   denominator: rounds in the match (not rounds played)
   source: kills (first per round)
@@ -244,6 +265,7 @@
   format: "0%"
   direction: higher_better
   aggregation: ratio
+  aggregate: sum_numden
   numerator: opening duels won
   denominator: opening duels taken
   source: kills (first per round)
@@ -258,6 +280,7 @@
   format: "0%"
   direction: higher_better
   aggregation: ratio
+  aggregate: sum_numden
   numerator: opening deaths traded by a teammate within 4.0 s
   denominator: opening deaths
   source: kills (first per round), trade_windows.succeeded
@@ -274,6 +297,7 @@
   format: "0"
   direction: neutral
   aggregation: sum
+  aggregate: sum
   source: clutches (last player alive on the side vs >= 1 enemy)
   scopes: [all]
   ref: docs/metrics/leetify-metrics-spec.md#8
@@ -286,6 +310,7 @@
   format: "0"
   direction: higher_better
   aggregation: sum
+  aggregate: sum
   source: clutches.outcome == won
   scopes: [all]
   status: exact
@@ -297,6 +322,7 @@
   format: "0"
   direction: lower_better
   aggregation: sum
+  aggregate: sum
   source: clutches.outcome == lost (died; leaving the server is not dying)
   scopes: [all]
   status: exact
@@ -308,6 +334,7 @@
   format: "0"
   direction: neutral
   aggregation: sum
+  aggregate: sum
   source: clutches.outcome == saved (round lost, player alive)
   scopes: [all]
   status: exact
@@ -319,6 +346,7 @@
   format: "0"
   direction: higher_better
   aggregation: sum
+  aggregate: sum
   source: clutches.kills (enemy kills after the clutch starts + enemy world deaths you assisted)
   scopes: [all]
   status: exact
@@ -331,6 +359,7 @@
   format: "0"
   direction: higher_better
   aggregation: sum
+  aggregate: sum
   numerator: trade_windows.succeeded per teammate (killed the killer within 4.0 s)
   source: trade_windows
   scopes: [all]
@@ -344,6 +373,7 @@
   format: "0"
   direction: higher_better
   aggregation: sum
+  aggregate: sum
   numerator: deaths where a teammate killed the killer within 4.0 s
   source: trade_windows
   scopes: [all]
@@ -357,6 +387,7 @@
   format: "0"
   direction: neutral
   aggregation: sum
+  aggregate: sum
   numerator: trade_windows.had_opportunity per teammate (attempted, or teammate and killer spotted each other)
   source: trade_windows
   scopes: [all]
@@ -371,6 +402,7 @@
   format: "0"
   direction: higher_better
   aggregation: sum
+  aggregate: sum
   numerator: trade_windows.attempted per teammate (damaged the killer, or fired with the killer spotted within 20°)
   source: trade_windows
   scopes: [all]
@@ -385,6 +417,7 @@
   format: "0"
   direction: higher_better
   aggregation: sum
+  aggregate: sum
   numerator: deaths where >= 1 teammate had a trade opportunity
   source: trade_windows
   scopes: [all]
@@ -399,6 +432,7 @@
   format: "0"
   direction: higher_better
   aggregation: sum
+  aggregate: sum
   numerator: deaths where >= 1 teammate attempted a trade
   source: trade_windows
   scopes: [all]
@@ -414,6 +448,7 @@
   format: "0"
   direction: neutral
   aggregation: sum
+  aggregate: sum
   source: grenades.type == flash
   scopes: [all]
   status: exact
@@ -425,6 +460,7 @@
   format: "0"
   direction: neutral
   aggregation: sum
+  aggregate: sum
   source: grenades.type == smoke
   scopes: [all]
   status: exact
@@ -436,6 +472,7 @@
   format: "0"
   direction: neutral
   aggregation: sum
+  aggregate: sum
   source: grenades.type == he
   scopes: [all]
   status: exact
@@ -447,6 +484,7 @@
   format: "0"
   direction: neutral
   aggregation: sum
+  aggregate: sum
   source: grenades.type == molotov (molotov + incendiary)
   scopes: [all]
   status: exact
@@ -458,6 +496,7 @@
   format: "0"
   direction: higher_better
   aggregation: sum
+  aggregate: sum
   source: blinds on live enemies with duration > 1.1 s
   scopes: [all]
   status: exact
@@ -469,6 +508,7 @@
   format: "0.00"
   direction: higher_better
   aggregation: ratio
+  aggregate: sum_numden
   numerator: blinds on live enemies with duration > 1.1 s
   denominator: flashbangs thrown
   source: blinds, grenades
@@ -484,6 +524,7 @@
   format: "0.00"
   direction: lower_better
   aggregation: ratio
+  aggregate: sum_numden
   numerator: blinds on live teammates or yourself with duration > 1.1 s
   denominator: flashbangs thrown
   source: blinds, grenades
@@ -498,6 +539,7 @@
   format: "0.0"
   direction: higher_better
   aggregation: ratio
+  aggregate: sum_numden
   numerator: sum over flashes of the longest blind on a live enemy (any duration)
   denominator: flashes that blinded >= 1 live enemy
   source: blinds
@@ -511,6 +553,7 @@
   format: "0%"
   direction: higher_better
   aggregation: ratio
+  aggregate: sum_numden
   numerator: kills on enemies still blind from your flash (by anyone on your side, you included; per kill; every flash still blinding the victim gets it)
   denominator: flashbangs thrown
   source: blinds, kills, grenades
@@ -525,6 +568,7 @@
   format: "0"
   direction: higher_better
   aggregation: sum
+  aggregate: sum
   source: kills on enemies still blind from your flash (numerator of flash_assist_pct)
   scopes: [all]
   status: exact
@@ -536,6 +580,7 @@
   format: "0"
   direction: higher_better
   aggregation: sum
+  aggregate: sum
   source: damages.dmg_raw, weapon hegrenade, to enemies (not capped at HP left)
   scopes: [all]
   status: exact
@@ -547,6 +592,7 @@
   format: "0.0"
   direction: higher_better
   aggregation: ratio
+  aggregate: sum_numden
   numerator: raw HE damage to enemies
   denominator: HE grenades thrown
   source: damages, grenades
@@ -560,6 +606,7 @@
   format: "0.0"
   direction: lower_better
   aggregation: ratio
+  aggregate: sum_numden
   numerator: HE damage to teammates and yourself
   denominator: HE grenades thrown
   source: damages, grenades
@@ -573,6 +620,7 @@
   format: "0"
   direction: higher_better
   aggregation: sum
+  aggregate: sum
   source: damages.dmg_effective, weapon inferno (fire only; the bottle hitting a player is not counted), to enemies
   scopes: [all]
   status: exact
@@ -584,6 +632,7 @@
   format: "$0"
   direction: lower_better
   aggregation: ratio
+  aggregate: sum_numden
   numerator: $ of grenade types held at death (each type once; a grenade thrown <= 1 s before death not counted)
   denominator: deaths incl. post-match ones
   source: death_inventory, kills, grenades
@@ -600,6 +649,7 @@
   format: "0"
   direction: neutral
   aggregation: sum
+  aggregate: sum
   source: shots WHERE aim_shot (gun or taser, not shotgun / knife / grenade, not in the shooter's death tick), whole round window incl. after round_end
   scopes: [all]
   ref: docs/metrics/leetify-metrics-spec.md#1-aim
@@ -612,6 +662,7 @@
   format: "0%"
   direction: higher_better
   aggregation: ratio
+  aggregate: sum_numden
   numerator: gun shots that hurt >= 1 enemy in the same tick (pellets / wallbangs = 1 hit)
   denominator: shots_fired
   source: shots.hit
@@ -626,6 +677,7 @@
   format: "0%"
   direction: higher_better
   aggregation: ratio
+  aggregate: sum_numden
   numerator: counted shots (no AWP / shotgun; SSG08 counts) whose every enemy hurt is a head hit
   denominator: counted shots (no AWP / shotgun) that hit an enemy
   source: shots.hit_head, shots.hit WHERE shots.aim_shot
@@ -641,6 +693,7 @@
   format: "0%"
   direction: higher_better
   aggregation: ratio
+  aggregate: sum_numden
   numerator: gun shots fired while an enemy was visible that hit an enemy
   denominator: gun shots fired while an enemy was visible
   source: shots.enemy_spotted, shots.hit
@@ -657,6 +710,7 @@
   format: "0%"
   direction: higher_better
   aggregation: ratio
+  aggregate: sum_numden
   numerator: hits among rifle spray shots (spray >= 3 shots, gap <= 0.25 s, 3rd bullet on, enemy visible)
   denominator: those rifle spray shots
   source: shots.spray_id, shots.shot_index_in_spray
@@ -672,6 +726,7 @@
   format: "0%"
   direction: higher_better
   aggregation: ratio
+  aggregate: sum_numden
   numerator: rifle shots at a visible enemy, not ducking, with speed_2d < 34% of the weapon's max speed
   denominator: rifle shots at a visible enemy, not ducking
   source: shots.speed_2d, shots.ducking, shots.enemy_spotted
@@ -688,6 +743,7 @@
   format: "0%"
   direction: higher_better
   aggregation: ratio
+  aggregate: sum_numden
   numerator: first bullets (no shot in the 0.5 s before, enemy visible, no sniper) that hit
   denominator: those first bullets
   source: shots.first_bullet, shots.enemy_spotted
@@ -703,6 +759,7 @@
   format: "0"
   direction: lower_better
   aggregation: median
+  aggregate: recompute
   source: engagements.ttd_ms WHERE ttd_ms < 1000
   scopes: [all]
   coach_hint: Time from first seeing an enemy to first damaging him. High values usually mean poor crosshair placement or unprepared peeks.
@@ -717,6 +774,7 @@
   format: "0"
   direction: lower_better
   aggregation: median
+  aggregate: recompute
   source: engagements.ttk_ms (engagements that end in a kill)
   scopes: [all]
   ref: docs/metrics/leetify-metrics-spec.md#1-aim
@@ -730,6 +788,7 @@
   format: "0.0"
   direction: lower_better
   aggregation: median
+  aggregate: recompute
   source: engagements.crosshair_err_deg (view at first_seen vs view at first damage) WHERE ttd_ms < 1000
   scopes: [all]
   coach_hint: How far you had to move your crosshair after an enemy appeared. Pre-aim common angles at head height.

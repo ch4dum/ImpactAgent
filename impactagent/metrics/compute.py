@@ -21,6 +21,7 @@ from impactagent.constants import (
     TRADE_ATTEMPT_AIM_DEG,
     TRADE_WINDOW_SECONDS,
 )
+from impactagent.metrics import numden
 from impactagent.metrics.aim import aim_metrics
 from impactagent.metrics.rws import rws_metrics
 from impactagent.parse.demo import ParsedDemo
@@ -141,6 +142,24 @@ def general_metrics(p: ParsedDemo, pr: pd.DataFrame) -> pd.DataFrame:
     # ADR / KAST / HLTV keep rounds played.
     out["opening_attempt_pct"] = out["opening_attempts"] / len(p.rounds)
     out["opening_success_pct"] = out["opening_wins"] / out["opening_attempts"].replace(0, np.nan)
+
+    # numerator / denominator of the ratio metrics (metrics/numden.py, data-model §2.5).
+    out["kd_num"] = out["kills"]
+    out["kd_den"] = out["deaths"]
+    out["adr_num"] = out["damage"]
+    out["adr_den"] = out["rounds"]
+    out["kast_num"] = out["kast_rounds"]
+    out["kast_den"] = out["rounds"]
+    out["hs_kill_pct_num"] = out["hs_kills"]
+    out["hs_kill_pct_den"] = out["kills"]
+    # The value is rounded to whole dollars (kept, it is the displayed value), so the numerator is
+    # that rounded value x rounds: Σnum/Σden across matches is the rounds-weighted mean.
+    out["equip_value_avg_num"] = out["equip_value_avg"] * out["rounds"]
+    out["equip_value_avg_den"] = out["rounds"]
+    out["opening_attempt_pct_num"] = out["opening_attempts"]
+    out["opening_attempt_pct_den"] = len(p.rounds)  # rounds in the match, not rounds played
+    out["opening_success_pct_num"] = out["opening_wins"]
+    out["opening_success_pct_den"] = out["opening_attempts"]
     return out
 
 
@@ -161,16 +180,17 @@ def _utility_value(inv, skip_one_of: str | None = None) -> int:
     return sum(GRENADE_PRICES.get(name, 0) for name in set(items))
 
 
-def _unused_utility(p: ParsedDemo, all_kills: pd.DataFrame) -> pd.Series:
-    """Average $ of grenades held at death (calibrated on inferno-44a522c3, see spec).
+def _unused_utility(p: ParsedDemo, all_kills: pd.DataFrame) -> pd.DataFrame:
+    """$ of grenades held at each death (calibrated on inferno-44a522c3, see spec).
 
     - A grenade thrown <= THROWN_GRENADE_GRACE_SECONDS before death that is still the active
       weapon is not counted.
-    - Denominator = every death event incl. post-match ones (Leetify does this).
+    - One row per death event incl. post-match ones (Leetify does this): the metric's value is
+      the mean over these rows, so its numerator / denominator are this column's sum / count.
     """
     inv = p.death_inventory
     if inv.empty:
-        return pd.Series(dtype=float)
+        return pd.DataFrame(columns=["steam_id", "value"])
     deaths = all_kills[["tick", "victim_id", "round_no"]].rename(columns={"victim_id": "steam_id"})
     inv = deaths.merge(inv, on=["tick", "steam_id"], how="left")
     grace = int(THROWN_GRENADE_GRACE_SECONDS * p.tickrate)
@@ -190,7 +210,7 @@ def _unused_utility(p: ParsedDemo, all_kills: pd.DataFrame) -> pd.Series:
         return active if not t.empty else None
 
     inv["value"] = [_utility_value(r["inventory"], just_thrown(r)) for _, r in inv.iterrows()]
-    return inv.groupby("steam_id")["value"].mean()
+    return inv[["steam_id", "value"]]
 
 
 def utility_metrics(p: ParsedDemo, all_kills: pd.DataFrame | None = None) -> pd.DataFrame:
@@ -214,6 +234,10 @@ def utility_metrics(p: ParsedDemo, all_kills: pd.DataFrame | None = None) -> pd.
     out["friends_flashed"] = friend.groupby("thrower_id").size().reindex(out.index).fillna(0).astype(int)
     out["enemies_flashed_per_flash"] = out["enemies_flashed"] / out["flash_thrown"].replace(0, np.nan)
     out["friends_flashed_per_flash"] = out["friends_flashed"] / out["flash_thrown"].replace(0, np.nan)
+    out["enemies_flashed_per_flash_num"] = out["enemies_flashed"]
+    out["enemies_flashed_per_flash_den"] = out["flash_thrown"]
+    out["friends_flashed_per_flash_num"] = out["friends_flashed"]
+    out["friends_flashed_per_flash_den"] = out["flash_thrown"]
     out["enemy_blind_seconds_total"] = enemy.groupby("thrower_id")["duration"].sum().reindex(out.index).fillna(0)
 
     # Blind duration: per flash, longest enemy blind; averaged over flashes that blinded >=1 live
@@ -221,6 +245,8 @@ def utility_metrics(p: ParsedDemo, all_kills: pd.DataFrame | None = None) -> pd.
     key = "entity_id" if enemy_any["entity_id"].notna().any() else "tick"
     per_flash = enemy_any.groupby(["thrower_id", key])["duration"].max()
     out["flash_blind_duration_avg"] = per_flash.groupby(level=0).mean().reindex(out.index)
+    out["flash_blind_duration_avg_num"] = per_flash.groupby(level=0).sum().reindex(out.index)
+    out["flash_blind_duration_avg_den"] = per_flash.groupby(level=0).size().reindex(out.index)
 
     # Flash assists (from kill events)
     k = p.kills[~p.kills["is_team_kill"] & ~p.kills["is_suicide"]]
@@ -243,6 +269,8 @@ def utility_metrics(p: ParsedDemo, all_kills: pd.DataFrame | None = None) -> pd.
     out["flashes_leading_to_kill"] = pd.Series(leading, dtype="object").value_counts().reindex(out.index).fillna(0).astype(int)
     # Per KILL (one flash can count several times), by anyone incl. the thrower, / flashes thrown.
     out["flash_assist_pct"] = out["flashes_leading_to_kill"] / out["flash_thrown"].replace(0, np.nan)
+    out["flash_assist_pct_num"] = out["flashes_leading_to_kill"]
+    out["flash_assist_pct_den"] = out["flash_thrown"]
 
     # HE / fire damage
     dmg = p.damages[p.damages["attacker_id"].notna()]
@@ -254,9 +282,17 @@ def utility_metrics(p: ParsedDemo, all_kills: pd.DataFrame | None = None) -> pd.
     out["he_damage_team"] = he[he["is_team"]].groupby("attacker_id")[HE_TEAM_DMG_COL].sum().reindex(out.index).fillna(0)
     out["he_damage_per_he"] = out["he_damage_enemies"] / out["he_thrown"].replace(0, np.nan)
     out["he_team_damage_per_he"] = out["he_damage_team"] / out["he_thrown"].replace(0, np.nan)
+    out["he_damage_per_he_num"] = out["he_damage_enemies"]
+    out["he_damage_per_he_den"] = out["he_thrown"]
+    out["he_team_damage_per_he_num"] = out["he_damage_team"]
+    out["he_team_damage_per_he_den"] = out["he_thrown"]
     out["molotov_damage_enemies"] = fire[~fire["is_team"]].groupby("attacker_id")["dmg_effective"].sum().reindex(out.index).fillna(0)
 
-    out["unused_utility_on_death_avg"] = _unused_utility(p, all_kills if all_kills is not None else p.kills).reindex(out.index)
+    unused = _unused_utility(p, all_kills if all_kills is not None else p.kills)
+    by_sid = unused.groupby("steam_id")["value"]
+    out["unused_utility_on_death_avg"] = by_sid.mean().reindex(out.index)
+    out["unused_utility_on_death_avg_num"] = by_sid.sum().reindex(out.index)
+    out["unused_utility_on_death_avg_den"] = by_sid.size().reindex(out.index)
     return out
 
 
@@ -298,6 +334,8 @@ def trade_metrics(p: ParsedDemo) -> pd.DataFrame:
     out["opening_deaths"] = g.size().reindex(out.index).fillna(0).astype(int)
     out["opening_deaths_traded"] = g.sum().reindex(out.index).fillna(0).astype(int)
     out["opening_traded_pct"] = out["opening_deaths_traded"] / out["opening_deaths"].replace(0, np.nan)
+    out["opening_traded_pct_num"] = out["opening_deaths_traded"]
+    out["opening_traded_pct_den"] = out["opening_deaths"]
     return out
 
 
@@ -363,7 +401,10 @@ def clutch_metrics(p: ParsedDemo, clutches: pd.DataFrame) -> pd.DataFrame:
 # --------------------------------------------------------------------------- all
 
 def match_tables(p: ParsedDemo, events: pd.DataFrame | None = None) -> dict[str, pd.DataFrame]:
-    """-> {"metrics": per-player metrics, "player_rounds", "clutches"} for one match.
+    """-> {"metrics": per-player metrics, "player_rounds", "clutches", "numden"} for one match.
+
+    `numden`: long `(steam_id, metric_id, numerator, denominator)` for the `ratio` metrics
+    (metrics/numden.py); the `<id>_num` / `<id>_den` helper columns are not in `metrics`.
 
     `events`: rating_events already built for this match (credit.build_rating_events);
     None = build them here (reads the demo again for wp_states).
@@ -385,7 +426,8 @@ def match_tables(p: ParsedDemo, events: pd.DataFrame | None = None) -> dict[str,
     impact = impact_metrics(replace(p, kills=all_kills), events)
     names = p.players.set_index("steam_id")[["name", "team"]]
     metrics = names.join(gen).join(util).join(trades).join(clutch).join(aim).join(rws).join(impact)
-    return {"metrics": metrics, "player_rounds": pr, "clutches": clutches}
+    metrics, metric_numden = numden.split(metrics)
+    return {"metrics": metrics, "player_rounds": pr, "clutches": clutches, "numden": metric_numden}
 
 
 def compute_match_metrics(p: ParsedDemo, events: pd.DataFrame | None = None) -> pd.DataFrame:
