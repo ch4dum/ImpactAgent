@@ -695,9 +695,15 @@ grant execute on function
     public.upload_quota_left(uuid, int)
   to api_role;
 
--- Keep later migrations from re-opening the same hole.
-alter default privileges in schema public
-    revoke execute on functions from public, anon, authenticated;
+-- Keep later migrations from re-opening the same hole. A per-schema default privilege can only
+-- add to the global default (Postgres: "you cannot revoke privileges per-schema if they are
+-- granted globally"), and EXECUTE on functions comes from the global default, so the PUBLIC
+-- revoke has to be global; the anon / authenticated defaults are revoked per schema. The
+-- migrations run as `postgres` (local CLI and `supabase db push`), hence `for role postgres`.
+alter default privileges for role postgres
+    revoke execute on functions from public;
+alter default privileges for role postgres in schema public
+    revoke execute on functions from anon, authenticated;
 
 -- pg_cron is available on Supabase (local + hosted); keep migration usable without it.
 do $$

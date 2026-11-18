@@ -153,6 +153,49 @@ def test_second_upload_of_the_same_demo_is_a_duplicate(pg, bundle_dir):
         dbutil.drop_user(pg, u2)
 
 
+def test_reingest_keeps_the_first_played_at(pg, bundle_dir):
+    """R14: a second ingest of the same demo keeps the original played_at everywhere."""
+    import json
+    from datetime import datetime, timedelta, timezone
+
+    payload = _payload(bundle_dir)
+    dem_sha = payload["match"]["dem_sha256"]
+    assert payload["match"]["played_at"] == payload["players"][0]["played_at"]
+    user = dbutil.make_user(pg, STEAM_A)
+    dbutil.drop_match(pg, dem_sha)
+    jobs = []
+    try:
+        j1 = dbutil.make_job(pg, declared_sha256=f"declared-{uuid.uuid4().hex}", user_id=user)
+        jobs.append(j1)
+        first = _finish_as_worker(pg, j1, payload)
+        stored = pg.execute("select played_at from matches where match_id = %s",
+                            (first["match_id"],)).fetchone()["played_at"]
+        board = pg.execute("select distinct played_at from match_players where match_id = %s",
+                           (first["match_id"],)).fetchall()
+        assert len(board) == 1 and board[0]["played_at"] == stored
+
+        later = (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()
+        payload2 = json.loads(json.dumps(payload))
+        payload2["match"]["played_at"] = later
+        for p in payload2["players"]:
+            p["played_at"] = later
+        j2 = dbutil.make_job(pg, declared_sha256=f"declared-{uuid.uuid4().hex}", user_id=user)
+        jobs.append(j2)
+        second = _finish_as_worker(pg, j2, payload2)
+        assert str(second["match_id"]) == str(first["match_id"])
+
+        assert pg.execute("select played_at from matches where match_id = %s",
+                          (first["match_id"],)).fetchone()["played_at"] == stored
+        board = pg.execute("select distinct played_at from match_players where match_id = %s",
+                           (first["match_id"],)).fetchall()
+        assert len(board) == 1 and board[0]["played_at"] == stored
+    finally:
+        for j in jobs:
+            dbutil.drop_job(pg, j)
+        dbutil.drop_match(pg, dem_sha)
+        dbutil.drop_user(pg, user)
+
+
 def test_worker_cannot_read_profiles(pg, bundle_dir):
     """worker_role reads `profiles` only through SECURITY DEFINER functions (backend.md §2.3)."""
     import psycopg
@@ -162,7 +205,6 @@ def test_worker_cannot_read_profiles(pg, bundle_dir):
     try:
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             pg.execute("select count(*) from profiles")
-            pg.fetchone()
     finally:
         pg.execute("reset role")
 
