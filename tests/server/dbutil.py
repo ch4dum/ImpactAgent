@@ -1,0 +1,70 @@
+"""Helpers for tests that write to the local Supabase (accounts, jobs, cleanup)."""
+
+from __future__ import annotations
+
+import uuid
+
+import psycopg
+
+TEST_PREFIX = "pytest-"
+
+
+def make_user(conn: psycopg.Connection, steam_id: str, name: str = "tester",
+              is_admin: bool = False) -> str:
+    """auth.users row + profiles row (what a Steam login would create). -> user_id."""
+    user_id = str(uuid.uuid4())
+    conn.execute(
+        """insert into auth.users (id, instance_id, aud, role, email, encrypted_password,
+                                   email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+                                   is_sso_user, is_anonymous, created_at, updated_at)
+           values (%s, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
+                   %s, '', now(), '{}'::jsonb, '{}'::jsonb, false, false, now(), now())""",
+        (user_id, f"{TEST_PREFIX}{steam_id}@example.invalid"),
+    )
+    conn.execute(
+        """insert into profiles (user_id, steam_id, persona_name, is_admin, last_login_at)
+           values (%s, %s, %s, %s, now())""",
+        (user_id, steam_id, name, is_admin),
+    )
+    return user_id
+
+
+def drop_user(conn: psycopg.Connection, user_id: str) -> None:
+    conn.execute("delete from auth.users where id = %s", (user_id,))
+
+
+def drop_match(conn: psycopg.Connection, dem_sha256: str) -> None:
+    conn.execute("delete from matches where dem_sha256 = %s", (dem_sha256,))
+
+
+def make_job(conn: psycopg.Connection, *, kind: str = "ingest", status: str = "running",
+             worker: str = "pytest-worker", declared_sha256: str | None = None,
+             upload_key: str | None = None, ext: str = "dem", dem_sha256: str | None = None,
+             target_version: str | None = None, user_id: str | None = None) -> str:
+    """Insert a job row directly (the API/worker paths are exercised by their own tests)."""
+    declared_sha256 = declared_sha256 or f"{TEST_PREFIX}{uuid.uuid4().hex}"
+    job_id = conn.execute(
+        """insert into jobs (kind, status, stage, upload_key, ext, declared_sha256, dem_sha256,
+                             target_version, locked_by, locked_at, heartbeat_at, attempts)
+           values (%s, %s, 'downloading', %s, %s, %s, %s, %s, %s, now(), now(), 1)
+           returning job_id""",
+        (kind, status, upload_key, ext, declared_sha256, dem_sha256, target_version,
+         worker if status == "running" else None),
+    ).fetchone()["job_id"]
+    if kind == "ingest" and status in ("queued", "running"):
+        req = conn.execute(
+            """insert into upload_requests (user_id, job_id, filename, ext, declared_size,
+                                            declared_sha256, status)
+               select coalesce(%s::uuid, (select user_id from profiles limit 1)), %s, 'test.dem',
+                      %s, 1, %s, 'processing'
+               returning request_id""",
+            (user_id, job_id, ext, declared_sha256),
+        ).fetchone()
+        if req is None:
+            conn.execute("delete from jobs where job_id = %s", (job_id,))
+            raise RuntimeError("make_job needs a profiles row first (make_user)")
+    return str(job_id)
+
+
+def drop_job(conn: psycopg.Connection, job_id: str) -> None:
+    conn.execute("delete from jobs where job_id = %s", (job_id,))

@@ -1,0 +1,103 @@
+"""Application settings, read from `.env` with pydantic-settings (backend.md §11).
+
+Secrets are `SecretStr` on purpose: printing / logging a `Settings` object or a field never
+shows the value. Code that needs the value calls `.get_secret_value()` at the point of use
+(psycopg / boto3 / JWT), and nothing logs it. `.env` itself is gitignored; `.env.example`
+lists the variable names only.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+ENV_FILE = REPO_ROOT / ".env"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=ENV_FILE, env_file_encoding="utf-8", extra="ignore", case_sensitive=False
+    )
+
+    # --- Postgres (Supabase): API and worker use separate login roles (backend.md §2.3) -------
+    database_url_api: SecretStr = SecretStr("")
+    database_url_worker: SecretStr = SecretStr("")
+    db_role_api: str = "api_role"
+    db_role_worker: str = "worker_role"
+    db_pool_min: int = 1
+    db_pool_max: int = 8
+    db_connect_timeout: float = 15.0
+
+    # --- Supabase Admin API (create / delete auth.users on Steam login) ----------------------
+    supabase_url: str = ""
+    supabase_service_role_key: SecretStr = SecretStr("")
+
+    # --- Cloudflare R2 ----------------------------------------------------------------------
+    r2_account_id: str = ""
+    r2_access_key_id: SecretStr = SecretStr("")
+    r2_secret_access_key: SecretStr = SecretStr("")
+    r2_bucket: str = "impactagent-dev"
+    r2_key_prefix: str = ""          # e.g. "test/" in automated tests; must end with "/"
+    r2_presign_seconds: int = 900    # 15 minutes (backend.md §4)
+    r2_incoming_ttl_days: int = 2    # lifecycle, backend.md §3
+    r2_failed_ttl_days: int = 7
+
+    # --- Session / Steam OpenID (backend.md §8) ---------------------------------------------
+    session_secret: SecretStr = SecretStr("")
+    session_cookie_name: str = "__Host-ia_session"
+    session_ttl_days: int = 30
+    # `__Host-` cookies need Secure + Path=/ and no Domain; over plain http (local dev) some
+    # browsers refuse them, so tests / local dev can fall back with COOKIE_INSECURE=1.
+    cookie_secure: bool = True
+    steam_api_key: SecretStr = SecretStr("")
+    steam_openid_url: str = "https://steamcommunity.com/openid/login"
+    steam_realm: str = "https://api.tammapol.com"
+    public_api_url: str = "http://localhost:8000"
+    frontend_origins: str = "http://localhost:3000"
+    next_origins: str = ""            # extra allowed `next` origins (default: frontend_origins)
+    http_timeout: float = 10.0
+
+    # --- Upload limits (backend.md §4) -------------------------------------------------------
+    max_upload_bytes: int = 512 * 1024 * 1024
+    uploads_per_day: int = 10
+    upload_expire_minutes: int = 60
+
+    # --- Worker (backend.md §5) -------------------------------------------------------------
+    worker_id: str = ""
+    worker_poll_seconds: float = 5.0
+    worker_heartbeat_seconds: float = 30.0
+
+    # --- Misc -------------------------------------------------------------------------------
+    admin_webhook_url: str = ""
+    gemini_api_key: SecretStr = SecretStr("")
+
+    # ---------------------------------------------------------------- helpers
+    @property
+    def frontend_origin_list(self) -> list[str]:
+        return [o.strip().rstrip("/") for o in self.frontend_origins.split(",") if o.strip()]
+
+    @property
+    def next_origin_list(self) -> list[str]:
+        return [o.strip().rstrip("/") for o in self.next_origins.split(",") if o.strip()] \
+            or self.frontend_origin_list
+
+    @property
+    def r2_endpoint_url(self) -> str:
+        return f"https://{self.r2_account_id}.r2.cloudflarestorage.com"
+
+    @property
+    def cookie_name(self) -> str:
+        return self.session_cookie_name if self.cookie_secure else "ia_session"
+
+    def normalized_key_prefix(self) -> str:
+        p = self.r2_key_prefix.strip()
+        return f"{p}/" if p and not p.endswith("/") else p
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()

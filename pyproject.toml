@@ -21,6 +21,38 @@ visibility = ["awpy>=3.1.1"]
 # WP-model training (impactagent/ratings). scikit-learn is used only to FIT the model; the
 # saved model is plain JSON and predict_wp runs on numpy alone (no sklearn at inference).
 train = ["scikit-learn>=1.3"]
+# FastAPI service + worker (docs/design/backend.md §11). `pip install -e .[server]` for both.
+api = [
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.27",
+    "pydantic-settings>=2.2",
+    "pyjwt>=2.8",
+]
+worker = [
+    "psycopg[binary,pool]>=3.1",
+    "boto3>=1.34",
+]
+# R2 / Parquet access shared by the API (presign, DuckDB) and the worker (upload, download).
+storage = [
+    "boto3>=1.34",
+    "duckdb>=1.0",
+]
+test = [
+    "pytest>=8",
+    "httpx>=0.27",
+    "psycopg[binary,pool]>=3.1",
+    "boto3>=1.34",
+    "duckdb>=1.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "integration: needs the local Supabase stack; skipped when unavailable",
+    "r2: writes objects under the test/ prefix of the R2 dev bucket and deletes them afterwards",
+]
+filterwarnings = ["ignore::DeprecationWarning"]
+
 
 [tool.setuptools.packages.find]
 # impactagent/ (library) at the root, iaserver (pipeline / api / worker) under server/.
