@@ -1,18 +1,23 @@
-"""8 Hz replay track of a match, one parquet file per round (docs/design/backend.md ยง6.3).
+"""8 Hz replay track of a match, one parquet file per round (docs/design/backend.md §6.3).
 
-Per sampled tick (every `tickrate / 8` ticks, from freeze_end โ’ 5 s to round_end + 5 s) and
+Per sampled tick (every `tickrate / 8` ticks, from freeze_end − 5 s to round_end + 5 s) and
 player: quantized position, view angles, HP, armor, active weapon, alive and a flag bitfield
 (ducking, scoped, defusing, blind, carrying the bomb). Plus the bomb's path for the round:
 carried by a player, lying on the ground after a drop, or planted.
 
-Everything is stored as small integer columns so zstd packs it well (~1โ€“3 MB per match). The
+The bomb's state at the start of a round is read from the C4 entity (awpy's `bomb` dataset,
+which reconstructs possession from entity / inventory state), not inferred from the first game
+event of the round: r1 guessed from the first event and had no bomb rows before it, r2 has the
+path from freeze end (backend.md §6.3).
+
+Everything is stored as small integer columns so zstd packs it well (~1–3 MB per match). The
 scales, the player index and the weapon table live in `replay/r{N}/meta.json`; the format is
 versioned separately from the event tables (`REPLAY_VERSION`), so a replay-only change does not
 force a parse bump.
 
 Built from the same plain `.dem` as the state snapshot (one parser, ~1 s) after the parse child
 process has finished: keeping it in `ParsedDemo` would make the pickled child result ~20x
-bigger (backend.md ยง6.3).
+bigger (backend.md §6.3).
 """
 
 from __future__ import annotations
@@ -28,7 +33,7 @@ import numpy as np
 import pandas as pd
 from demoparser2 import DemoParser
 
-REPLAY_VERSION = "r1"
+REPLAY_VERSION = "r2"
 REPLAY_HZ = 8
 WINDOW_SECONDS = 5.0  # collect this much before freeze end and after round end
 
@@ -45,9 +50,9 @@ BOMB_COLUMNS = ["round_no", "tick", "x", "y", "z", "carrier", "kind"]
 
 BOMB_DROPPED, BOMB_CARRIED, BOMB_PLANTED = 0, 1, 2
 
-# int16 covers ยฑ32767 quantized steps; keep headroom below the maximum.
+# int16 covers ±32767 quantized steps; keep headroom below the maximum.
 _XYZ_STEPS = 32000.0
-_YAW_SCALE = 0.01  # degrees per step (int16, ยฑ180)
+_YAW_SCALE = 0.01  # degrees per step (int16, ±180)
 _MIN_XYZ_SCALE = 0.05  # never finer than 5 cm: demo positions are noisy floats
 
 _ROUND_DTYPES = {"tick": "int32", "player": "int8", "x": "int16", "y": "int16", "z": "int16",
@@ -102,7 +107,7 @@ def _quantize(v, scale: float, dtype: str, lo: int, hi: int, what: str,
 
 
 def _norm_yaw(yaw) -> np.ndarray:
-    """-> [-180, 180) degrees, so int16 at 0.01ยฐ fits."""
+    """-> [-180, 180) degrees, so int16 at 0.01° fits."""
     return (np.asarray(yaw, dtype="float64") + 180.0) % 360.0 - 180.0
 
 
@@ -122,6 +127,52 @@ def _bomb_events(parser: DemoParser) -> pd.DataFrame:
             rows.append({"tick": int(tick), "kind": kind, "steam_id": None if pd.isna(s) else str(s)})
     return pd.DataFrame(rows, columns=["tick", "kind", "steam_id"]).sort_values(
         "tick", kind="mergesort").reset_index(drop=True)
+
+
+def _bomb_entity_states(plain_dem: Path, p, sampled: dict[int, np.ndarray]) -> dict[int, dict]:
+    """State of the C4 entity at the first sampled tick of every round (awpy, not events).
+
+    awpy's `bomb` dataset reconstructs possession (pickup / drop / plant / defuse) from the C4
+    entity and the players' inventories, so it also knows the hand-out at the start of a round,
+    which the demo fires as a `bomb_pickup` before freeze end (outside the sample window).
+    -> {round_no: {"carrier": steam_id} | {"ground": (x, y, z)}}; {} when awpy is not installed
+    or cannot read the demo (the caller then falls back to the first in-window event).
+    """
+    try:
+        import awpy
+    except ImportError:  # worker installed without .[visibility]
+        return {}
+    try:
+        raw = awpy.Demo(str(plain_dem)).bomb
+        # awpy returns polars: to_pandas keeps the column names (pd.DataFrame(polars) would
+        # interpret each column as a row)
+        frame = raw.to_pandas() if hasattr(raw, "to_pandas") else pd.DataFrame(raw)
+    except Exception:  # noqa: BLE001 - a replay without the entity state is still useful
+        return {}
+    if frame.empty or "tick" not in frame.columns:
+        return {}
+    frame = frame.sort_values("tick", kind="mergesort")
+    # The state of round N's bomb is decided by the actions after round N-1 ended (the hand-out
+    # happens in freeze time); round 1 looks from the start of the demo. Our own `start_tick` is
+    # not usable here: for the first round it equals freeze end (no round_start before it).
+    ends = {int(r.round_no): int(r.end_tick) for r in p.rounds.itertuples(index=False)}
+    order = sorted(ends)
+    lower = {rn: (-1 if i == 0 else ends[order[i - 1]]) for i, rn in enumerate(order)}
+    out: dict[int, dict] = {}
+    for rn, ticks in sampled.items():
+        if ticks.size == 0 or rn not in ends:
+            continue
+        # last possession action between the previous round end and the first sampled tick
+        prior = frame[(frame["tick"] > lower[rn]) & (frame["tick"] <= int(ticks[0]))]
+        if prior.empty:
+            continue
+        last = prior.iloc[-1]
+        event = str(last["event"])
+        if event == "pickup" and pd.notna(last["steamid"]):
+            out[rn] = {"carrier": str(int(last["steamid"]))}
+        elif event == "drop" and pd.notna(last["x"]):
+            out[rn] = {"ground": (float(last["x"]), float(last["y"]), float(last["z"]))}
+    return out
 
 
 def _blind_pairs(p, sampled: dict[int, np.ndarray]) -> set[tuple[int, str]]:
@@ -176,6 +227,7 @@ def build_replay(plain_dem: Path, p) -> Replay:
     parser = DemoParser(str(plain_dem))
     raw = pd.DataFrame(parser.parse_ticks(TICK_PROPS, ticks=all_ticks))
     events = _bomb_events(parser)
+    start_states = _bomb_entity_states(plain_dem, p, sampled)
     t["read"] = time.perf_counter() - t0
 
     index = {str(s): i for i, s in enumerate(p.players["steam_id"])}
@@ -200,11 +252,18 @@ def build_replay(plain_dem: Path, p) -> Replay:
     for rn, lo, hi in windows:
         evs = [(int(e.tick), e.kind, e.steam_id)
                for e in events[(events["tick"] >= lo) & (events["tick"] <= hi)].itertuples(index=False)]
-        # The demo fires no event when the bomb is handed out at round start: if the first
-        # possession event of the round is a drop / beginplant, that player carried it from the
-        # start. Otherwise the path starts at the first pickup (backend.md ยง6.3).
-        carrier = index.get(str(evs[0][2])) if evs and evs[0][1] in ("dropped", "beginplant") and evs[0][2] else None
-        ground = planted = None
+        # r2: where the C4 entity is at the first sampled tick (awpy). Falling back to r1's
+        # guess — if the first in-window event is a drop / beginplant, that player carried it —
+        # only when the entity state is unavailable (awpy missing / unreadable).
+        start_state = start_states.get(rn, {})
+        if start_state:
+            carrier = index.get(start_state["carrier"]) if "carrier" in start_state else None
+            ground = start_state.get("ground")
+        else:
+            carrier = (index.get(str(evs[0][2]))
+                       if evs and evs[0][1] in ("dropped", "beginplant") and evs[0][2] else None)
+            ground = None
+        planted = None
         ei = 0
         for tick in (int(x) for x in sampled[rn]):
             while ei < len(evs) and evs[ei][0] <= tick:
@@ -296,6 +355,10 @@ def build_replay(plain_dem: Path, p) -> Replay:
         "armor_scale": 1.0,
         "flags": dict(FLAG_BITS),
         "bomb_kinds": {"0": "dropped", "1": "carried", "2": "planted"},
+        # where the round-start bomb state came from: the C4 entity (awpy) or, as a fallback,
+        # the first in-window game event
+        "bomb_start_source": "awpy-entity" if start_states else "first-event",
+        "bomb_start_rounds": sorted(start_states),
         "columns": ROUND_COLUMNS,
         "players": [{"index": i, "steam_id": sid, "name": names.get(sid)}
                     for sid, i in sorted(index.items(), key=lambda kv: kv[1])],
