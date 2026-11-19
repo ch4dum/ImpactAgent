@@ -217,6 +217,66 @@ def test_rate_limit_returns_429(settings, pg, bundle_dir):
         pool.close()
 
 
+def test_upload_budget_is_separate_and_errors_are_cors_readable(settings, pg, bundle_dir):
+    app, pool, _store, s = _new_app(settings, pg, bundle_dir,
+                                    rate_limit_per_minute=240,
+                                    rate_limit_uploads_per_minute=1)
+    user = _user(pg, STEAM)
+    try:
+        with TestClient(app) as client:
+            app.dependency_overrides[current_user] = lambda: user
+            body = {"filename": "a.dem", "size": 10, "sha256": "9" * 64}
+            headers = {**CSRF}
+            first = client.post("/uploads", json=body, headers=headers)
+            assert first.status_code == 200
+            limited = client.post("/uploads", json={**body, "sha256": "8" * 64}, headers=headers)
+            assert limited.status_code == 429
+            assert limited.headers["access-control-allow-origin"] == ORIGIN
+            # polling GET /uploads/{id} never consumes the upload budget
+            for _ in range(5):
+                assert client.get(f"/uploads/{first.json()['request_id']}").status_code == 200
+    finally:
+        pool.close()
+        pg.execute("delete from jobs where declared_sha256 in (%s, %s)", ("9" * 64, "8" * 64))
+        dbutil.drop_user(pg, user["user_id"])
+
+
+def test_client_ip_only_trusts_configured_proxies(settings):
+    from types import SimpleNamespace
+
+    from iaserver.api.ratelimit import RateLimiter, client_ip
+
+    request = SimpleNamespace(client=SimpleNamespace(host="172.28.0.5"),
+                              headers={"cf-connecting-ip": "203.0.113.7"})
+    assert client_ip(request, settings.model_copy(
+        update={"trusted_proxy_ips": "172.28.0.0/24"})) == "203.0.113.7"
+    assert client_ip(request, settings.model_copy(update={"trusted_proxy_ips": ""})) == "172.28.0.5"
+
+    limiter = RateLimiter(2)
+    assert limiter.allow("a", now=0.0) and limiter.allow("a", now=0.1)
+    assert not limiter.allow("a", now=0.2)
+    assert limiter.allow("a", now=61.0)   # window moved
+
+
+def test_create_user_survives_a_concurrent_creation(settings):
+    import httpx
+
+    from iaserver.api import supabase_admin
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(409, json={"msg": "User already registered"})
+        return httpx.Response(200, json={"users": [{
+            "id": "11111111-1111-1111-1111-111111111111",
+            "email": f"{STEAM}@steam.invalid",
+            "user_metadata": {"steam_id": STEAM}}]})
+
+    transport = httpx.MockTransport(handler)
+    got = supabase_admin.create_user(settings, STEAM, transport=transport)
+    assert got == "11111111-1111-1111-1111-111111111111"
+    assert supabase_admin.find_user(settings, STEAM, transport=transport) == got
+
+
 def test_match_payload_does_not_leak_the_demo_hash(app_env, pg, bundle_dir):
     _payload, match_id = _seed_match(pg, bundle_dir)
     try:
@@ -236,26 +296,31 @@ def test_redaction_hides_all_read_paths(app_env, pg, bundle_dir):
     pg.execute("update profiles set steam_id = %s where user_id = %s", (player, user["user_id"]))
     _login(app_env, dict(pg.execute("select * from profiles where user_id = %s",
                                     (user["user_id"],)).fetchone()))
-    kills_before = app_env.client.get(f"/matches/{match_id}/kills").json()["kills"]
-    assert any(k["attacker_id"] == player or k["victim_id"] == player for k in kills_before)
+    try:
+        kills_before = app_env.client.get(f"/matches/{match_id}/kills").json()["kills"]
+        assert any(k["attacker_id"] == player or k["victim_id"] == player for k in kills_before)
 
-    result = app_env.client.post("/me/redact", headers=CSRF).json()
-    assert result["ok"]
+        result = app_env.client.post("/me/redact", headers=CSRF).json()
+        assert result["ok"]
 
-    listed = app_env.client.get(f"/matches/{match_id}").json()["players"]
-    assert all(p["steam_id"] != player for p in listed)
-    assert app_env.client.get(f"/matches/{match_id}/players/{player}").status_code == 404
-    assert app_env.client.get(f"/players/{player}").status_code == 404
-    assert app_env.client.get(
-        f"/matches/{match_id}/rating-breakdown?steam_id={player}").status_code == 404
-    kills_after = app_env.client.get(f"/matches/{match_id}/kills").json()["kills"]
-    assert all(k["attacker_id"] != player and k["victim_id"] != player for k in kills_after)
-
-    pg.execute("delete from redactions where steam_id = %s", (player,))
-    pg.execute("delete from jobs where kind = 'redact'")
-    pg.execute("update profiles set steam_id = %s where user_id = %s", (STEAM, user["user_id"]))
-    pg.execute("delete from matches where match_id = %s", (match_id,))
-    dbutil.drop_user(pg, user["user_id"])
+        listed = app_env.client.get(f"/matches/{match_id}").json()["players"]
+        assert all(p["steam_id"] != player for p in listed)
+        assert app_env.client.get(f"/matches/{match_id}/players/{player}").status_code == 404
+        assert app_env.client.get(f"/players/{player}").status_code == 404
+        assert app_env.client.get(
+            f"/matches/{match_id}/rating-breakdown?steam_id={player}").status_code == 404
+        kills_after = app_env.client.get(f"/matches/{match_id}/kills").json()["kills"]
+        # rows stay in the feed, only the identity is blanked (review R81)
+        assert len(kills_after) == len(kills_before)
+        assert all(k["attacker_id"] != player and k["victim_id"] != player for k in kills_after)
+    finally:
+        pg.execute("delete from redactions where steam_id = %s", (player,))
+        pg.execute("delete from jobs where kind = 'redact' and progress ->> 'steam_ids' like %s",
+                   (f"%{player}%",))
+        pg.execute("update profiles set steam_id = %s where user_id = %s",
+                   (STEAM, user["user_id"]))
+        pg.execute("delete from matches where match_id = %s", (match_id,))
+        dbutil.drop_user(pg, user["user_id"])
 
 
 def test_failed_upload_hides_internal_error(app_env, pg):
@@ -291,12 +356,27 @@ def test_admin_retry_and_recompute(app_env, pg):
         bad_id = app_env.client.get("/admin/jobs/not-a-uuid")
         assert bad_id.status_code == 400
 
+        # a retry with the demo still in failed/ goes back to the queue
+        ingest = dbutil.make_job(pg, status="queued", worker="nobody",
+                                 user_id=admin["user_id"])
+        pg.execute("update jobs set status = 'failed', fault = 'ours' where job_id = %s",
+                   (ingest,))
+        app_env.store.put_bytes(app_env.store.failed_key(ingest, ".dem"), b"PBDEMS2" + b"x" * 8)
+        app_env.store.put_json(app_env.store.key("failed", ingest, "error.json"),
+                               {"code": "invariant"})
+        retried = app_env.client.post(f"/admin/jobs/{ingest}/retry", headers=CSRF)
+        assert retried.status_code == 200 and retried.json()["status"] == "queued"
+        assert pg.execute("select status from jobs where job_id = %s",
+                          (ingest,)).fetchone()["status"] == "queued"
+        pg.execute("delete from jobs where job_id = %s", (ingest,))
+
         payload, match_id = _seed_match(pg, app_env.app.state.reader.bundle_dir)
         queued = app_env.client.post("/admin/recompute", json={"match_ids": [match_id]},
                                      headers=CSRF)
         assert queued.status_code == 200 and queued.json()["matches"] == 1
     finally:
-        pg.execute("delete from jobs where kind = 'recompute'")
+        pg.execute("delete from jobs where kind = 'recompute' and progress ->> 'targets' like %s",
+                   (f"%{match_id}%",))
         pg.execute("delete from jobs where job_id = %s", (job,))
         pg.execute("delete from matches where match_id = %s", (match_id,))
         dbutil.drop_user(pg, admin["user_id"])

@@ -100,12 +100,13 @@ def get_kills(match_id: str, db=Depends(get_db), reader: ParquetReader = Depends
         df = df[df["round_no"] == round_no]
     hidden = _hidden_ids(db, match["match_id"])
     if hidden:
-        # §9: the Parquet is rewritten by the redact job, but never expose the rows before it
-        # finishes (or if it fails).
-        mask = df["attacker_id"].astype(str).isin(hidden) | \
-            df["victim_id"].astype(str).isin(hidden) | \
-            df["assister_id"].astype(str).isin(hidden)
-        df = df[~mask]
+        # §9: the Parquet is rewritten by the redact job, but before that (or if it fails) the
+        # ids are blanked — the kill stays in the feed, only the identity is gone (review R81).
+        for col in ("attacker_id", "victim_id", "assister_id"):
+            if col in df.columns:
+                mask = df[col].astype(str).isin(hidden)
+                if mask.any():
+                    df.loc[mask, col] = None
     return {"kills": df.replace({float("nan"): None}).to_dict(orient="records")}
 
 

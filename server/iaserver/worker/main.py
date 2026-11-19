@@ -12,6 +12,7 @@ this worker stops touching R2 / `job_errors` and lets `finish_job` / `fail_job` 
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import tempfile
@@ -269,6 +270,16 @@ class Worker:
         bundle_dir = tmp / "bundle"
         manifest = write_bundle(bundle, bundle_dir)
 
+        # A player who asked for redaction before this ingest must not reach R2 unredacted (§9).
+        player_ids = [str(s) for s in bundle.events["players"]["steam_id"]]
+        hidden = self._redacted_ids(player_ids)
+        if hidden:
+            from iaserver.pipeline.redact import redact_bundle
+
+            names = [str(n) for n in bundle.events["players"]["name"]
+                     if str(n) not in ("", "nan", "None")]
+            redact_bundle(bundle_dir, hidden, self.settings.require_redaction_salt(), names)
+
         self._stage(hb, "storing")
         self.store.upload_bundle(bundle_dir, bundle.sha256)
         payload = rows.bundle_payload(manifest, bundle.events, bundle.derived,
@@ -336,14 +347,17 @@ class Worker:
 
     # ------------------------------------------------------------------ helpers
     def _redact(self, job: dict, tmp: Path, hb: Heartbeat) -> str:
-        """§9: rewrite the Parquet files of every match of the requester and publish them."""
-        from iaserver.api.privacy import redact_bundle
+        """§9: rewrite the Parquet / meta.json files of every match of the requester."""
+        from iaserver.pipeline.redact import redact_bundle
 
         progress = job.get("progress") or {}
         steam_ids = [str(s) for s in (progress.get("steam_ids") or [])]
         targets = progress.get("targets") or []
-        if not steam_ids or not targets:
-            raise JobFailure("redact job has no steam_ids / targets in progress")
+        if not steam_ids:
+            raise JobFailure("redact job has no steam_ids in progress")
+        if not targets:
+            # nothing stored for this player: nothing to rewrite
+            return self._finish(job, {"steam_ids": steam_ids, "match_ids": []})["status"]
         salt = self.settings.require_redaction_salt()
         match_ids: list[str] = []
         for target in targets:
@@ -351,9 +365,19 @@ class Worker:
             match_ids.append(target["match_id"])
             self._stage(hb, f"downloading {dem_sha[:8]}")
             bundle_dir = tmp / dem_sha
-            self.store.download_bundle(dem_sha, bundle_dir)
+            manifest = self.store.download_bundle(dem_sha, bundle_dir)
+            # Old derived prefixes would resurrect unredacted rows through a rollback: drop them
+            # (the current prefix is re-written below) and clear the history.
+            for old in manifest.get("derived_history", []):
+                self.store.delete_prefix(
+                    f"{self.store.bundle_prefix(dem_sha)}/{old['prefix']}/")
+            if manifest.get("derived_history"):
+                manifest["derived_history"] = []
+                (bundle_dir / "manifest.json").write_text(
+                    json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
             self._stage(hb, f"redacting {dem_sha[:8]}")
-            redact_bundle(bundle_dir, steam_ids, salt)
+            names = [target.get("name")] if target.get("name") else []
+            redact_bundle(bundle_dir, steam_ids, salt, names)
             self._stage(hb, f"storing {dem_sha[:8]}")
             self.store.upload_bundle(bundle_dir, dem_sha)
         return self._finish(job, {"steam_ids": steam_ids, "match_ids": match_ids})["status"]
@@ -361,6 +385,13 @@ class Worker:
     def _match_for(self, dem_sha256: str) -> dict | None:
         with self.conn() as conn:
             return rpc(conn, "match_by_dem", dem_sha256)
+
+    def _redacted_ids(self, steam_ids: list[str]) -> list[str]:
+        if not steam_ids:
+            return []
+        with self.conn() as conn:
+            hidden = rpc(conn, "redacted_ids", steam_ids)
+        return [str(s) for s in (hidden or [])]
 
     def _finish(self, job: dict, payload: dict) -> dict:
         with self.conn() as conn:

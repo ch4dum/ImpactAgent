@@ -46,6 +46,8 @@ def client_ip(request: Request, settings: Settings) -> str:
 class RateLimiter:
     """Sliding 60 s window per key; an in-process limiter is enough for the single beta box."""
 
+    MAX_KEYS = 4096
+
     def __init__(self, per_minute: int):
         self.per_minute = max(0, int(per_minute))
         self._hits: dict[str, deque[float]] = {}
@@ -64,7 +66,14 @@ class RateLimiter:
             if len(hits) >= limit:
                 return False
             hits.append(now)
+            if len(self._hits) > self.MAX_KEYS:
+                self._prune(window)
             return True
+
+    def _prune(self, window: float) -> None:
+        """Drop keys whose window is empty so a stream of IPs cannot grow the dict forever."""
+        for key in [k for k, v in self._hits.items() if not v or v[-1] < window]:
+            del self._hits[key]
 
     def reset(self) -> None:
         with self._lock:

@@ -55,21 +55,13 @@ def create_app(settings: Settings | None = None, *, pool: ConnectionPool | None 
     app.state.limiter = limiter
     app.state.upload_limiter = upload_limiter
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=s.frontend_origin_list,
-        allow_credentials=True,   # cookie session: never "*" (backend.md §8)
-        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "X-IA-CSRF"],
-        max_age=600,
-    )
-
     @app.middleware("http")
     async def guard(request: Request, call_next):
-        # §7: per-IP limit; uploads get their own (much smaller) budget.
+        # §7: per-IP limit; only POST /uploads gets the small upload budget (polling
+        # GET /uploads/{id} must not eat it — review R83).
         ip = client_ip(request, s)
-        limited = (not upload_limiter.allow(ip)) if request.url.path.startswith("/uploads") \
-            else (not limiter.allow(ip))
+        is_upload = request.method == "POST" and request.url.path.rstrip("/") == "/uploads"
+        limited = (not upload_limiter.allow(ip)) if is_upload else (not limiter.allow(ip))
         if limited:
             return JSONResponse({"detail": "rate limit exceeded"}, status_code=429,
                                 headers={"Retry-After": "60"})
@@ -81,6 +73,17 @@ def create_app(settings: Settings | None = None, *, pool: ConnectionPool | None 
             if origin not in s.frontend_origin_list:
                 return JSONResponse({"detail": "origin not allowed"}, status_code=403)
         return await call_next(request)
+
+    # Registered last so CORS is the outermost layer: 429/403 from `guard` still get the CORS
+    # headers a browser needs to read them (review R83).
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=s.frontend_origin_list,
+        allow_credentials=True,   # cookie session: never "*" (backend.md §8)
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "X-IA-CSRF"],
+        max_age=600,
+    )
 
     for module in (meta, auth, uploads, matches, players, privacy, admin):
         app.include_router(module.router)

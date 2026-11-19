@@ -155,7 +155,8 @@ def test_redaction_hides_the_name_immediately(app_env, pg, bundle_dir):
     assert any(p["name"].startswith("Player ") for p in after)
 
     pg.execute("delete from redactions where steam_id = %s", (player,))
-    pg.execute("delete from jobs where kind = 'redact'")
+    pg.execute("delete from jobs where kind = 'redact' and progress ->> 'steam_ids' like %s",
+               (f"%{player}%",))
     pg.execute("update profiles set steam_id = %s where user_id = %s", (STEAM, user["user_id"]))
     pg.execute("delete from matches where match_id = %s", (match_id,))
     dbutil.drop_user(pg, user["user_id"])

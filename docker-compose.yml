@@ -13,6 +13,7 @@ x-r2: &r2
   R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
   R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
   R2_BUCKET: ${R2_BUCKET:-impactagent-dev}
+  R2_KEY_PREFIX: ${R2_KEY_PREFIX:-}
   R2_ENDPOINT: ${R2_ENDPOINT:-}
   R2_REGION: ${R2_REGION:-auto}
   R2_URL_STYLE: ${R2_URL_STYLE:-path}
@@ -25,13 +26,17 @@ services:
     environment:
       <<: *r2
       DATABASE_URL_API: ${DOCKER_DATABASE_URL_API:-postgresql://postgres:postgres@host.docker.internal:54322/postgres}
+      DB_ROLE_API: ${DB_ROLE_API:-api_role}
       SUPABASE_URL: ${SUPABASE_URL:-}
       SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:-}
       SESSION_SECRET: ${SESSION_SECRET:-}
+      SESSION_TTL_DAYS: ${SESSION_TTL_DAYS:-30}
+      SESSION_COOKIE_NAME: ${SESSION_COOKIE_NAME:-__Host-ia_session}
       STEAM_API_KEY: ${STEAM_API_KEY:-}
       STEAM_REALM: ${STEAM_REALM:-https://api.tammapol.com}
       PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:8000}
       FRONTEND_ORIGINS: ${FRONTEND_ORIGINS:-http://localhost:3000}
+      NEXT_ORIGINS: ${NEXT_ORIGINS:-}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-536870912}
       UPLOADS_PER_DAY: ${UPLOADS_PER_DAY:-10}
@@ -59,9 +64,11 @@ services:
     environment:
       <<: *r2
       DATABASE_URL_WORKER: ${DOCKER_DATABASE_URL_WORKER:-postgresql://postgres:postgres@host.docker.internal:54322/postgres}
+      DB_ROLE_WORKER: ${DB_ROLE_WORKER:-worker_role}
       REDACTION_SALT: ${REDACTION_SALT:-}
       WORKER_ID: ${WORKER_ID:-homelab-worker}
       WORKER_POLL_SECONDS: ${WORKER_POLL_SECONDS:-5}
+      WORKER_HEARTBEAT_SECONDS: ${WORKER_HEARTBEAT_SECONDS:-30}
       AWPY_DATA_DIR: /root/.awpy
     extra_hosts:
       - "host.docker.internal:host-gateway"

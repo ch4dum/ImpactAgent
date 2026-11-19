@@ -15,10 +15,10 @@ def _profile_or_404(db: psycopg.Connection, steam_id: str) -> dict:
                      "where steam_id = %s", (steam_id,)).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="no profile for this steam id")
-    # §9: a redacted player has no public profile anymore, even while the Parquet rewrite runs.
-    visible = db.execute("select 1 from match_players where steam_id = %s and not redacted "
-                         "limit 1", (steam_id,)).fetchone()
-    if visible is None:
+    # §9: after a redaction request the profile disappears immediately (review R82); a profile
+    # that simply has no matches yet still works.
+    hidden = db.execute("select 1 from redactions where steam_id = %s", (steam_id,)).fetchone()
+    if hidden is not None:
         raise HTTPException(status_code=404, detail="no profile for this steam id")
     return dict(row)
 

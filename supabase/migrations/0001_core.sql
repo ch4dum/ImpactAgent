@@ -706,6 +706,16 @@ as $$
               from matches where dem_sha256 = p_dem_sha256) m;
 $$;
 
+-- Which of these steam ids were already redacted (§9): a new ingest must redact its Parquet
+-- before it is uploaded (review R80).
+create or replace function redacted_ids(p_steam_ids text[]) returns jsonb
+language sql security definer set search_path = public
+as $$
+    select coalesce(jsonb_agg(steam_id), '[]'::jsonb)
+      from redactions
+     where steam_id = any(p_steam_ids);
+$$;
+
 -- Function privileges (backend.md §2.3). These functions are SECURITY DEFINER, so EXECUTE is a
 -- data-access right: Postgres grants it to PUBLIC by default and Supabase's default privileges
 -- also hand it to anon / authenticated. Revoke all of it, then grant per role.
@@ -718,7 +728,8 @@ revoke execute on function
     public.reap_jobs(),
     public.retry_job(uuid),
     public.upload_quota_left(uuid, int),
-    public.match_by_dem(text)
+    public.match_by_dem(text),
+    public.redacted_ids(text[])
   from public, anon, authenticated;
 
 grant execute on function
@@ -727,7 +738,8 @@ grant execute on function
     public.heartbeat_job(uuid, text, text, jsonb),
     public.finish_job(uuid, text, jsonb),
     public.fail_job(uuid, text, job_fault, text, text, boolean),
-    public.match_by_dem(text)
+    public.match_by_dem(text),
+    public.redacted_ids(text[])
   to worker_role;
 
 grant execute on function
