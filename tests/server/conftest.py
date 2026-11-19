@@ -93,3 +93,45 @@ def r2_test_target(settings) -> tuple[bool, str]:
             return False, ("set R2_ENDPOINT to a local MinIO / LocalStack, or IA_TEST_REAL_R2=1 "
                            "for the R2 dev bucket")
     return r2_available(settings)
+
+
+# ------------------------------------------------------------------ API app fixtures
+@pytest.fixture()
+def api_settings(pg, settings):
+    """Settings whose session key is long enough to start the API (review R63)."""
+    from pydantic import SecretStr
+
+    from tests.server.apibase import ORIGIN
+
+    return settings.model_copy(update={
+        "session_secret": SecretStr("pytest-session-secret-0123456789abcdef"),
+        "redaction_salt": SecretStr("pytest-redaction-salt"),
+        "cookie_secure": False,
+        "public_api_url": "http://localhost:8000",
+        "frontend_origins": ORIGIN,
+        "steam_api_key": SecretStr("pytest"),
+        "r2_key_prefix": "test/api",
+        "rate_limit_per_minute": 240,
+        "rate_limit_uploads_per_minute": 120,
+    })
+
+
+@pytest.fixture()
+def app_env(api_settings, bundle_dir):
+    from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+
+    from iaserver.api.main import create_app
+    from iaserver.core.db import open_pool
+    from tests.server.apibase import StubReader
+    from tests.server.fakestore import FakeStore
+
+    store = FakeStore()
+    pool = open_pool(api_settings.database_url_api.get_secret_value(), "api_role",
+                     min_size=1, max_size=3)
+    app = create_app(api_settings, pool=pool, store=store,
+                     reader=StubReader(bundle_dir))
+    with TestClient(app) as client:
+        yield SimpleNamespace(client=client, app=app, store=store, settings=api_settings)
+    pool.close()

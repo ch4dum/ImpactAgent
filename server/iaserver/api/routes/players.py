@@ -15,6 +15,11 @@ def _profile_or_404(db: psycopg.Connection, steam_id: str) -> dict:
                      "where steam_id = %s", (steam_id,)).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="no profile for this steam id")
+    # §9: a redacted player has no public profile anymore, even while the Parquet rewrite runs.
+    visible = db.execute("select 1 from match_players where steam_id = %s and not redacted "
+                         "limit 1", (steam_id,)).fetchone()
+    if visible is None:
+        raise HTTPException(status_code=404, detail="no profile for this steam id")
     return dict(row)
 
 
@@ -24,7 +29,7 @@ def get_player(steam_id: str, db=Depends(get_db)) -> dict:
     totals = db.execute(
         """select count(*) as matches, sum(kills) as kills, sum(deaths) as deaths,
                   sum(assists) as assists
-             from match_players where steam_id = %s""", (steam_id,)).fetchone()
+             from match_players where steam_id = %s and not redacted""", (steam_id,)).fetchone()
     return {"profile": profile, "totals": dict(totals)}
 
 
@@ -33,7 +38,7 @@ def player_matches(steam_id: str, db=Depends(get_db),
                    cursor: str | None = None, limit: int = Query(default=30, ge=1, le=100)) -> dict:
     _profile_or_404(db, steam_id)
     params: list = [steam_id]
-    where = "mp.steam_id = %s"
+    where = "mp.steam_id = %s and not mp.redacted"
     if cursor:
         where += " and mp.played_at < %s"
         params.append(cursor)
@@ -57,7 +62,8 @@ def player_metrics(steam_id: str, db=Depends(get_db), ids: str | None = None,
     wanted = [i.strip() for i in (ids or "").split(",") if i.strip()]
     rows = db.execute(
         """select mp.metrics from match_players mp
-            where mp.steam_id = %s order by mp.played_at desc nulls last limit %s""",
+            where mp.steam_id = %s and not mp.redacted
+            order by mp.played_at desc nulls last limit %s""",
         (steam_id, last_n)).fetchall()
     sums: dict[str, dict] = {}
     for row in rows:

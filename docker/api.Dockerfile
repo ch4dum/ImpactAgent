@@ -21,6 +21,6 @@ RUN pip install --upgrade pip && pip install -e ".[api]"
 
 EXPOSE 8000
 
-# --proxy-headers: trust X-Forwarded-* only from cloudflared in this compose (backend.md §7).
-CMD ["uvicorn", "iaserver.api.main:main", "--factory", "--host", "0.0.0.0", "--port", "8000", \
-     "--proxy-headers", "--forwarded-allow-ips", "*"]
+# --proxy-headers is set by docker-compose with the compose subnet as the only trusted peer
+# (backend.md §7); the plain CMD here listens without trusting forwarded headers.
+CMD ["uvicorn", "iaserver.api.main:main", "--factory", "--host", "0.0.0.0", "--port", "8000"]

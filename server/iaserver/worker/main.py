@@ -344,7 +344,7 @@ class Worker:
         targets = progress.get("targets") or []
         if not steam_ids or not targets:
             raise JobFailure("redact job has no steam_ids / targets in progress")
-        salt = self.settings.session_secret.get_secret_value()
+        salt = self.settings.require_redaction_salt()
         match_ids: list[str] = []
         for target in targets:
             dem_sha = target["dem_sha256"]

@@ -16,14 +16,14 @@ def create_token(user_id: str, settings: Settings) -> str:
     now = int(time.time())
     payload = {"sub": str(user_id), "iat": now,
                "exp": now + int(settings.session_ttl_days) * 86400}
-    return jwt.encode(payload, settings.session_secret.get_secret_value(), algorithm=ALGORITHM)
+    return jwt.encode(payload, settings.require_session_secret(), algorithm=ALGORITHM)
 
 
 def read_token(token: str, settings: Settings) -> str | None:
     try:
-        payload = jwt.decode(token, settings.session_secret.get_secret_value(),
+        payload = jwt.decode(token, settings.require_session_secret(),
                              algorithms=[ALGORITHM])
-    except jwt.PyJWTError:
+    except (jwt.PyJWTError, RuntimeError):
         return None
     sub = payload.get("sub")
     return str(sub) if sub else None

@@ -13,12 +13,12 @@ STEAM_ID_RE = re.compile(r"^https://steamcommunity\.com/openid/id/(\d{17})$")
 SUMMARIES = "https://api.steampowered.com/ISteamUser/GetPlayerSummaries/v2/"
 
 
-def login_url(return_to: str, realm: str, nonce: str) -> str:
-    """Redirect the browser to Steam; `nonce` comes back as `state` on the callback."""
+def login_url(return_to: str, realm: str) -> str:
+    """Redirect the browser to Steam; `return_to` is echoed back verbatim (§8)."""
     params = {
         "openid.ns": "http://specs.openid.net/auth/2.0",
         "openid.mode": "checkid_setup",
-        "openid.return_to": f"{return_to}?state={urllib.parse.quote(nonce)}",
+        "openid.return_to": return_to,
         "openid.realm": realm,
         "openid.identity": "http://specs.openid.net/auth/2.0/identifier_select",
         "openid.claimed_id": "http://specs.openid.net/auth/2.0/identifier_select",

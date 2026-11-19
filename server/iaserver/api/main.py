@@ -1,4 +1,4 @@
-"""FastAPI application: CORS / CSRF middleware and the routers (backend.md §7, §8)."""
+"""FastAPI application: CORS / CSRF / Origin / rate limit middleware and the routers (§7, §8)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from psycopg_pool import ConnectionPool
 
+from iaserver.api.ratelimit import RateLimiter, client_ip
 from iaserver.api.routes import admin, auth, matches, meta, players, privacy, uploads
 from iaserver.core.db import api_pool
 from iaserver.core.parquet import ParquetReader
@@ -16,10 +17,16 @@ from iaserver.core.r2 import R2Store
 from iaserver.core.settings import Settings, get_settings
 from iaserver.pipeline.versions import components, pipeline_version
 
+MUTATING = ("POST", "PUT", "PATCH", "DELETE")
+
 
 def create_app(settings: Settings | None = None, *, pool: ConnectionPool | None = None,
                store: R2Store | None = None, reader: ParquetReader | None = None) -> FastAPI:
     s = settings or get_settings()
+    # Refuse to start with a weak / missing signing key (review R63).
+    s.require_session_secret()
+    limiter = RateLimiter(s.rate_limit_per_minute)
+    upload_limiter = RateLimiter(s.rate_limit_uploads_per_minute)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -45,6 +52,8 @@ def create_app(settings: Settings | None = None, *, pool: ConnectionPool | None 
     app.state.pool = pool
     app.state.store = store
     app.state.reader = reader
+    app.state.limiter = limiter
+    app.state.upload_limiter = upload_limiter
 
     app.add_middleware(
         CORSMiddleware,
@@ -56,13 +65,20 @@ def create_app(settings: Settings | None = None, *, pool: ConnectionPool | None 
     )
 
     @app.middleware("http")
-    async def csrf_and_origin(request: Request, call_next):
-        # Mutating requests need the header (forces a preflight) and a known Origin (§8).
-        if request.method not in ("GET", "HEAD", "OPTIONS"):
+    async def guard(request: Request, call_next):
+        # §7: per-IP limit; uploads get their own (much smaller) budget.
+        ip = client_ip(request, s)
+        limited = (not upload_limiter.allow(ip)) if request.url.path.startswith("/uploads") \
+            else (not limiter.allow(ip))
+        if limited:
+            return JSONResponse({"detail": "rate limit exceeded"}, status_code=429,
+                                headers={"Retry-After": "60"})
+        if request.method in MUTATING:
+            # §8: the CSRF header forces a preflight and the Origin must be allow-listed.
             if request.headers.get("x-ia-csrf") != "1":
                 return JSONResponse({"detail": "missing X-IA-CSRF header"}, status_code=403)
-            origin = request.headers.get("origin")
-            if origin and origin.rstrip("/") not in s.frontend_origin_list:
+            origin = (request.headers.get("origin") or "").rstrip("/")
+            if origin not in s.frontend_origin_list:
                 return JSONResponse({"detail": "origin not allowed"}, status_code=403)
         return await call_next(request)
 

@@ -10,12 +10,30 @@ from iaserver.core.parquet import ParquetError, ParquetReader
 
 router = APIRouter(tags=["matches"])
 
+# Public match fields: never dem_sha256 / fingerprint — knowing the sha256 lets anyone claim the
+# match through POST /uploads without the file (§5.3, review R71).
+MATCH_FIELDS = ("match_id", "map", "tickrate", "rounds_played", "score_a", "score_b", "winner",
+                "client_build", "played_at", "pipeline_version", "created_at")
+PLAYER_ROUND_FIELDS = ("round_no", "side", "kills", "deaths", "assists", "damage", "survived",
+                       "was_traded", "kast", "equip_value", "rating")
+
 
 def _match_or_404(db: psycopg.Connection, match_id) -> dict:
     row = db.execute("select * from matches where match_id = %s", (match_id,)).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="match not found")
     return dict(row)
+
+
+def _public_match(match: dict) -> dict:
+    return {k: match.get(k) for k in MATCH_FIELDS}
+
+
+def _hidden_ids(db: psycopg.Connection, match_id) -> set[str]:
+    """Steam ids redacted in this match: their rows are dropped from Parquet responses (§9)."""
+    rows = db.execute("select steam_id from match_players where match_id = %s and redacted",
+                      (match_id,)).fetchall()
+    return {str(r["steam_id"]) for r in rows}
 
 
 def _artifacts(db: psycopg.Connection, match_id) -> dict[str, dict]:
@@ -38,7 +56,7 @@ def get_match(match_id: str, db=Depends(get_db)) -> dict:
             p["steam_id"] = None
             p["name"] = f"Player {i + 1}"
         out_players.append(p)
-    return {"match": match, "players": out_players}
+    return {"match": _public_match(match), "players": out_players}
 
 
 @router.get("/matches/{match_id}/rounds")
@@ -54,16 +72,15 @@ def get_match_player(match_id: str, steam_id: str, db=Depends(get_db)) -> dict:
     match = _match_or_404(db, parse_uuid(match_id, "match_id"))
     player = db.execute("select * from match_players where match_id = %s and steam_id = %s",
                         (match["match_id"], steam_id)).fetchone()
-    if player is None:
+    if player is None or player["redacted"]:
+        # a redacted player has no steam_id anymore: 404 instead of a lookup oracle (§9)
         raise HTTPException(status_code=404, detail="player not in this match")
     player = dict(player)
-    redacted = player.pop("redacted")
-    if redacted:
-        player["steam_id"] = None
-        player["name"] = "Player"
+    player.pop("redacted", None)
+    cols = ", ".join(PLAYER_ROUND_FIELDS)
     rounds = db.execute(
-        "select * from player_rounds where match_id = %s and steam_id = %s order by round_no",
-        (match["match_id"], steam_id)).fetchall()
+        f"select {cols} from player_rounds where match_id = %s and steam_id = %s "
+        "order by round_no", (match["match_id"], steam_id)).fetchall()
     return {"player": player, "rounds": [dict(r) for r in rounds]}
 
 
@@ -81,6 +98,14 @@ def get_kills(match_id: str, db=Depends(get_db), reader: ParquetReader = Depends
         raise HTTPException(status_code=502, detail=f"cannot read kills: {exc}") from exc
     if round_no is not None:
         df = df[df["round_no"] == round_no]
+    hidden = _hidden_ids(db, match["match_id"])
+    if hidden:
+        # §9: the Parquet is rewritten by the redact job, but never expose the rows before it
+        # finishes (or if it fails).
+        mask = df["attacker_id"].astype(str).isin(hidden) | \
+            df["victim_id"].astype(str).isin(hidden) | \
+            df["assister_id"].astype(str).isin(hidden)
+        df = df[~mask]
     return {"kills": df.replace({float("nan"): None}).to_dict(orient="records")}
 
 
@@ -88,6 +113,10 @@ def get_kills(match_id: str, db=Depends(get_db), reader: ParquetReader = Depends
 def rating_breakdown(match_id: str, steam_id: str, db=Depends(get_db),
                      reader: ParquetReader = Depends(get_reader)) -> dict:
     match = _match_or_404(db, parse_uuid(match_id, "match_id"))
+    player = db.execute("select redacted from match_players where match_id = %s and steam_id = %s",
+                        (match["match_id"], steam_id)).fetchone()
+    if player is None or player["redacted"]:
+        raise HTTPException(status_code=404, detail="player not in this match")
     derived = _artifacts(db, match["match_id"]).get("derived")
     if not derived:
         raise HTTPException(status_code=404, detail="derived tables are not stored")

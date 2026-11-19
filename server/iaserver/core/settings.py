@@ -17,6 +17,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 ENV_FILE = REPO_ROOT / ".env"
+MIN_SECRET_BYTES = 32
 
 
 class Settings(BaseSettings):
@@ -54,6 +55,9 @@ class Settings(BaseSettings):
 
     # --- Session / Steam OpenID (backend.md §8) ---------------------------------------------
     session_secret: SecretStr = SecretStr("")
+    # Pseudonym salt for redaction (§9). Kept apart from SESSION_SECRET so the worker never
+    # holds the key that signs sessions (review R63).
+    redaction_salt: SecretStr = SecretStr("")
     session_cookie_name: str = "__Host-ia_session"
     session_ttl_days: int = 30
     # `__Host-` cookies need Secure + Path=/ and no Domain; over plain http (local dev) some
@@ -66,6 +70,11 @@ class Settings(BaseSettings):
     frontend_origins: str = "http://localhost:3000"
     next_origins: str = ""            # extra allowed `next` origins (default: frontend_origins)
     http_timeout: float = 10.0
+    # Requests per minute per client IP (backend.md §7); CF-Connecting-IP behind cloudflared.
+    rate_limit_per_minute: int = 120
+    rate_limit_uploads_per_minute: int = 12
+    # Only these peers may set CF-Connecting-IP (the compose network of cloudflared).
+    trusted_proxy_ips: str = ""
 
     # --- Upload limits (backend.md §4) -------------------------------------------------------
     max_upload_bytes: int = 512 * 1024 * 1024
@@ -117,6 +126,22 @@ class Settings(BaseSettings):
     def normalized_key_prefix(self) -> str:
         p = self.r2_key_prefix.strip()
         return f"{p}/" if p and not p.endswith("/") else p
+
+    # ---------------------------------------------------------------- required secrets
+    def require_session_secret(self) -> str:
+        """JWT signing key. Refuses to run with an empty / short key (review R63)."""
+        value = self.session_secret.get_secret_value()
+        if len(value.encode("utf-8")) < MIN_SECRET_BYTES:
+            raise RuntimeError(
+                f"SESSION_SECRET must be at least {MIN_SECRET_BYTES} bytes; "
+                "generate one with `openssl rand -hex 32` and put it in .env")
+        return value
+
+    def require_redaction_salt(self) -> str:
+        value = self.redaction_salt.get_secret_value()
+        if len(value.encode("utf-8")) < 8:
+            raise RuntimeError("REDACTION_SALT must be set (at least 8 bytes) in .env")
+        return value
 
 
 @lru_cache(maxsize=1)

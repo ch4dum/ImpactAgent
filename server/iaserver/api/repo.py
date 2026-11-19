@@ -179,6 +179,10 @@ def public_upload(row: dict) -> dict:
     if row.get("job_progress"):
         out["progress"] = row["job_progress"]
     if status == "failed":
-        out["error"] = {"code": row.get("error_code"), "message": row.get("error_message"),
-                        "fault": row.get("fault")}
+        fault = row.get("fault")
+        # §5.4: `ours` / `infra` messages are internal; the user only learns whose side failed.
+        message = row.get("error_message") if fault == "input" else (
+            "something failed on our side; please try again later" if fault == "ours"
+            else "a temporary problem, please retry later")
+        out["error"] = {"code": row.get("error_code"), "message": message, "fault": fault}
     return out

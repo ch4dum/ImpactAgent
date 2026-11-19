@@ -2,107 +2,22 @@
 
 Fast: FakeStore replaces R2 and a stub parquet reader replaces DuckDB, so only the local
 Supabase is needed. The heavy end-to-end upload (real demo through R2) is test_worker.py.
+The app fixtures live in conftest.py; shared helpers in apibase.py.
 """
 
 from __future__ import annotations
 
 import uuid
-from types import SimpleNamespace
 
-import pandas as pd
 import pytest
-from fastapi.testclient import TestClient
-from psycopg.types.json import Jsonb
 
 from iaserver.api import steam, supabase_admin
-from iaserver.api.deps import current_user
-from iaserver.api.main import create_app
-from iaserver.core.db import open_pool, rpc, set_role
-from iaserver.core.r2 import sha256_file
-from iaserver.core.settings import Settings
-from iaserver.pipeline import rows
-from iaserver.pipeline.bundle import read_bundle
 
 from . import dbutil
-from .fakestore import FakeStore
+from .apibase import ADMIN_STEAM, CSRF, ORIGIN, STEAM, login as _login, \
+    seed_match as _seed_match, user_row as _user
 
 pytestmark = pytest.mark.integration
-
-STEAM = "76561190000000041"
-ADMIN_STEAM = "76561190000000042"
-CSRF = {"X-IA-CSRF": "1"}
-ORIGIN = "http://localhost:3000"
-
-
-class StubReader:
-    """Same interface as ParquetReader, backed by the local bundle folder."""
-
-    def __init__(self, bundle_dir):
-        self.bundle_dir = bundle_dir
-
-    def read(self, dem_sha, prefix, table):
-        return pd.read_parquet(self.bundle_dir / prefix / f"{table}.parquet")
-
-    def close(self):
-        pass
-
-
-@pytest.fixture()
-def api_settings(pg, settings):
-    from iaserver.core.settings import get_settings
-    from pydantic import SecretStr
-
-    base = get_settings()
-    return base.model_copy(update={
-        "session_secret": SecretStr("pytest-session-secret"),
-        "cookie_secure": False,
-        "public_api_url": "http://localhost:8000",
-        "frontend_origins": "http://localhost:3000",
-        "session_cookie_name": "__Host-ia_session",
-        "steam_api_key": SecretStr("pytest"),
-        "r2_key_prefix": "test/api",
-    })
-
-
-@pytest.fixture()
-def app_env(api_settings, bundle_dir):
-    store = FakeStore()
-    pool = open_pool(api_settings.database_url_api.get_secret_value(), "api_role",
-                     min_size=1, max_size=3)
-    app = create_app(api_settings, pool=pool, store=store, reader=StubReader(bundle_dir))
-    with TestClient(app) as client:
-        yield SimpleNamespace(client=client, app=app, store=store, settings=api_settings, pg=None)
-    pool.close()
-
-
-def _login(app_env, user: dict):
-    app_env.app.dependency_overrides[current_user] = lambda: user
-
-
-def _user(pg, steam_id=STEAM, admin=False) -> dict:
-    # leftover rows from an earlier failed run would violate the unique steam_id
-    pg.execute("delete from profiles where steam_id = %s", (steam_id,))
-    uid = dbutil.make_user(pg, steam_id, name=f"tester{steam_id[-2:]}", is_admin=admin)
-    return dict(pg.execute("select * from profiles where user_id = %s", (uid,)).fetchone())
-
-
-def _seed_match(pg, bundle_dir) -> tuple[dict, str]:
-    """Insert a match through finish_job (as worker_role) -> (payload, match_id)."""
-    b = read_bundle(bundle_dir, layers=("events", "derived"))
-    payload = rows.bundle_payload(b["manifest"], b["events"], b["derived"],
-                                  versions=b["manifest"]["versions"])
-    user = dbutil.make_user(pg, "76561190000000049")
-    job = dbutil.make_job(pg, status="running", worker="pytest-api", user_id=user,
-                          declared_sha256=f"declared-{uuid.uuid4().hex}")
-    pg.execute("reset role")
-    set_role(pg, "worker_role")
-    try:
-        result = rpc(pg, "finish_job", job, "pytest-api", Jsonb(payload))
-    finally:
-        pg.execute("reset role")
-    pg.execute("delete from jobs where job_id = %s", (job,))
-    dbutil.drop_user(pg, user)
-    return payload, str(result["match_id"])
 
 
 def test_meta_endpoints(app_env):
@@ -226,6 +141,7 @@ def test_redaction_hides_the_name_immediately(app_env, pg, bundle_dir):
     pg.execute("insert into user_matches (user_id, match_id) values (%s, %s) on conflict do nothing",
                (user["user_id"], match_id))
     player = payload["players"][0]["steam_id"]
+    pg.execute("delete from profiles where steam_id = %s", (player,))
     pg.execute("update profiles set steam_id = %s where user_id = %s", (player, user["user_id"]))
     _login(app_env, dict(pg.execute("select * from profiles where user_id = %s",
                                     (user["user_id"],)).fetchone()))
@@ -267,6 +183,9 @@ def test_steam_login_uses_a_mocked_openid_check(app_env, pg, monkeypatch):
     def fake_summary(steam_id, api_key, transport=None):
         return {"persona_name": "pytest-steam", "avatar_url": "http://img"}
 
+    def fake_find(settings, steam_id, transport=None):
+        return None
+
     def fake_create(settings, steam_id, transport=None):
         uid = dbutil.make_user(pg, steam_id, name="pytest-steam")
         seen["user_id"] = uid
@@ -274,14 +193,16 @@ def test_steam_login_uses_a_mocked_openid_check(app_env, pg, monkeypatch):
 
     monkeypatch.setattr(steam, "verify_openid", fake_verify)
     monkeypatch.setattr(steam, "player_summary", fake_summary)
+    monkeypatch.setattr(supabase_admin, "find_user", fake_find)
     monkeypatch.setattr(supabase_admin, "create_user", fake_create)
     pg.execute("delete from profiles where steam_id = %s", (STEAM,))
 
     client = app_env.client
     state = "nonce-123"
     client.cookies.set("ia_openid_state", state)
+    # §8: return_to must be exactly the URL the server would have sent
     params = {"state": state,
-              "openid.return_to": "http://localhost:8000/auth/steam/callback",
+              "openid.return_to": f"http://localhost:8000/auth/steam/callback?state={state}",
               "openid.claimed_id": f"https://steamcommunity.com/openid/id/{STEAM}"}
     resp = client.get("/auth/steam/callback", params=params, follow_redirects=False)
     assert resp.status_code in (302, 307), resp.text

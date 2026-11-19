@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
-from iaserver.api.deps import admin_user, get_db, get_store
+from iaserver.api.deps import admin_user, get_db, get_store, parse_uuid
 from iaserver.core.db import rpc
 from iaserver.core.r2 import R2Store, R2Error
 
@@ -39,14 +39,15 @@ def list_jobs(fault: str | None = None, status: str | None = None,
 def get_job(job_id: str, db: psycopg.Connection = Depends(get_db),
             store: R2Store = Depends(get_store),
             _admin: dict = Depends(admin_user)) -> dict:
-    job = db.execute("select * from jobs where job_id = %s", (job_id,)).fetchone()
+    job_key = parse_uuid(job_id, "job_id")
+    job = db.execute("select * from jobs where job_id = %s", (job_key,)).fetchone()
     if job is None:
         raise HTTPException(status_code=404, detail="job not found")
     errors = db.execute("select * from job_errors where job_id = %s order by id desc limit 20",
-                        (job_id,)).fetchall()
+                        (job_key,)).fetchall()
     requests = db.execute("select * from upload_requests where job_id = %s",
-                          (job_id,)).fetchall()
-    failed_files = [o.key for o in store.list(store.key("failed", job_id))]
+                          (job_key,)).fetchall()
+    failed_files = [o.key for o in store.list(store.key("failed", job_key))]
     return {"job": dict(job), "errors": [dict(e) for e in errors],
             "requests": [dict(r) for r in requests], "failed_files": failed_files}
 
@@ -55,7 +56,8 @@ def get_job(job_id: str, db: psycopg.Connection = Depends(get_db),
 def retry_job(job_id: str, db: psycopg.Connection = Depends(get_db),
               store: R2Store = Depends(get_store),
               _admin: dict = Depends(admin_user)) -> dict:
-    job = db.execute("select * from jobs where job_id = %s", (job_id,)).fetchone()
+    job_key = parse_uuid(job_id, "job_id")
+    job = db.execute("select * from jobs where job_id = %s", (job_key,)).fetchone()
     if job is None:
         raise HTTPException(status_code=404, detail="job not found")
     if job["status"] not in ("failed", "canceled", "expired"):

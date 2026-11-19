@@ -432,7 +432,10 @@ begin
                         (r ->> 'deaths')::int, (r ->> 'assists')::int,
                         (r ->> 'adr')::real, (r ->> 'kast_pct')::real,
                         (r ->> 'hs_pct')::real, (r ->> 'impact')::real,
-                        r -> 'metrics', coalesce((r ->> 'redacted')::bool, false))
+                        r -> 'metrics',
+                        -- a redaction requested before this ingest still hides the player (§9)
+                        coalesce((r ->> 'redacted')::bool, false) or exists (
+                            select 1 from redactions rd where rd.steam_id = r ->> 'steam_id'))
                 on conflict (match_id, steam_id) do update set
                     name = excluded.name, team = excluded.team,
                     played_at = coalesce(match_players.played_at, excluded.played_at),
