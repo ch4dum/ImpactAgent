@@ -410,6 +410,14 @@ class Worker:
 
     def _finish(self, job: dict, payload: dict) -> dict:
         with self.conn() as conn:
+            # Take the same per-steam-id advisory locks as redact_current_user in a separate
+            # statement *before* finish_job: the function call is one statement with one
+            # READ COMMITTED snapshot, so a redaction that commits while we wait for the lock
+            # must be visible when the function's snapshot is taken (review R96/R99).
+            ids = sorted({str(p.get("steam_id")) for p in payload.get("players", [])
+                          if p.get("steam_id")})
+            for sid in ids:
+                conn.execute("select pg_advisory_xact_lock(hashtext(%s))", (sid,))
             return rpc(conn, "finish_job", str(job["job_id"]), self.worker_id, Jsonb(payload))
 
     def _record_error(self, job: dict, stage: str | None, fault: str, code: str,
