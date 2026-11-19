@@ -311,7 +311,8 @@ class Worker:
                 done_targets.append({
                     "match_id": target["match_id"],
                     "version": target["rollback_to"],
-                    "artifacts": [self._remote_artifact(dem_sha, target["rollback_to"])],
+                    "artifacts": [self._remote_artifact(target["match_id"], dem_sha,
+                                                       target["rollback_to"])],
                 })
                 continue
             self._stage(hb, f"downloading {dem_sha[:8]}")
@@ -339,7 +340,7 @@ class Worker:
             "set_current": not any(t.get("rollback_to") for t in targets),
         })["status"]
 
-    def _remote_artifact(self, dem_sha: str, version: str) -> dict:
+    def _remote_artifact(self, match_id: str, dem_sha: str, version: str) -> dict:
         """match_artifacts row for a derived prefix that already exists in R2 (rollback).
 
         The files are downloaded to hash them and count their rows, so the row is complete
@@ -353,8 +354,10 @@ class Worker:
         objects = self.store.list(prefix + "/")
         if not objects:
             raise JobFailure(f"rollback target derived/{version} is not in storage")
-        required = set(self.store.bundle_manifest(dem_sha)["layers"]["derived"]["files"])
-        missing = required - {Path(o.key).name for o in objects}
+        required = self._artifact_files(match_id, version)
+        if required is None:
+            raise JobFailure(f"rollback target derived/{version} has no artifact row")
+        missing = set(required) - {Path(o.key).name for o in objects}
         if missing:
             raise JobFailure(f"rollback target derived/{version} misses {sorted(missing)[:3]}")
         files: dict[str, dict] = {}
@@ -424,6 +427,10 @@ class Worker:
     def _match_for(self, dem_sha256: str) -> dict | None:
         with self.conn() as conn:
             return rpc(conn, "match_by_dem", dem_sha256)
+
+    def _artifact_files(self, match_id: str, version: str) -> dict | None:
+        with self.conn() as conn:
+            return rpc(conn, "derived_artifact_files", match_id, version)
 
     def _redacted_ids(self, steam_ids: list[str]) -> list[str]:
         if not steam_ids:

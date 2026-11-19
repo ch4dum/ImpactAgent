@@ -84,6 +84,9 @@ create table match_players (
     primary key (match_id, steam_id)
 );
 create index match_players_steam on match_players (steam_id, played_at desc);
+-- played_at is always set (upload time when the demo has no date, §13); the keyset cursor in
+-- /players/{steam_id}/matches relies on it (review R115).
+alter table match_players alter column played_at set not null;
 
 create table rounds (
     match_id        uuid not null references matches (match_id) on delete cascade,
@@ -754,6 +757,15 @@ as $$
               from matches where dem_sha256 = p_dem_sha256) m;
 $$;
 
+-- Files recorded for one match_artifacts row: a rollback checks the target version against its
+-- own file list, not the current one (review R115).
+create or replace function derived_artifact_files(p_match_id uuid, p_version text) returns jsonb
+language sql security definer set search_path = public
+as $$
+    select files from match_artifacts
+     where match_id = p_match_id and layer = 'derived' and version = p_version;
+$$;
+
 -- Which of these steam ids were already redacted (§9): a new ingest must redact its Parquet
 -- before it is uploaded (review R80).
 create or replace function redacted_ids(p_steam_ids text[]) returns jsonb
@@ -777,7 +789,8 @@ revoke execute on function
     public.retry_job(uuid),
     public.upload_quota_left(uuid, int),
     public.match_by_dem(text),
-    public.redacted_ids(text[])
+    public.redacted_ids(text[]),
+    public.derived_artifact_files(uuid, text)
   from public, anon, authenticated;
 
 grant execute on function
@@ -787,7 +800,8 @@ grant execute on function
     public.finish_job(uuid, text, jsonb),
     public.fail_job(uuid, text, job_fault, text, text, boolean),
     public.match_by_dem(text),
-    public.redacted_ids(text[])
+    public.redacted_ids(text[]),
+    public.derived_artifact_files(uuid, text)
   to worker_role;
 
 grant execute on function

@@ -117,10 +117,12 @@ def recompute(body: RecomputeBody, db: psycopg.Connection = Depends(get_db),
 
     rollback_parse = body.version.split("-", 1)[0] if body.version else None
     groups: dict[str | None, list[dict]] = {}
+    skipped: list[str] = []
     for r in rows:
         parse_version = str(r["pipeline_version"]).split("-", 1)[0] if r["pipeline_version"] else None
         if body.version and parse_version != rollback_parse:
             # derived/{version} only exists inside that version's parse layer (review R111)
+            skipped.append(str(r["match_id"]))
             continue
         groups.setdefault(parse_version, []).append({
             "match_id": str(r["match_id"]), "dem_sha256": r["dem_sha256"],
@@ -131,8 +133,13 @@ def recompute(body: RecomputeBody, db: psycopg.Connection = Depends(get_db),
     if body.version and not groups:
         raise HTTPException(status_code=400,
                             detail=f"no match uses parse version {rollback_parse}")
+    if body.version and skipped and not body.all:
+        raise HTTPException(status_code=400,
+                            detail=f"{len(skipped)} match(es) do not use parse version "
+                                   f"{rollback_parse}")
 
     jobs = []
+    queued = 0
     with db.transaction():
         for parse_version, targets in groups.items():
             job = db.execute(
@@ -141,6 +148,8 @@ def recompute(body: RecomputeBody, db: psycopg.Connection = Depends(get_db),
                 (body.version, Jsonb({"targets": targets,
                                       "rollback": bool(body.version)})),
             ).fetchone()
+            queued += len(targets)
             jobs.append({"job_id": str(job["job_id"]), "parse_version": parse_version,
                          "matches": len(targets)})
-    return {"jobs": jobs, "matches": len(rows), "target_version": body.version}
+    return {"jobs": jobs, "matches": queued, "skipped": skipped,
+            "target_version": body.version}

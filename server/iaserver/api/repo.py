@@ -14,6 +14,16 @@ from iaserver.core.settings import Settings
 ACTIVE_INGEST = ("awaiting_upload", "queued", "running", "retry_wait")
 
 
+def _active_job(db: psycopg.Connection, sha256: str) -> dict | None:
+    """The active ingest job for these bytes, locked for the rest of the transaction (§5.3)."""
+    row = db.execute(
+        """select * from jobs
+            where kind = 'ingest' and declared_sha256 = %s
+              and status in ('awaiting_upload', 'queued', 'running', 'retry_wait')
+            limit 1 for update""", (sha256,)).fetchone()
+    return dict(row) if row is not None else None
+
+
 def get_request(db: psycopg.Connection, request_id: uuid.UUID) -> dict:
     row = db.execute(
         """select r.*, j.status as job_status, j.stage as job_stage, j.progress as job_progress,
@@ -77,12 +87,10 @@ def create_upload(db: psycopg.Connection, store: R2Store, settings: Settings, us
             return {"request_id": req["request_id"], "status": "done",
                     "match_id": done["match_id"]}
 
-        # 2. the same bytes are already being uploaded by someone: share that job
-        job = db.execute(
-            """select * from jobs
-                where kind = 'ingest' and declared_sha256 = %s
-                  and status in ('awaiting_upload', 'queued', 'running', 'retry_wait')
-                limit 1""", (sha256,)).fetchone()
+        # 2. the same bytes are already being uploaded by someone: share that job.
+        # FOR UPDATE on the row itself: a concurrent cancel holds the same lock, so the status
+        # read here is the one the request is inserted against (review R109/R114).
+        job = _active_job(db, sha256)
         if job is None:
             # 3. new job; the partial unique index is the last line of defence for a race
             db.execute("savepoint insert_job")
@@ -93,20 +101,13 @@ def create_upload(db: psycopg.Connection, store: R2Store, settings: Settings, us
                     (ext, size, sha256)).fetchone()
             except psycopg.errors.UniqueViolation:
                 db.execute("rollback to savepoint insert_job")
-                job = db.execute(
-                    """select * from jobs
-                        where kind = 'ingest' and declared_sha256 = %s
-                          and status in ('awaiting_upload', 'queued', 'running', 'retry_wait')
-                        limit 1""", (sha256,)).fetchone()
-        elif job["declared_size"] and int(job["declared_size"]) != size:
-            # the same hash with another size is a lying client: never sign a different length
-            raise HTTPException(status_code=409,
-                                detail="the same sha256 was declared with a different size")
-        else:
-            # serialise with a concurrent cancel: the job row is locked while the request is
-            # added, so cancel sees this active request (review R109)
-            db.execute("select job_id from jobs where job_id = %s for update", (job["job_id"],))
+                job = _active_job(db, sha256)
+                if job is None:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="the other upload of this file finished; retry the request")
         if job["declared_size"] and int(job["declared_size"]) != size:
+            # the same hash with another size is a lying client: never sign a different length
             raise HTTPException(status_code=409,
                                 detail="the same sha256 was declared with a different size")
 
@@ -150,8 +151,17 @@ def complete_upload(db: psycopg.Connection, store: R2Store, request: dict) -> di
                             detail=f"uploaded {stored.bytes} bytes, declared {job['declared_size']}")
 
     with db.transaction():
-        db.execute("""update jobs set status = 'queued', stage = null, updated_at = now()
-                       where job_id = %s and status = 'awaiting_upload'""", (job_id,))
+        # lock the job and only flip it when it is still waiting; a concurrent cancel wins
+        # cleanly instead of leaving a canceled job with a processing request (review R114)
+        job = db.execute("select * from jobs where job_id = %s for update", (job_id,)).fetchone()
+        if job is None or job["status"] != "awaiting_upload":
+            raise HTTPException(status_code=409,
+                                detail=f"job is {job['status'] if job else 'missing'}")
+        changed = db.execute(
+            """update jobs set status = 'queued', stage = null, updated_at = now()
+                where job_id = %s and status = 'awaiting_upload'""", (job_id,))
+        if changed.rowcount != 1:
+            raise HTTPException(status_code=409, detail="job changed while completing")
         db.execute("update upload_requests set status = 'processing' where request_id = %s",
                    (request["request_id"],))
     return {"request_id": request["request_id"], "status": "processing"}

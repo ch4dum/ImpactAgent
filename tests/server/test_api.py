@@ -397,3 +397,105 @@ def test_match_cursor_handles_duplicate_played_at(app_env, pg):
 
     bad = app_env.client.get(f"/players/{STEAM}/matches?cursor=bm90LWEtY3Vyc29y")
     assert bad.status_code in (400, 404)
+
+
+def test_cancel_waits_for_the_job_lock(app_env, pg):
+    """R109/R116: cancel blocks on the job row lock and only wins after the holder commits."""
+    import threading
+    import time
+
+    import psycopg
+
+    user = _user(pg, STEAM)
+    _login(app_env, user)
+    sha = "5" * 64
+    pg.execute("delete from jobs where declared_sha256 = %s", (sha,))
+    created = app_env.client.post("/uploads", json={"filename": "lock.dem", "size": 10,
+                                                   "sha256": sha}, headers=CSRF).json()
+    job = pg.execute("select * from jobs where declared_sha256 = %s", (sha,)).fetchone()
+    conn_a = psycopg.connect(app_env.settings.database_url_api.get_secret_value())
+    conn_a.execute("select job_id from jobs where job_id = %s for update", (job["job_id"],))
+    outcome: dict = {}
+
+    def cancel():
+        outcome["resp"] = app_env.client.delete(f"/uploads/{created['request_id']}",
+                                                headers=CSRF)
+
+    thread = threading.Thread(target=cancel)
+    thread.start()
+    time.sleep(0.5)
+    try:
+        assert thread.is_alive(), "cancel must wait for the job lock"
+        waiting = pg.execute("select count(*) as n from pg_locks where not granted"
+                             ).fetchone()["n"]
+        assert waiting >= 1
+    finally:
+        conn_a.commit()
+        conn_a.close()
+    thread.join(30)
+    try:
+        assert outcome["resp"].status_code == 200
+        assert pg.execute("select status from jobs where job_id = %s",
+                          (job["job_id"],)).fetchone()["status"] == "canceled"
+    finally:
+        pg.execute("delete from jobs where job_id = %s", (job["job_id"],))
+        dbutil.drop_user(pg, user["user_id"])
+
+
+def test_cursor_validation_rejects_bad_values(app_env, pg):
+    user = _user(pg, STEAM)
+    try:
+        import base64
+
+        bad_cursor = base64.urlsafe_b64encode(b"not-a-timestamp|not-a-uuid").decode()
+        assert app_env.client.get(
+            f"/players/{STEAM}/matches?cursor={bad_cursor}").status_code == 400
+        missing = base64.urlsafe_b64encode(b"2026-01-01T00:00:00+00:00|not-a-uuid").decode()
+        assert app_env.client.get(
+            f"/players/{STEAM}/matches?cursor={missing}").status_code == 400
+    finally:
+        dbutil.drop_user(pg, user["user_id"])
+
+
+def test_recompute_rollback_rejects_a_mismatched_parse_version(app_env, pg):
+    admin = _user(pg, ADMIN_STEAM, admin=True)
+    _login(app_env, admin)
+    version = "p2-m00000000-wp2-c00000000-is1"
+    match_id = None
+    try:
+        pg.execute("""insert into pipeline_versions (version, parse_version, metrics_version)
+                      values ('p3-m00000000-wp2-c00000000-is1', 'p3', 'm0')
+                      on conflict do nothing""")
+        match_id = pg.execute(
+            """insert into matches (dem_sha256, map, rounds_played, pipeline_version)
+               values (%s, 'de_dust2', 1, 'p3-m00000000-wp2-c00000000-is1')
+               returning match_id""", ("9" + "f" * 63,)).fetchone()["match_id"]
+        out = app_env.client.post("/admin/recompute",
+                                  json={"match_ids": [str(match_id)], "version": version},
+                                  headers=CSRF)
+        assert out.status_code == 400
+    finally:
+        for job in pg.execute("select job_id from jobs where kind = 'recompute'").fetchall():
+            pg.execute("delete from jobs where job_id = %s", (job["job_id"],))
+        if match_id:
+            pg.execute("delete from matches where match_id = %s", (match_id,))
+        pg.execute("delete from pipeline_versions where version = "
+                   "'p3-m00000000-wp2-c00000000-is1'")
+        dbutil.drop_user(pg, admin["user_id"])
+
+
+def test_artifacts_pinned_response_matches_the_current_bundle(app_env, pg, bundle_dir):
+    """R112/R116: the response really comes from the current prefix, not the stale row."""
+    import pandas as pd
+
+    payload, match_id = _seed_match(pg, bundle_dir)
+    try:
+        pg.execute("""insert into match_artifacts (match_id, layer, version, r2_prefix, bytes,
+                                                   files)
+                      values (%s, 'events', 'p1', 'events/p1', 1, '{}'::jsonb)""",
+                   (match_id,))
+        local = pd.read_parquet(bundle_dir / "events" / "p2" / "kills.parquet")
+        got = app_env.client.get(f"/matches/{match_id}/kills").json()["kills"]
+        assert len(got) == len(local)
+    finally:
+        pg.execute("delete from matches where match_id = %s", (match_id,))

@@ -154,6 +154,29 @@ def test_recompute_with_two_targets_keeps_both_artifacts(env, pg, bundle_dir, tm
         pg.execute("delete from matches where match_id = any(%s::uuid[])", ([m1, m2],))
 
 
+def test_rollback_rejects_a_version_with_missing_files(env, pg, bundle_dir):
+    """R115/R116: the target artifact must list every file that is actually in R2."""
+    worker, store, _pg, _bd, _m = env
+    manifest = read_bundle(bundle_dir, layers=("events",))["manifest"]
+    dem_sha = manifest["dem_sha256"]
+    match_id = _seed(pg, bundle_dir, manifest)
+    old = "p2-m22222222-wp2-c22222222-is1"
+    pg.execute("""insert into match_artifacts (match_id, layer, version, r2_prefix, bytes, files)
+                  values (%s, 'derived', %s, %s, 1, %s)""",
+               (match_id, old, f"derived/{old}",
+                Jsonb({"missing.parquet": {"bytes": 1, "sha256": "x"}})))
+    store.put_bytes(f"{store.bundle_prefix(dem_sha)}/derived/{old}/other.parquet", b"x")
+    job_id = _recompute_job(pg, [{"match_id": match_id, "dem_sha256": dem_sha}],
+                            rollback_to=old)
+    try:
+        assert worker.run_once() == "failed"
+        assert pg.execute("select fault from jobs where job_id = %s",
+                          (job_id,)).fetchone()["fault"] == "ours"
+    finally:
+        pg.execute("delete from jobs where job_id = %s", (job_id,))
+        pg.execute("delete from matches where match_id = %s", (match_id,))
+
+
 def test_rollback_keeps_the_current_version_and_hashes_files(env, pg, bundle_dir):
     """R76/R112: a rollback repoints one match, leaves is_current alone and the artifact
     carries sha256 / rows for every file."""
