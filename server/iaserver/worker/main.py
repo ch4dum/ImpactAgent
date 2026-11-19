@@ -335,18 +335,38 @@ class Worker:
         return self._finish(job, {
             "targets": done_targets,
             "version": done_targets[-1]["version"],
+            # a rollback only repoints PG; it must not move the global is_current flag (R76)
+            "set_current": not any(t.get("rollback_to") for t in targets),
         })["status"]
 
     def _remote_artifact(self, dem_sha: str, version: str) -> dict:
-        """match_artifacts row for a derived prefix that already exists in R2 (rollback)."""
+        """match_artifacts row for a derived prefix that already exists in R2 (rollback).
+
+        The files are downloaded to hash them and count their rows, so the row is complete
+        (review R76)."""
+        import hashlib
+        import io
+
+        import pandas as pd
+
         prefix = f"{self.store.bundle_prefix(dem_sha)}/derived/{version}"
         objects = self.store.list(prefix + "/")
         if not objects:
             raise JobFailure(f"rollback target derived/{version} is not in storage")
-        files = {Path(o.key).name: {"bytes": o.bytes} for o in objects}
+        files: dict[str, dict] = {}
+        total = 0
+        for o in objects:
+            data = self.store.get_bytes(o.key)
+            total += len(data)
+            entry: dict = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+            if o.key.endswith(".parquet"):
+                try:
+                    entry["rows"] = int(len(pd.read_parquet(io.BytesIO(data))))
+                except Exception:  # noqa: BLE001 - rows are informational
+                    entry["rows"] = None
+            files[Path(o.key).name] = entry
         return {"layer": "derived", "version": version,
-                "r2_prefix": f"derived/{version}", "bytes": sum(o.bytes for o in objects),
-                "files": files}
+                "r2_prefix": f"derived/{version}", "bytes": total, "files": files}
 
     # ------------------------------------------------------------------ helpers
     def _redact(self, job: dict, tmp: Path, hb: Heartbeat) -> str:

@@ -36,9 +36,24 @@ def _hidden_ids(db: psycopg.Connection, match_id) -> set[str]:
     return {str(r["steam_id"]) for r in rows}
 
 
-def _artifacts(db: psycopg.Connection, match_id) -> dict[str, dict]:
-    rows = db.execute("select * from match_artifacts where match_id = %s", (match_id,)).fetchall()
-    return {r["layer"]: dict(r) for r in rows}
+def _artifacts(db: psycopg.Connection, match: dict) -> dict[str, dict]:
+    """Artifact row per layer, pinned to the version this match currently uses (review R66)."""
+    rows = db.execute("select * from match_artifacts where match_id = %s",
+                      (match["match_id"],)).fetchall()
+    parse_version = str(match.get("pipeline_version") or "").split("-", 1)[0]
+    chosen: dict[str, dict] = {}
+    replay: list[dict] = []
+    for r in rows:
+        row = dict(r)
+        if r["layer"] == "derived" and r["version"] == match.get("pipeline_version"):
+            chosen["derived"] = row
+        elif r["layer"] in ("events", "snapshot") and r["version"] == parse_version:
+            chosen[r["layer"]] = row
+        elif r["layer"] == "replay":
+            replay.append(row)
+    if replay:
+        chosen["replay"] = max(replay, key=lambda e: str(e.get("created_at")))
+    return chosen
 
 
 @router.get("/matches/{match_id}")
@@ -88,7 +103,7 @@ def get_match_player(match_id: str, steam_id: str, db=Depends(get_db)) -> dict:
 def get_kills(match_id: str, db=Depends(get_db), reader: ParquetReader = Depends(get_reader),
               round_no: int | None = Query(default=None, ge=1)) -> dict:
     match = _match_or_404(db, parse_uuid(match_id, "match_id"))
-    artifacts = _artifacts(db, match["match_id"])
+    artifacts = _artifacts(db, match)
     events = artifacts.get("events")
     if not events:
         raise HTTPException(status_code=404, detail="event tables are not stored for this match")
@@ -118,7 +133,7 @@ def rating_breakdown(match_id: str, steam_id: str, db=Depends(get_db),
                         (match["match_id"], steam_id)).fetchone()
     if player is None or player["redacted"]:
         raise HTTPException(status_code=404, detail="player not in this match")
-    derived = _artifacts(db, match["match_id"]).get("derived")
+    derived = _artifacts(db, match).get("derived")
     if not derived:
         raise HTTPException(status_code=404, detail="derived tables are not stored")
     try:

@@ -10,6 +10,7 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from psycopg.types.json import Jsonb
 
 from iaserver.api import steam, supabase_admin
 
@@ -215,3 +216,135 @@ def test_steam_login_uses_a_mocked_openid_check(app_env, pg, monkeypatch):
     pg.execute("delete from profiles where steam_id = %s", (STEAM,))
     if seen.get("user_id"):
         dbutil.drop_user(pg, seen["user_id"])
+
+
+def test_cancel_only_waits_and_only_when_alone(app_env, pg):
+    """Review R67: running jobs get 409 and a shared job survives one requester leaving."""
+    u1 = _user(pg, STEAM)
+    u2 = _user(pg, "76561190000000044")
+    _login(app_env, u1)
+    sha = "7" * 64
+    pg.execute("delete from jobs where declared_sha256 = %s", (sha,))
+    body = {"filename": "cancel.dem", "size": 10, "sha256": sha}
+    created = app_env.client.post("/uploads", json=body, headers=CSRF).json()
+    _login(app_env, u2)
+    second = app_env.client.post("/uploads", json=body, headers=CSRF).json()
+    job = pg.execute("select * from jobs where declared_sha256 = %s", (sha,)).fetchone()
+    try:
+        canceled = app_env.client.delete(f"/uploads/{second['request_id']}", headers=CSRF)
+        assert canceled.status_code == 200
+        # u1 still has an active request, so the shared job stays
+        assert pg.execute("select status from jobs where job_id = %s",
+                          (job["job_id"],)).fetchone()["status"] == "awaiting_upload"
+
+        pg.execute("update jobs set status = 'running' where job_id = %s", (job["job_id"],))
+        _login(app_env, u1)
+        assert app_env.client.delete(f"/uploads/{created['request_id']}",
+                                     headers=CSRF).status_code == 409
+    finally:
+        pg.execute("delete from jobs where job_id = %s", (job["job_id"],))
+        dbutil.drop_user(pg, u1["user_id"])
+        dbutil.drop_user(pg, u2["user_id"])
+
+
+def test_same_hash_with_another_size_is_rejected(app_env, pg):
+    """Review R68: the presigned URL is signed with the job's declared size."""
+    user = _user(pg, STEAM)
+    _login(app_env, user)
+    sha = "6" * 64
+    pg.execute("delete from jobs where declared_sha256 = %s", (sha,))
+    try:
+        first = app_env.client.post("/uploads", json={"filename": "a.dem", "size": 10,
+                                                     "sha256": sha}, headers=CSRF)
+        assert first.status_code == 200
+        bigger = app_env.client.post("/uploads", json={"filename": "a.dem", "size": 20,
+                                                      "sha256": sha}, headers=CSRF)
+        assert bigger.status_code == 409
+    finally:
+        pg.execute("delete from jobs where declared_sha256 = %s", (sha,))
+        dbutil.drop_user(pg, user["user_id"])
+
+
+def test_player_metrics_follow_cross_match_rules(app_env, pg):
+    """Review R70: adr is Σnum/Σden, kills is a sum, ttd is null (recompute)."""
+    user = _user(pg, STEAM)
+    match_ids = []
+    try:
+        for i in range(2):
+            mid = pg.execute(
+                """insert into matches (dem_sha256, map, rounds_played, played_at)
+                   values (%s, 'de_dust2', 10, now() - (%s || ' minutes')::interval)
+                   returning match_id""", (f"{i}" + "c" * 63, i)).fetchone()["match_id"]
+            match_ids.append(mid)
+            pg.execute(
+                """insert into match_players (match_id, steam_id, name, team, played_at, map,
+                                             rounds_played, kills, deaths, assists, metrics)
+                   values (%s, %s, 'p', 'a', now() - (%s || ' minutes')::interval, 'de_dust2',
+                           10, 5, 4, 1, %s)""",
+                (mid, STEAM, i, Jsonb({"all": {"adr": [float(10 + i), float(100 + i), 10.0],
+                                            "kills": [5, None, None],
+                                            "ttd_ms": [200, None, None]}})))
+        out = app_env.client.get(f"/players/{STEAM}/metrics?ids=adr,kills,ttd_ms").json()
+        assert out["matches"] == 2
+        assert out["metrics"]["adr"] == pytest.approx((100 + 101) / 20)
+        assert out["metrics"]["kills"] == 10
+        assert out["metrics"]["ttd_ms"] is None
+
+        page = app_env.client.get(f"/players/{STEAM}/matches?limit=1").json()
+        assert len(page["matches"]) == 1 and page["next_cursor"]
+        page2 = app_env.client.get(
+            f"/players/{STEAM}/matches?limit=1&cursor={page['next_cursor']}").json()
+        assert page2["matches"] and str(page2["matches"][0]["match_id"]) != \
+            str(page["matches"][0]["match_id"])
+    finally:
+        for mid in match_ids:
+            pg.execute("delete from matches where match_id = %s", (mid,))
+        dbutil.drop_user(pg, user["user_id"])
+
+
+def test_artifacts_are_pinned_to_the_current_version(app_env, pg, bundle_dir):
+    """Review R66: a stale derived artifact row must not be the one the API reads."""
+    payload, match_id = _seed_match(pg, bundle_dir)
+    try:
+        pg.execute("""insert into match_artifacts (match_id, layer, version, r2_prefix, bytes,
+                                                   files)
+                      values (%s, 'derived', 'p2-m00000000-wp2-c00000000-is1',
+                              'derived/old-prefix', 1, '{}'::jsonb)""", (match_id,))
+        kills = app_env.client.get(f"/matches/{match_id}/kills")
+        assert kills.status_code == 200
+        payload_player = payload["players"][0]["steam_id"]
+        breakdown = app_env.client.get(
+            f"/matches/{match_id}/rating-breakdown?steam_id={payload_player}")
+        assert breakdown.status_code == 200
+    finally:
+        pg.execute("delete from matches where match_id = %s", (match_id,))
+
+
+def test_recompute_makes_one_job_per_parse_version(app_env, pg):
+    """Review R76: all=true never mixes parse versions in one job."""
+    admin = _user(pg, ADMIN_STEAM, admin=True)
+    _login(app_env, admin)
+    versions = ["p2-m00000000-wp2-c00000000-is1", "p3-m00000000-wp2-c00000000-is1"]
+    match_ids = []
+    pg.execute("delete from jobs where kind = 'recompute'")
+    try:
+        for i, version in enumerate(versions):
+            pg.execute("""insert into pipeline_versions (version, parse_version, metrics_version)
+                          values (%s, %s, 'm0') on conflict do nothing""",
+                       (version, version.split("-", 1)[0]))
+            mid = pg.execute(
+                """insert into matches (dem_sha256, map, rounds_played, pipeline_version)
+                   values (%s, 'de_dust2', 1, %s) returning match_id""",
+                (f"{i}" + "d" * 63, version)).fetchone()["match_id"]
+            match_ids.append(mid)
+        out = app_env.client.post("/admin/recompute", json={"all": True}, headers=CSRF).json()
+        assert out["matches"] == 2
+        assert len(out["jobs"]) == 2
+        assert {j["parse_version"] for j in out["jobs"]} == {"p2", "p3"}
+    finally:
+        pg.execute("delete from jobs where kind = 'recompute'")
+        for mid in match_ids:
+            pg.execute("delete from matches where match_id = %s", (mid,))
+        for version in versions:
+            pg.execute("delete from pipeline_versions where version = %s", (version,))
+        dbutil.drop_user(pg, admin["user_id"])

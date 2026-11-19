@@ -561,7 +561,9 @@ begin
                         files = excluded.files;
             end loop;
         end loop;
-        if p_payload ->> 'version' is not null then
+        -- a rollback must not move the global current version (review R76)
+        if coalesce((p_payload ->> 'set_current')::bool, true)
+           and p_payload ->> 'version' is not null then
             update pipeline_versions set is_current = false where is_current;
             update pipeline_versions set is_current = true where version = p_payload ->> 'version';
         end if;

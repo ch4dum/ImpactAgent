@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import psycopg
 from fastapi import APIRouter, Depends, HTTPException
 from psycopg.types.json import Jsonb
@@ -12,6 +14,8 @@ from iaserver.core.db import rpc
 from iaserver.core.r2 import R2Store, R2Error
 
 router = APIRouter(tags=["admin"])
+
+PIPELINE_VERSION_RE = re.compile(r"^p\d+-m[0-9a-f]{8}-wp\d+-c[0-9a-f]{8}-is\d+$")
 
 
 @router.get("/admin/jobs")
@@ -92,7 +96,11 @@ class RecomputeBody(BaseModel):
 @router.post("/admin/recompute")
 def recompute(body: RecomputeBody, db: psycopg.Connection = Depends(get_db),
               _admin: dict = Depends(admin_user)) -> dict:
-    """Queue a recompute job (§6, §12 3.10). `version` = rollback to an existing derived prefix."""
+    """Queue recompute jobs (§6, §12 3.10), one per parse version (review R76).
+
+    `version` = roll back to an existing derived prefix instead of computing anything."""
+    if body.version and not PIPELINE_VERSION_RE.match(body.version):
+        raise HTTPException(status_code=400, detail="invalid pipeline_version")
     if body.all:
         rows = db.execute(
             "select match_id, dem_sha256, pipeline_version from matches order by created_at"
@@ -107,16 +115,25 @@ def recompute(body: RecomputeBody, db: psycopg.Connection = Depends(get_db),
     if not rows:
         raise HTTPException(status_code=404, detail="no matching matches")
 
-    targets = []
+    groups: dict[str | None, list[dict]] = {}
     for r in rows:
-        parse_version = None
-        if r["pipeline_version"]:
-            parse_version = str(r["pipeline_version"]).split("-", 1)[0]
-        targets.append({"match_id": str(r["match_id"]), "dem_sha256": r["dem_sha256"],
-                        "parse_version": parse_version, "rollback_to": body.version})
-    job = db.execute(
-        """insert into jobs (kind, status, stage, target_version, progress)
-           values ('recompute', 'queued', null, %s, %s) returning job_id""",
-        (body.version, Jsonb({"targets": targets, "rollback": bool(body.version)}))).fetchone()
-    return {"job_id": str(job["job_id"]), "matches": len(targets),
-            "target_version": body.version}
+        parse_version = str(r["pipeline_version"]).split("-", 1)[0] if r["pipeline_version"] else None
+        groups.setdefault(parse_version, []).append({
+            "match_id": str(r["match_id"]), "dem_sha256": r["dem_sha256"],
+            "parse_version": parse_version,
+        })
+        if body.version:
+            groups[parse_version][-1]["rollback_to"] = body.version
+
+    jobs = []
+    with db.transaction():
+        for parse_version, targets in groups.items():
+            job = db.execute(
+                """insert into jobs (kind, status, stage, target_version, progress)
+                   values ('recompute', 'queued', null, %s, %s) returning job_id""",
+                (body.version, Jsonb({"targets": targets,
+                                      "rollback": bool(body.version)})),
+            ).fetchone()
+            jobs.append({"job_id": str(job["job_id"]), "parse_version": parse_version,
+                         "matches": len(targets)})
+    return {"jobs": jobs, "matches": len(rows), "target_version": body.version}

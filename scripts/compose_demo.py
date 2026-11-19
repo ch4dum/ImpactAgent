@@ -50,53 +50,71 @@ def make_user(conn, steam_id: str, name: str) -> str:
 def main(demo: Path) -> int:
     env = load_env()
     api = env.get("COMPOSE_API_URL", "http://localhost:8000")
-    conn = psycopg.connect(env["DATABASE_URL_API"], autocommit=True)
-    steam_id = "76561190000000077"
-    conn.execute("delete from profiles where steam_id = %s", (steam_id,))
-    user_id = make_user(conn, steam_id, "compose-demo")
+    db_url = env.get("DATABASE_URL_API", "")
+    from psycopg.conninfo import conninfo_to_dict
+
+    host = (conninfo_to_dict(db_url).get("host") or "").strip().lower()
+    if host not in ("127.0.0.1", "localhost", "::1", "host.docker.internal"):
+        # this script inserts an admin profile, so it must never touch a real database
+        print(f"refusing to run against {host!r}: only a local database is allowed")
+        return 2
 
     import jwt
 
-    token = jwt.encode({"sub": user_id, "exp": int(time.time()) + 3600},
-                       env["SESSION_SECRET"], algorithm="HS256")
-    cookies = {"ia_session": token}
-    headers = {"X-IA-CSRF": "1"}
+    steam_id = "76561190000000077"
+    user_id = None
+    conn = psycopg.connect(db_url, autocommit=True)
+    try:
+        conn.execute("delete from profiles where steam_id = %s", (steam_id,))
+        user_id = make_user(conn, steam_id, "compose-demo")
+        token = jwt.encode({"sub": user_id, "exp": int(time.time()) + 3600},
+                           env["SESSION_SECRET"], algorithm="HS256")
+        cookies = {"ia_session": token}
+        origin = env.get("FRONTEND_ORIGINS", "http://localhost:3000").split(",")[0].strip()
+        headers = {"X-IA-CSRF": "1", "Origin": origin}
 
-    data = demo.read_bytes()
-    sha = hashlib.sha256(data).hexdigest()
-    with httpx.Client(timeout=600.0) as client:
-        resp = client.post(f"{api}/uploads", json={"filename": demo.name, "size": len(data),
-                                                   "sha256": sha},
-                           cookies=cookies, headers=headers)
-        resp.raise_for_status()
-        created = resp.json()
-        print("POST /uploads ->", created["status"], created["request_id"])
-        request_id = created["request_id"]
+        data = demo.read_bytes()
+        sha = hashlib.sha256(data).hexdigest()
+        with httpx.Client(timeout=600.0) as client:
+            resp = client.post(f"{api}/uploads",
+                               json={"filename": demo.name, "size": len(data), "sha256": sha},
+                               cookies=cookies, headers=headers)
+            resp.raise_for_status()
+            created = resp.json()
+            print("POST /uploads ->", created["status"], created["request_id"])
+            request_id = created["request_id"]
 
-        url = created["upload_url"]
-        put = client.put(url, content=data, headers={"content-type": "application/octet-stream"})
-        print("PUT ->", put.status_code, len(data), "bytes")
-        put.raise_for_status()
+            put = client.put(created["upload_url"], content=data,
+                             headers={"content-type": "application/octet-stream"})
+            print("PUT ->", put.status_code, len(data), "bytes")
+            put.raise_for_status()
 
-        done = client.post(f"{api}/uploads/{request_id}/complete", cookies=cookies, headers=headers)
-        done.raise_for_status()
-        print("complete ->", done.json()["status"])
+            done = client.post(f"{api}/uploads/{request_id}/complete", cookies=cookies,
+                               headers=headers)
+            done.raise_for_status()
+            print("complete ->", done.json()["status"])
 
-        deadline = time.time() + 900
-        while time.time() < deadline:
-            status = client.get(f"{api}/uploads/{request_id}", cookies=cookies).json()
-            print("  ", status["status"], status.get("stage"))
-            if status["status"] in ("done", "failed"):
-                print("final:", status)
-                if status["status"] == "done":
-                    match = client.get(f"{api}/matches/{status['match_id']}").json()
-                    print("match:", match["match"]["map"], match["match"]["score_a"],
-                          ":", match["match"]["score_b"], "players", len(match["players"]))
-                conn.execute("delete from profiles where user_id = %s", (user_id,))
-                return 0 if status["status"] == "done" else 2
-            time.sleep(10)
-    print("timed out")
-    return 1
+            deadline = time.time() + 900
+            while time.time() < deadline:
+                status = client.get(f"{api}/uploads/{request_id}", cookies=cookies).json()
+                print("  ", status["status"], status.get("stage"))
+                if status["status"] in ("done", "failed"):
+                    print("final:", status)
+                    if status["status"] == "done":
+                        match = client.get(f"{api}/matches/{status['match_id']}").json()
+                        print("match:", match["match"]["map"], match["match"]["score_a"],
+                              ":", match["match"]["score_b"], "players",
+                              len(match["players"]))
+                        return 0
+                    return 2
+                time.sleep(10)
+        print("timed out")
+        return 1
+    finally:
+        if user_id:
+            conn.execute("delete from profiles where user_id = %s", (user_id,))
+            conn.execute("delete from auth.users where id = %s", (user_id,))
+        conn.close()
 
 
 if __name__ == "__main__":

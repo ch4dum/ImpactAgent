@@ -243,24 +243,9 @@ def test_redacted_bundle_keeps_dtype_and_recomputes(bundle_dir, tmp_path):
     assert steam_id not in set(derived["steam_id"].astype(str))
 
 
-def _finish_as_worker(settings, job_id: str, payload: dict, worker: str = "pytest-api") -> dict:
-    import psycopg
-    from psycopg.rows import dict_row
-
-    from iaserver.core.db import rpc
-
-    with psycopg.connect(settings.database_url_worker.get_secret_value(),
-                         row_factory=dict_row) as conn:
-        conn.execute("set role worker_role")
-        # same locks the real worker takes before finish_job (review R96/R99)
-        for sid in sorted({str(p["steam_id"]) for p in payload.get("players", [])
-                           if p.get("steam_id")}):
-            conn.execute("select pg_advisory_xact_lock(hashtext(%s))", (sid,))
-        return rpc(conn, "finish_job", job_id, worker, Jsonb(payload))
-
-
 def test_duplicate_upload_does_not_queue_a_redact_job(settings, pg, bundle_dir):
-    """R99: the duplicate branch must never queue a rewrite."""
+    """R99/R108: the duplicate branch must never queue a rewrite (through Worker._finish)."""
+    worker, pool = _worker(settings, pg)
     user = user_row(pg, STEAM)
     players = _ids_and_names(bundle_dir)
     steam_id = next(iter(players))
@@ -268,11 +253,12 @@ def test_duplicate_upload_does_not_queue_a_redact_job(settings, pg, bundle_dir):
                "on conflict (steam_id) do update set requested_by = excluded.requested_by",
                (steam_id, user["user_id"]))
     payload, match_id = seed_match(pg, bundle_dir, redacted_steam_ids=[steam_id])
-    job = dbutil.make_job(pg, status="running", worker="pytest-api", user_id=user["user_id"],
+    job = dbutil.make_job(pg, status="running", worker=WORKER_ID, user_id=user["user_id"],
                           declared_sha256=f"declared-{uuid.uuid4().hex}")
+    job_row = dict(pg.execute("select * from jobs where job_id = %s", (job,)).fetchone())
     try:
         pg.execute("delete from jobs where kind = 'redact'")
-        result = _finish_as_worker(settings, str(job), {
+        result = worker._finish(job_row, {
             "status": "duplicate", "dem_sha256": payload["match"]["dem_sha256"],
             "upload_sha256": "e" * 64,
         })
@@ -284,6 +270,7 @@ def test_duplicate_upload_does_not_queue_a_redact_job(settings, pg, bundle_dir):
         pg.execute("delete from jobs where job_id = %s", (job,))
         pg.execute("delete from matches where match_id = %s", (match_id,))
         dbutil.drop_user(pg, user["user_id"])
+        pool.close()
 
 
 def test_late_redaction_job_carries_the_name(settings, pg, bundle_dir):
@@ -423,19 +410,35 @@ def test_ingest_lock_then_redaction_sees_the_match(settings, pg, bundle_dir):
             results["redact_err"] = exc
 
     first = threading.Thread(target=ingest)
-    first.start()
-    time.sleep(0.5)
-    # the ingest must already be waiting on the lock before the redaction starts
-    assert first.is_alive() and "ingest" not in results
     second = threading.Thread(target=redact)
-    second.start()
-    time.sleep(0.3)
-    assert second.is_alive() and "redact" not in results
-    conn_a.commit()
-    conn_a.close()
+    waiting_before = None
+    waiting_after = None
+    ingest_waiting = False
+    redact_waiting = False
+    try:
+        first.start()
+        time.sleep(0.5)
+        ingest_waiting = first.is_alive() and "ingest" not in results
+        waiting_before = pg.execute(
+            "select count(*) as n from pg_locks where locktype = 'advisory' "
+            "and not granted").fetchone()["n"]
+        second.start()
+        time.sleep(0.3)
+        redact_waiting = second.is_alive() and "redact" not in results
+        waiting_after = pg.execute(
+            "select count(*) as n from pg_locks where locktype = 'advisory' "
+            "and not granted").fetchone()["n"]
+    finally:
+        # always release the lock, otherwise the threads (and pytest) would hang
+        conn_a.commit()
+        conn_a.close()
     first.join(30)
     second.join(30)
     try:
+        assert ingest_waiting, "the ingest must already wait on the lock"
+        assert waiting_before == 1, waiting_before
+        assert redact_waiting, "the redaction must wait on the lock"
+        assert waiting_after == 2, waiting_after
         assert "ingest_err" not in results, results.get("ingest_err")
         assert "redact_err" not in results, results.get("redact_err")
         assert results["ingest"]["status"] == "done"
