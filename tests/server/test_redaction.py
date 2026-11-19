@@ -25,6 +25,37 @@ WORKER_ID = "pytest-worker"
 STEAM = "76561190000000061"
 
 
+def _redact_job_ids(pg, steam_id: str) -> set[str]:
+    rows = pg.execute("select job_id from jobs where kind = 'redact' "
+                      "and progress ->> 'steam_ids' like %s", (f"%{steam_id}%",)).fetchall()
+    return {str(r["job_id"]) for r in rows}
+
+
+def _snapshot_redaction(pg, steam_id: str):
+    return (pg.execute("select * from redactions where steam_id = %s",
+                       (steam_id,)).fetchall(), _redact_job_ids(pg, steam_id))
+
+
+def _hide_player(pg, steam_id: str, user_id: str) -> None:
+    pg.execute("insert into redactions (steam_id, requested_by) values (%s, %s) "
+               "on conflict (steam_id) do update set requested_by = excluded.requested_by",
+               (steam_id, user_id))
+
+
+def _restore_redaction(pg, steam_id: str, snapshot) -> None:
+    """Put back the rows/jobs that existed before the test (review R136)."""
+    rows, jobs = snapshot
+    for job_id in _redact_job_ids(pg, steam_id) - jobs:
+        pg.execute("delete from jobs where job_id = %s", (job_id,))
+    pg.execute("delete from redactions where steam_id = %s", (steam_id,))
+    for row in rows:
+        pg.execute("""insert into redactions (steam_id, requested_by, scope, created_at,
+                                             applied_at)
+                      values (%s, %s, %s, %s, %s)""",
+                   (row["steam_id"], row["requested_by"], row["scope"],
+                    row["created_at"], row["applied_at"]))
+
+
 def _ids_and_names(bundle_dir):
     players = pd.read_parquet(bundle_dir / "events" / "p2" / "players.parquet")
     return {str(r.steam_id): str(r.name) for r in players.itertuples(index=False)}
@@ -155,9 +186,8 @@ def test_ingest_after_redaction_redacts_before_upload(settings, pg, bundle_dir):
     if demo is None:
         pytest.skip("the demo of this bundle is not in scripts/demos")
 
-    pg.execute("insert into redactions (steam_id, requested_by) values (%s, %s) "
-               "on conflict (steam_id) do update set requested_by = excluded.requested_by",
-               (steam_id, user["user_id"]))
+    snapshot = _snapshot_redaction(pg, steam_id)
+    _hide_player(pg, steam_id, user["user_id"])
     ext = ".dem.bz2" if demo.name.endswith(".dem.bz2") else ".dem"
     job_id = dbutil.make_job(pg, status="queued", worker=WORKER_ID, user_id=user["user_id"],
                              declared_sha256=f"declared-{uuid.uuid4().hex}", ext=ext)
@@ -188,7 +218,7 @@ def test_ingest_after_redaction_redacts_before_upload(settings, pg, bundle_dir):
                          "'events'", (row["match_id"],)).fetchone()
         assert art is not None and art["bytes"] > 0
     finally:
-        pg.execute("delete from redactions where steam_id = %s", (steam_id,))
+        _restore_redaction(pg, steam_id, snapshot)
         pg.execute("delete from jobs where job_id = %s", (job_id,))
         if match_dem:
             pg.execute("delete from matches where dem_sha256 = %s", (match_dem,))
@@ -202,20 +232,18 @@ def test_late_redaction_queues_a_job_from_finish_job(settings, pg, bundle_dir):
     user = user_row(pg, STEAM)
     players = _ids_and_names(bundle_dir)
     steam_id = next(iter(players))
-    pg.execute("insert into redactions (steam_id, requested_by) values (%s, %s) "
-               "on conflict (steam_id) do update set requested_by = excluded.requested_by",
-               (steam_id, user["user_id"]))
+    snapshot = _snapshot_redaction(pg, steam_id)
+    _hide_player(pg, steam_id, user["user_id"])
     # the worker reports that it did not redact anything before uploading
     payload, match_id = seed_match(pg, bundle_dir, redacted_steam_ids=[])
     try:
-        queued = pg.execute(
+        queued = (pg.execute(
             """select * from jobs where kind = 'redact' and status = 'queued'
-                and progress ->> 'steam_ids' like %s""", (f"%{steam_id}%",)).fetchall()
-        assert queued, "finish_job must queue a redact job for the late redaction"
+                and progress ->> 'steam_ids' like %s""", (f"%{steam_id}%",)).fetchall())
+        assert [j for j in queued if str(j["job_id"]) not in snapshot[1]], \
+            "finish_job must queue a redact job for the late redaction"
     finally:
-        pg.execute("delete from redactions where steam_id = %s", (steam_id,))
-        pg.execute("delete from jobs where kind = 'redact' and progress ->> 'steam_ids' like %s",
-                   (f"%{steam_id}%",))
+        _restore_redaction(pg, steam_id, snapshot)
         pg.execute("delete from matches where match_id = %s", (match_id,))
         dbutil.drop_user(pg, user["user_id"])
         pool.close()
@@ -249,28 +277,21 @@ def test_duplicate_upload_does_not_queue_a_redact_job(settings, pg, bundle_dir):
     user = user_row(pg, STEAM)
     players = _ids_and_names(bundle_dir)
     steam_id = next(iter(players))
-    pg.execute("insert into redactions (steam_id, requested_by) values (%s, %s) "
-               "on conflict (steam_id) do update set requested_by = excluded.requested_by",
-               (steam_id, user["user_id"]))
+    snapshot = _snapshot_redaction(pg, steam_id)
+    _hide_player(pg, steam_id, user["user_id"])
     payload, match_id = seed_match(pg, bundle_dir, redacted_steam_ids=[steam_id])
     job = dbutil.make_job(pg, status="running", worker=WORKER_ID, user_id=user["user_id"],
                           declared_sha256=f"declared-{uuid.uuid4().hex}")
     job_row = dict(pg.execute("select * from jobs where job_id = %s", (job,)).fetchone())
     try:
-        pg.execute("delete from jobs where kind = 'redact' and progress ->> 'steam_ids' like %s",
-                   (f"%{steam_id}%",))
         result = worker._finish(job_row, {
             "status": "duplicate", "dem_sha256": payload["match"]["dem_sha256"],
             "upload_sha256": "e" * 64,
         })
         assert result["status"] == "duplicate"
-        assert not pg.execute("select 1 from jobs where kind = 'redact' "
-                              "and progress ->> 'steam_ids' like %s",
-                              (f"%{steam_id}%",)).fetchall()
+        assert not (_redact_job_ids(pg, steam_id) - snapshot[1])
     finally:
-        pg.execute("delete from redactions where steam_id = %s", (steam_id,))
-        pg.execute("delete from jobs where kind = 'redact' and progress ->> 'steam_ids' like %s",
-                   (f"%{steam_id}%",))
+        _restore_redaction(pg, steam_id, snapshot)
         pg.execute("delete from jobs where job_id = %s", (job,))
         pg.execute("delete from matches where match_id = %s", (match_id,))
         dbutil.drop_user(pg, user["user_id"])
@@ -283,29 +304,23 @@ def test_late_redaction_job_carries_the_name(settings, pg, bundle_dir):
     user = user_row(pg, STEAM)
     players = _ids_and_names(bundle_dir)
     steam_id, name = next(iter(players.items()))
-    pg.execute("insert into redactions (steam_id, requested_by) values (%s, %s) "
-               "on conflict (steam_id) do update set requested_by = excluded.requested_by",
-               (steam_id, user["user_id"]))
+    snapshot = _snapshot_redaction(pg, steam_id)
+    _hide_player(pg, steam_id, user["user_id"])
     try:
         payload, match_id = seed_match(pg, bundle_dir, redacted_steam_ids=[])
-        queued = pg.execute("select * from jobs where kind = 'redact' and status = 'queued' "
-                            "and progress ->> 'steam_ids' like %s",
-                            (f"%{steam_id}%",)).fetchall()
+        queued = [j for j in pg.execute(
+            "select * from jobs where kind = 'redact' and status = 'queued' "
+            "and progress ->> 'steam_ids' like %s", (f"%{steam_id}%",)).fetchall()
+            if str(j["job_id"]) not in snapshot[1]]
         assert queued
         targets = queued[0]["progress"]["targets"]
         assert targets[0]["names"][steam_id] == name
 
-        pg.execute("delete from jobs where kind = 'redact' and progress ->> 'steam_ids' like %s",
-                   (f"%{steam_id}%",))
         _payload2, match_id2 = seed_match(pg, bundle_dir, redacted_steam_ids=[steam_id])
         assert str(match_id2) == str(match_id)
-        assert not pg.execute("select 1 from jobs where kind = 'redact' "
-                              "and progress ->> 'steam_ids' like %s",
-                              (f"%{steam_id}%",)).fetchall()
+        assert not (_redact_job_ids(pg, steam_id) - snapshot[1] - {str(queued[0]["job_id"])})
     finally:
-        pg.execute("delete from redactions where steam_id = %s", (steam_id,))
-        pg.execute("delete from jobs where kind = 'redact' and progress ->> 'steam_ids' like %s",
-                   (f"%{steam_id}%",))
+        _restore_redaction(pg, steam_id, snapshot)
         pg.execute("delete from matches where dem_sha256 = %s",
                    (payload["match"]["dem_sha256"],))
         dbutil.drop_user(pg, user["user_id"])
@@ -331,6 +346,7 @@ def test_redaction_and_ingest_are_serialised(settings, pg, bundle_dir):
 
     job = dbutil.make_job(pg, status="running", worker="pytest-api", user_id=user["user_id"],
                           declared_sha256=f"declared-{uuid.uuid4().hex}")
+    snapshot = _snapshot_redaction(pg, steam_id)
     conn_a = psycopg.connect(settings.database_url_api.get_secret_value())
     conn_a.execute("select pg_advisory_xact_lock(hashtext(%s))", (steam_id,))
     result: dict = {}
@@ -363,13 +379,9 @@ def test_redaction_and_ingest_are_serialised(settings, pg, bundle_dir):
         player = pg.execute("select redacted from match_players where match_id = %s and "
                             "steam_id = %s", (mid, steam_id)).fetchone()
         assert player is not None and player["redacted"] is True
-        assert pg.execute("select 1 from jobs where kind = 'redact' and status = 'queued' "
-                          "and progress ->> 'steam_ids' like %s",
-                          (f"%{steam_id}%",)).fetchall()
+        assert _redact_job_ids(pg, steam_id) - snapshot[1]
     finally:
-        pg.execute("delete from redactions where steam_id = %s", (steam_id,))
-        pg.execute("delete from jobs where kind = 'redact' and progress ->> 'steam_ids' like %s",
-                   (f"%{steam_id}%",))
+        _restore_redaction(pg, steam_id, snapshot)
         pg.execute("delete from jobs where job_id = %s", (job,))
         pg.execute("delete from matches where dem_sha256 = %s", (dem_sha,))
         dbutil.drop_user(pg, user["user_id"])
@@ -397,6 +409,7 @@ def test_ingest_lock_then_redaction_sees_the_match(settings, pg, bundle_dir):
     job = dbutil.make_job(pg, status="running", worker=WORKER_ID, user_id=user["user_id"],
                           declared_sha256=f"declared-{uuid.uuid4().hex}")
     job_row = dict(pg.execute("select * from jobs where job_id = %s", (job,)).fetchone())
+    snapshot = _snapshot_redaction(pg, steam_id)
     conn_a = psycopg.connect(settings.database_url_api.get_secret_value())
     conn_a.execute("select pg_advisory_xact_lock(hashtext(%s))", (steam_id,))
     api_pool = open_pool(settings.database_url_api.get_secret_value(), "api_role",
@@ -454,18 +467,17 @@ def test_ingest_lock_then_redaction_sees_the_match(settings, pg, bundle_dir):
         mid = results["ingest"]["match_id"]
         # only the reverse order (ingest first) gives the redaction this match in its own run
         assert results["redact"]["matches"] == [str(mid)]
-        queued = pg.execute("select job_id, progress from jobs where kind = 'redact' and "
-                            "status = 'queued' and progress ->> 'steam_ids' like %s",
-                            (f"%{steam_id}%",)).fetchall()
+        queued = [j for j in pg.execute(
+            "select job_id, progress from jobs where kind = 'redact' and "
+            "status = 'queued' and progress ->> 'steam_ids' like %s",
+            (f"%{steam_id}%",)).fetchall() if str(j["job_id"]) not in snapshot[1]]
         assert len(queued) == 1
         assert str(queued[0]["job_id"]) == results["redact"]["job_id"]
         player = pg.execute("select redacted from match_players where match_id = %s and "
                             "steam_id = %s", (mid, steam_id)).fetchone()
         assert player is not None and player["redacted"] is True
     finally:
-        pg.execute("delete from redactions where steam_id = %s", (steam_id,))
-        pg.execute("delete from jobs where kind = 'redact' and progress ->> 'steam_ids' like %s",
-                   (f"%{steam_id}%",))
+        _restore_redaction(pg, steam_id, snapshot)
         pg.execute("delete from jobs where job_id = %s", (job,))
         pg.execute("delete from matches where dem_sha256 = %s", (dem_sha,))
         dbutil.drop_user(pg, user["user_id"])
