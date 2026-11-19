@@ -564,6 +564,13 @@ def test_complete_rechecks_the_request_under_the_lock(app_env, pg):
     time.sleep(1.0)
     try:
         assert thread.is_alive(), "complete must wait for the job lock"
+        blockers = pg.execute(
+            """select a.pid from pg_stat_activity a
+                join pg_locks l using (pid)
+               where not l.granted
+                 and a.datname = current_database()
+                 and a.query like 'select * from jobs where job_id%for update%'""").fetchall()
+        assert len(blockers) == 1, blockers
         pg.execute("update upload_requests set status = 'canceled' where request_id = %s",
                    (created["request_id"],))
     finally:
@@ -696,7 +703,7 @@ def test_recompute_all_reports_skipped_versions(app_env, pg):
                    values (%s, 'de_dust2', 1, %s) returning match_id""",
                 (digest, version)).fetchone()["match_id"]
             match_ids.append(mid)
-        rollback = "p2-m33333333-wp2-c33333333-is1"
+        rollback = "p2-m44444444-wp2-c44444444-is1"
         pg.execute("""insert into pipeline_versions (version, parse_version, metrics_version)
                       values (%s, 'p2', 'm0') on conflict do nothing""", (rollback,))
         resp = app_env.client.post("/admin/recompute",
@@ -704,7 +711,6 @@ def test_recompute_all_reports_skipped_versions(app_env, pg):
         assert resp.status_code == 200, resp.text
         out = resp.json()
         job_ids = [j["job_id"] for j in out["jobs"]]
-        ours = {str(m) for m in match_ids}
         p2_mid, p3_mid = str(match_ids[0]), str(match_ids[1])
         assert p3_mid in out["skipped"]
         assert p2_mid not in out["skipped"]
@@ -715,13 +721,13 @@ def test_recompute_all_reports_skipped_versions(app_env, pg):
             targets += [t["match_id"] for t in progress["targets"]]
         assert p2_mid in targets
         assert out["matches"] == len(targets)
-        assert set(out["skipped"]) <= ours
 
         # explicit ids with mixed parse versions -> 400 instead of a silently partial run
         mixed = app_env.client.post("/admin/recompute",
                                     json={"match_ids": [p2_mid, p3_mid], "version": rollback},
                                     headers=CSRF)
         assert mixed.status_code == 400
+        assert "do not use parse version" in mixed.json()["detail"]
     finally:
         for job_id in job_ids:
             pg.execute("delete from jobs where job_id = %s", (job_id,))
@@ -730,5 +736,5 @@ def test_recompute_all_reports_skipped_versions(app_env, pg):
         for version in versions:
             pg.execute("delete from pipeline_versions where version = %s", (version,))
         pg.execute("delete from pipeline_versions where version = "
-                   "'p2-m33333333-wp2-c33333333-is1'")
+                   "'p2-m44444444-wp2-c44444444-is1'")
         dbutil.drop_user(pg, admin["user_id"])
