@@ -257,16 +257,20 @@ def test_duplicate_upload_does_not_queue_a_redact_job(settings, pg, bundle_dir):
                           declared_sha256=f"declared-{uuid.uuid4().hex}")
     job_row = dict(pg.execute("select * from jobs where job_id = %s", (job,)).fetchone())
     try:
-        pg.execute("delete from jobs where kind = 'redact'")
+        pg.execute("delete from jobs where kind = 'redact' and progress ->> 'steam_ids' like %s",
+                   (f"%{steam_id}%",))
         result = worker._finish(job_row, {
             "status": "duplicate", "dem_sha256": payload["match"]["dem_sha256"],
             "upload_sha256": "e" * 64,
         })
         assert result["status"] == "duplicate"
-        assert not pg.execute("select 1 from jobs where kind = 'redact'").fetchall()
+        assert not pg.execute("select 1 from jobs where kind = 'redact' "
+                              "and progress ->> 'steam_ids' like %s",
+                              (f"%{steam_id}%",)).fetchall()
     finally:
         pg.execute("delete from redactions where steam_id = %s", (steam_id,))
-        pg.execute("delete from jobs where kind = 'redact'")
+        pg.execute("delete from jobs where kind = 'redact' and progress ->> 'steam_ids' like %s",
+                   (f"%{steam_id}%",))
         pg.execute("delete from jobs where job_id = %s", (job,))
         pg.execute("delete from matches where match_id = %s", (match_id,))
         dbutil.drop_user(pg, user["user_id"])
@@ -291,13 +295,17 @@ def test_late_redaction_job_carries_the_name(settings, pg, bundle_dir):
         targets = queued[0]["progress"]["targets"]
         assert targets[0]["names"][steam_id] == name
 
-        pg.execute("delete from jobs where kind = 'redact'")
+        pg.execute("delete from jobs where kind = 'redact' and progress ->> 'steam_ids' like %s",
+                   (f"%{steam_id}%",))
         _payload2, match_id2 = seed_match(pg, bundle_dir, redacted_steam_ids=[steam_id])
         assert str(match_id2) == str(match_id)
-        assert not pg.execute("select 1 from jobs where kind = 'redact'").fetchall()
+        assert not pg.execute("select 1 from jobs where kind = 'redact' "
+                              "and progress ->> 'steam_ids' like %s",
+                              (f"%{steam_id}%",)).fetchall()
     finally:
         pg.execute("delete from redactions where steam_id = %s", (steam_id,))
-        pg.execute("delete from jobs where kind = 'redact'")
+        pg.execute("delete from jobs where kind = 'redact' and progress ->> 'steam_ids' like %s",
+                   (f"%{steam_id}%",))
         pg.execute("delete from matches where dem_sha256 = %s",
                    (payload["match"]["dem_sha256"],))
         dbutil.drop_user(pg, user["user_id"])
@@ -360,7 +368,8 @@ def test_redaction_and_ingest_are_serialised(settings, pg, bundle_dir):
                           (f"%{steam_id}%",)).fetchall()
     finally:
         pg.execute("delete from redactions where steam_id = %s", (steam_id,))
-        pg.execute("delete from jobs where kind = 'redact'")
+        pg.execute("delete from jobs where kind = 'redact' and progress ->> 'steam_ids' like %s",
+                   (f"%{steam_id}%",))
         pg.execute("delete from jobs where job_id = %s", (job,))
         pg.execute("delete from matches where dem_sha256 = %s", (dem_sha,))
         dbutil.drop_user(pg, user["user_id"])
@@ -455,7 +464,8 @@ def test_ingest_lock_then_redaction_sees_the_match(settings, pg, bundle_dir):
         assert player is not None and player["redacted"] is True
     finally:
         pg.execute("delete from redactions where steam_id = %s", (steam_id,))
-        pg.execute("delete from jobs where kind = 'redact'")
+        pg.execute("delete from jobs where kind = 'redact' and progress ->> 'steam_ids' like %s",
+                   (f"%{steam_id}%",))
         pg.execute("delete from jobs where job_id = %s", (job,))
         pg.execute("delete from matches where dem_sha256 = %s", (dem_sha,))
         dbutil.drop_user(pg, user["user_id"])
