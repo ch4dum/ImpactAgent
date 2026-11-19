@@ -380,8 +380,8 @@ def test_redaction_and_ingest_are_serialised(settings, pg, bundle_dir):
 
 
 def test_ingest_lock_then_redaction_sees_the_match(settings, pg, bundle_dir):
-    """R99: the reverse order — finish_job holds the lock first, the redaction waits and then
-    sees the new match_players rows."""
+    """R99/R101/R102: finish_job (through Worker._finish) holds the lock first; the redaction
+    then waits and sees the new match_players rows."""
     import threading
     import time
 
@@ -390,6 +390,7 @@ def test_ingest_lock_then_redaction_sees_the_match(settings, pg, bundle_dir):
     from iaserver.api.privacy import redact_current_user
     from iaserver.core.db import open_pool
 
+    worker, pool = _worker(settings, pg)
     players = _ids_and_names(bundle_dir)
     steam_id = next(iter(players))
     user = user_row(pg, steam_id)
@@ -397,8 +398,9 @@ def test_ingest_lock_then_redaction_sees_the_match(settings, pg, bundle_dir):
     dem_sha = payload["match"]["dem_sha256"]
     pg.execute("delete from matches where dem_sha256 = %s", (dem_sha,))
 
-    job = dbutil.make_job(pg, status="running", worker="pytest-api", user_id=user["user_id"],
+    job = dbutil.make_job(pg, status="running", worker=WORKER_ID, user_id=user["user_id"],
                           declared_sha256=f"declared-{uuid.uuid4().hex}")
+    job_row = dict(pg.execute("select * from jobs where job_id = %s", (job,)).fetchone())
     conn_a = psycopg.connect(settings.database_url_api.get_secret_value())
     conn_a.execute("select pg_advisory_xact_lock(hashtext(%s))", (steam_id,))
     api_pool = open_pool(settings.database_url_api.get_secret_value(), "api_role",
@@ -409,8 +411,7 @@ def test_ingest_lock_then_redaction_sees_the_match(settings, pg, bundle_dir):
 
     def ingest():
         try:
-            results["ingest"] = _finish_as_worker(
-                settings, str(job), {**payload, "redacted_steam_ids": []})
+            results["ingest"] = worker._finish(job_row, {**payload, "redacted_steam_ids": []})
         except Exception as exc:  # noqa: BLE001
             results["ingest_err"] = exc
 
@@ -423,10 +424,13 @@ def test_ingest_lock_then_redaction_sees_the_match(settings, pg, bundle_dir):
 
     first = threading.Thread(target=ingest)
     first.start()
-    time.sleep(0.3)
+    time.sleep(0.5)
+    # the ingest must already be waiting on the lock before the redaction starts
+    assert first.is_alive() and "ingest" not in results
     second = threading.Thread(target=redact)
     second.start()
     time.sleep(0.3)
+    assert second.is_alive() and "redact" not in results
     conn_a.commit()
     conn_a.close()
     first.join(30)
@@ -436,14 +440,16 @@ def test_ingest_lock_then_redaction_sees_the_match(settings, pg, bundle_dir):
         assert "redact_err" not in results, results.get("redact_err")
         assert results["ingest"]["status"] == "done"
         mid = results["ingest"]["match_id"]
+        # only the reverse order (ingest first) gives the redaction this match in its own run
+        assert results["redact"]["matches"] == [str(mid)]
+        queued = pg.execute("select job_id, progress from jobs where kind = 'redact' and "
+                            "status = 'queued' and progress ->> 'steam_ids' like %s",
+                            (f"%{steam_id}%",)).fetchall()
+        assert len(queued) == 1
+        assert str(queued[0]["job_id"]) == results["redact"]["job_id"]
         player = pg.execute("select redacted from match_players where match_id = %s and "
                             "steam_id = %s", (mid, steam_id)).fetchone()
         assert player is not None and player["redacted"] is True
-        queued = pg.execute("select progress from jobs where kind = 'redact' and status = "
-                            "'queued' and progress ->> 'steam_ids' like %s",
-                            (f"%{steam_id}%",)).fetchall()
-        assert queued
-        assert any(t["match_id"] == str(mid) for t in queued[0]["progress"]["targets"])
     finally:
         pg.execute("delete from redactions where steam_id = %s", (steam_id,))
         pg.execute("delete from jobs where kind = 'redact'")
@@ -451,3 +457,4 @@ def test_ingest_lock_then_redaction_sees_the_match(settings, pg, bundle_dir):
         pg.execute("delete from matches where dem_sha256 = %s", (dem_sha,))
         dbutil.drop_user(pg, user["user_id"])
         api_pool.close()
+        pool.close()

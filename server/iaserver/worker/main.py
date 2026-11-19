@@ -410,10 +410,9 @@ class Worker:
 
     def _finish(self, job: dict, payload: dict) -> dict:
         with self.conn() as conn:
-            # Take the same per-steam-id advisory locks as redact_current_user in a separate
-            # statement *before* finish_job: the function call is one statement with one
-            # READ COMMITTED snapshot, so a redaction that commits while we wait for the lock
-            # must be visible when the function's snapshot is taken (review R96/R99).
+            # Take the same per-steam-id advisory locks that redact_current_user takes, so the
+            # two transactions serialise before the match rows are written; finish_job also
+            # locks internally, this is the outer, earlier acquisition (review R96/R102).
             ids = sorted({str(p.get("steam_id")) for p in payload.get("players", [])
                           if p.get("steam_id")})
             for sid in ids:
