@@ -426,9 +426,14 @@ def test_cancel_waits_for_the_job_lock(app_env, pg):
     time.sleep(1.0)
     try:
         assert thread.is_alive(), "cancel must wait for the job lock"
-        waiting = pg.execute("select count(*) as n from pg_stat_activity "
-                             "where wait_event_type = 'Lock'").fetchone()["n"]
-        assert waiting >= 1
+        # only the cancel session may be waiting, and it waits on a lock of this database
+        blockers = pg.execute(
+            """select a.pid from pg_stat_activity a
+                join pg_locks l using (pid)
+               where not l.granted
+                 and a.datname = current_database()
+                 and a.query like 'select * from jobs where job_id%for update%'""").fetchall()
+        assert len(blockers) == 1, blockers
     finally:
         conn_a.commit()
         conn_a.close()
@@ -531,6 +536,51 @@ def test_canceled_request_cannot_complete(app_env, pg):
         dbutil.drop_user(pg, u2["user_id"])
 
 
+def test_complete_rechecks_the_request_under_the_lock(app_env, pg):
+    """R122: a request canceled while complete waits for the job lock is not revived."""
+    import threading
+    import time
+
+    import psycopg
+
+    user = _user(pg, STEAM)
+    _login(app_env, user)
+    sha = "0" * 63 + "7"
+    pg.execute("delete from jobs where declared_sha256 = %s", (sha,))
+    created = app_env.client.post("/uploads", json={"filename": "late.dem", "size": 10,
+                                                   "sha256": sha}, headers=CSRF).json()
+    job = pg.execute("select * from jobs where declared_sha256 = %s", (sha,)).fetchone()
+    app_env.store.put_bytes(app_env.store.incoming_key(str(job["job_id"]), ".dem"), b"x" * 10)
+    conn_a = psycopg.connect(app_env.settings.database_url_api.get_secret_value())
+    conn_a.execute("select job_id from jobs where job_id = %s for update", (job["job_id"],))
+    outcome: dict = {}
+
+    def complete():
+        outcome["resp"] = app_env.client.post(f"/uploads/{created['request_id']}/complete",
+                                              headers=CSRF)
+
+    thread = threading.Thread(target=complete)
+    thread.start()
+    time.sleep(1.0)
+    try:
+        assert thread.is_alive(), "complete must wait for the job lock"
+        pg.execute("update upload_requests set status = 'canceled' where request_id = %s",
+                   (created["request_id"],))
+    finally:
+        conn_a.commit()
+        conn_a.close()
+    thread.join(30)
+    try:
+        assert outcome["resp"].status_code == 409
+        assert pg.execute("select status from jobs where job_id = %s",
+                          (job["job_id"],)).fetchone()["status"] == "awaiting_upload"
+        assert pg.execute("select status from upload_requests where request_id = %s",
+                          (created["request_id"],)).fetchone()["status"] == "canceled"
+    finally:
+        pg.execute("delete from jobs where job_id = %s", (job["job_id"],))
+        dbutil.drop_user(pg, user["user_id"])
+
+
 def test_new_upload_after_cancel_creates_a_new_job(app_env, pg):
     """R119: the canceled job is not reused for a later upload of the same bytes."""
     user = _user(pg, STEAM)
@@ -550,6 +600,29 @@ def test_new_upload_after_cancel_creates_a_new_job(app_env, pg):
         assert new_job is not None and str(new_job["job_id"]) != str(old["job_id"])
     finally:
         pg.execute("delete from jobs where declared_sha256 = %s", (sha,))
+        dbutil.drop_user(pg, user["user_id"])
+
+
+def test_create_upload_gives_up_when_the_retry_finds_nothing(app_env, pg, monkeypatch):
+    """R122: a unique-violation retry that still finds no active job answers 409, not 500."""
+    import iaserver.api.repo as repo_mod
+
+    user = _user(pg, STEAM)
+    _login(app_env, user)
+    sha = "1" * 63 + "1"
+    pg.execute("delete from jobs where declared_sha256 = %s", (sha,))
+    job = pg.execute(
+        """insert into jobs (kind, status, ext, declared_size, declared_sha256)
+           values ('ingest', 'awaiting_upload', '.dem', 10, %s) returning job_id""",
+        (sha,)).fetchone()["job_id"]
+    monkeypatch.setattr(repo_mod, "_active_job", lambda db, digest: None)
+    try:
+        out = app_env.client.post("/uploads", json={"filename": "race.dem", "size": 10,
+                                                   "sha256": sha}, headers=CSRF)
+        assert out.status_code == 409
+        assert "retry" in out.json()["detail"]
+    finally:
+        pg.execute("delete from jobs where job_id = %s", (job,))
         dbutil.drop_user(pg, user["user_id"])
 
 
@@ -631,8 +704,24 @@ def test_recompute_all_reports_skipped_versions(app_env, pg):
         assert resp.status_code == 200, resp.text
         out = resp.json()
         job_ids = [j["job_id"] for j in out["jobs"]]
-        assert out["matches"] == 1 and len(out["skipped"]) == 1
-        assert out["skipped"][0] in {str(m) for m in match_ids}
+        ours = {str(m) for m in match_ids}
+        p2_mid, p3_mid = str(match_ids[0]), str(match_ids[1])
+        assert p3_mid in out["skipped"]
+        assert p2_mid not in out["skipped"]
+        targets = []
+        for job_id in job_ids:
+            progress = pg.execute("select progress from jobs where job_id = %s",
+                                  (job_id,)).fetchone()["progress"]
+            targets += [t["match_id"] for t in progress["targets"]]
+        assert p2_mid in targets
+        assert out["matches"] == len(targets)
+        assert set(out["skipped"]) <= ours
+
+        # explicit ids with mixed parse versions -> 400 instead of a silently partial run
+        mixed = app_env.client.post("/admin/recompute",
+                                    json={"match_ids": [p2_mid, p3_mid], "version": rollback},
+                                    headers=CSRF)
+        assert mixed.status_code == 400
     finally:
         for job_id in job_ids:
             pg.execute("delete from jobs where job_id = %s", (job_id,))
