@@ -353,6 +353,10 @@ class Worker:
         objects = self.store.list(prefix + "/")
         if not objects:
             raise JobFailure(f"rollback target derived/{version} is not in storage")
+        required = set(self.store.bundle_manifest(dem_sha)["layers"]["derived"]["files"])
+        missing = required - {Path(o.key).name for o in objects}
+        if missing:
+            raise JobFailure(f"rollback target derived/{version} misses {sorted(missing)[:3]}")
         files: dict[str, dict] = {}
         total = 0
         for o in objects:

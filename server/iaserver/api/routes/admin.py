@@ -115,15 +115,22 @@ def recompute(body: RecomputeBody, db: psycopg.Connection = Depends(get_db),
     if not rows:
         raise HTTPException(status_code=404, detail="no matching matches")
 
+    rollback_parse = body.version.split("-", 1)[0] if body.version else None
     groups: dict[str | None, list[dict]] = {}
     for r in rows:
         parse_version = str(r["pipeline_version"]).split("-", 1)[0] if r["pipeline_version"] else None
+        if body.version and parse_version != rollback_parse:
+            # derived/{version} only exists inside that version's parse layer (review R111)
+            continue
         groups.setdefault(parse_version, []).append({
             "match_id": str(r["match_id"]), "dem_sha256": r["dem_sha256"],
             "parse_version": parse_version,
         })
         if body.version:
             groups[parse_version][-1]["rollback_to"] = body.version
+    if body.version and not groups:
+        raise HTTPException(status_code=400,
+                            detail=f"no match uses parse version {rollback_parse}")
 
     jobs = []
     with db.transaction():

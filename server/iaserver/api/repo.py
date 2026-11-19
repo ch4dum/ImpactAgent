@@ -102,6 +102,13 @@ def create_upload(db: psycopg.Connection, store: R2Store, settings: Settings, us
             # the same hash with another size is a lying client: never sign a different length
             raise HTTPException(status_code=409,
                                 detail="the same sha256 was declared with a different size")
+        else:
+            # serialise with a concurrent cancel: the job row is locked while the request is
+            # added, so cancel sees this active request (review R109)
+            db.execute("select job_id from jobs where job_id = %s for update", (job["job_id"],))
+        if job["declared_size"] and int(job["declared_size"]) != size:
+            raise HTTPException(status_code=409,
+                                detail="the same sha256 was declared with a different size")
 
         req_status = "awaiting_upload" if job["status"] == "awaiting_upload" else "processing"
         req = db.execute(
@@ -152,22 +159,24 @@ def complete_upload(db: psycopg.Connection, store: R2Store, request: dict) -> di
 
 def cancel_upload(db: psycopg.Connection, request: dict) -> dict:
     """§5.1: cancel only awaiting_upload / queued, and only when no other active request
-    shares the job (review R67)."""
+    shares the job (review R67). The job row is locked so a concurrent claim or a second
+    requester cannot slip between the check and the update (review R109)."""
     if request["status"] in ("done", "failed", "canceled", "expired"):
         return {"request_id": request["request_id"], "status": request["status"]}
     job_id = request.get("job_id")
-    if job_id is None:
-        with db.transaction():
+    with db.transaction():
+        if job_id is None:
             db.execute("update upload_requests set status = 'canceled', finished_at = now() "
                        "where request_id = %s", (request["request_id"],))
-        return {"request_id": request["request_id"], "status": "canceled"}
-    job = db.execute("select * from jobs where job_id = %s", (job_id,)).fetchone()
-    if job is None:
-        raise HTTPException(status_code=409, detail="upload has no job")
-    if job["status"] not in ("awaiting_upload", "queued"):
-        raise HTTPException(status_code=409,
-                            detail=f"job is {job['status']}; only a waiting upload can be canceled")
-    with db.transaction():
+            return {"request_id": request["request_id"], "status": "canceled"}
+        job = db.execute("select * from jobs where job_id = %s for update",
+                         (job_id,)).fetchone()
+        if job is None:
+            raise HTTPException(status_code=409, detail="upload has no job")
+        if job["status"] not in ("awaiting_upload", "queued"):
+            raise HTTPException(
+                status_code=409,
+                detail=f"job is {job['status']}; only a waiting upload can be canceled")
         db.execute("update upload_requests set status = 'canceled', finished_at = now() "
                    "where request_id = %s", (request["request_id"],))
         other = db.execute(
@@ -175,11 +184,14 @@ def cancel_upload(db: psycopg.Connection, request: dict) -> dict:
                   and status in ('awaiting_upload', 'processing') limit 1""",
             (job_id, request["request_id"])).fetchone()
         if other is None:
-            db.execute("update jobs set status = 'canceled', updated_at = now(), "
-                       "finished_at = now() where job_id = %s", (job_id,))
-            db.execute("update upload_requests set status = 'canceled', finished_at = now() "
-                       "where job_id = %s and status in ('awaiting_upload', 'processing')",
-                       (job_id,))
+            canceled = db.execute(
+                """update jobs set status = 'canceled', updated_at = now(), finished_at = now()
+                    where job_id = %s and status in ('awaiting_upload', 'queued')""",
+                (job_id,))
+            if canceled.rowcount == 1:
+                db.execute("update upload_requests set status = 'canceled', finished_at = now() "
+                           "where job_id = %s and status in ('awaiting_upload', 'processing')",
+                           (job_id,))
     return {"request_id": request["request_id"], "status": "canceled"}
 
 

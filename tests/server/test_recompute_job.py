@@ -152,3 +152,36 @@ def test_recompute_with_two_targets_keeps_both_artifacts(env, pg, bundle_dir, tm
     finally:
         pg.execute("delete from jobs where job_id = %s", (job_id,))
         pg.execute("delete from matches where match_id = any(%s::uuid[])", ([m1, m2],))
+
+
+def test_rollback_keeps_the_current_version_and_hashes_files(env, pg, bundle_dir):
+    """R76/R112: a rollback repoints one match, leaves is_current alone and the artifact
+    carries sha256 / rows for every file."""
+    worker, store, _pg, _bd, _m = env
+    manifest = read_bundle(bundle_dir, layers=("events",))["manifest"]
+    dem_sha = manifest["dem_sha256"]
+    version = manifest["pipeline_version"]
+    match_id = _seed(pg, bundle_dir, manifest)
+    current = "p3-m11111111-wp2-c11111111-is1"
+    pg.execute("update pipeline_versions set is_current = false where is_current")
+    pg.execute("insert into pipeline_versions (version, parse_version, metrics_version, is_current) "
+               "values (%s, 'p3', 'm0', true) on conflict (version) do update set is_current = true",
+               (current,))
+    job_id = _recompute_job(pg, [{"match_id": match_id, "dem_sha256": dem_sha}],
+                            rollback_to=version)
+    try:
+        assert worker.run_once() == "done"
+        assert pg.execute("select pipeline_version from matches where match_id = %s",
+                          (match_id,)).fetchone()["pipeline_version"] == version
+        assert pg.execute("select is_current from pipeline_versions where version = %s",
+                          (current,)).fetchone()["is_current"] is True
+        art = pg.execute("select * from match_artifacts where match_id = %s and layer = 'derived' "
+                         "and version = %s", (match_id, version)).fetchone()
+        assert art is not None and art["bytes"] > 0
+        for name, info in art["files"].items():
+            assert info["sha256"] and info["bytes"] > 0
+        assert any(i.get("rows", 0) and i["rows"] > 0 for i in art["files"].values())
+    finally:
+        pg.execute("delete from jobs where job_id = %s", (job_id,))
+        pg.execute("delete from matches where match_id = %s", (match_id,))
+        pg.execute("delete from pipeline_versions where version = %s", (current,))

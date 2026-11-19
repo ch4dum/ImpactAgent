@@ -46,9 +46,14 @@ def _encode_cursor(played_at, match_id) -> str:
 
 
 def _decode_cursor(cursor: str) -> tuple[str, str]:
+    import uuid as _uuid
+    from datetime import datetime
+
     try:
         played, match_id = base64.urlsafe_b64decode(cursor.encode()).decode().split("|", 1)
-    except (ValueError, UnicodeDecodeError) as exc:
+        datetime.fromisoformat(played)
+        str(_uuid.UUID(match_id))
+    except (ValueError, UnicodeDecodeError, TypeError) as exc:
         raise HTTPException(status_code=400, detail="invalid cursor") from exc
     return played, match_id
 
@@ -70,7 +75,7 @@ def player_matches(steam_id: str, db=Depends(get_db),
                    mp.kills, mp.deaths, mp.assists, mp.adr, mp.kast_pct, mp.hs_pct, mp.impact,
                    m.score_a, m.score_b, m.winner
               from match_players mp join matches m on m.match_id = mp.match_id
-             where {where} order by mp.played_at desc, mp.match_id desc limit %s""",
+             where {where} order by mp.played_at desc nulls last, mp.match_id desc limit %s""",
         params).fetchall()
     out = [dict(r) for r in rows]
     next_cursor = None
@@ -105,7 +110,7 @@ def player_metrics(steam_id: str, db=Depends(get_db), ids: str | None = None,
                 sums.setdefault(metric_id, {"value": None, "num": 0.0, "den": 0.0})
                 continue
             value, num, den = triple if len(triple) == 3 else (triple[0], None, None)
-            agg = sums.setdefault(metric_id, {"value": 0.0, "num": 0.0, "den": 0.0})
+            agg = sums.setdefault(metric_id, {"value": None, "num": 0.0, "den": 0.0})
             if rule == "sum_numden" and num is not None and den is not None:
                 agg["num"] += float(num)
                 agg["den"] += float(den)

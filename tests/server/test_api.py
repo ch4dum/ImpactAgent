@@ -283,11 +283,14 @@ def test_player_metrics_follow_cross_match_rules(app_env, pg):
                            10, 5, 4, 1, %s)""",
                 (mid, STEAM, i, Jsonb({"all": {"adr": [float(10 + i), float(100 + i), 10.0],
                                             "kills": [5, None, None],
+                                            "smoke_thrown": [None, None, None],
                                             "ttd_ms": [200, None, None]}})))
-        out = app_env.client.get(f"/players/{STEAM}/metrics?ids=adr,kills,ttd_ms").json()
+        out = app_env.client.get(
+            f"/players/{STEAM}/metrics?ids=adr,kills,smoke_thrown,ttd_ms").json()
         assert out["matches"] == 2
         assert out["metrics"]["adr"] == pytest.approx((100 + 101) / 20)
         assert out["metrics"]["kills"] == 10
+        assert out["metrics"]["smoke_thrown"] is None
         assert out["metrics"]["ttd_ms"] is None
 
         page = app_env.client.get(f"/players/{STEAM}/matches?limit=1").json()
@@ -310,6 +313,10 @@ def test_artifacts_are_pinned_to_the_current_version(app_env, pg, bundle_dir):
                                                    files)
                       values (%s, 'derived', 'p2-m00000000-wp2-c00000000-is1',
                               'derived/old-prefix', 1, '{}'::jsonb)""", (match_id,))
+        pg.execute("""insert into match_artifacts (match_id, layer, version, r2_prefix, bytes,
+                                                   files)
+                      values (%s, 'events', 'p1', 'events/p1', 1, '{}'::jsonb)""",
+                   (match_id,))
         kills = app_env.client.get(f"/matches/{match_id}/kills")
         assert kills.status_code == 200
         payload_player = payload["players"][0]["steam_id"]
@@ -326,7 +333,6 @@ def test_recompute_makes_one_job_per_parse_version(app_env, pg):
     _login(app_env, admin)
     versions = ["p2-m00000000-wp2-c00000000-is1", "p3-m00000000-wp2-c00000000-is1"]
     match_ids = []
-    pg.execute("delete from jobs where kind = 'recompute'")
     try:
         for i, version in enumerate(versions):
             pg.execute("""insert into pipeline_versions (version, parse_version, metrics_version)
@@ -341,10 +347,53 @@ def test_recompute_makes_one_job_per_parse_version(app_env, pg):
         assert out["matches"] == 2
         assert len(out["jobs"]) == 2
         assert {j["parse_version"] for j in out["jobs"]} == {"p2", "p3"}
+        for j in out["jobs"]:
+            pg.execute("delete from jobs where job_id = %s", (j["job_id"],))
+
+        bad = app_env.client.post("/admin/recompute",
+                                  json={"match_ids": [str(match_ids[0])],
+                                        "version": "not-a-version"}, headers=CSRF)
+        assert bad.status_code == 400
     finally:
-        pg.execute("delete from jobs where kind = 'recompute'")
         for mid in match_ids:
             pg.execute("delete from matches where match_id = %s", (mid,))
         for version in versions:
             pg.execute("delete from pipeline_versions where version = %s", (version,))
         dbutil.drop_user(pg, admin["user_id"])
+
+
+def test_match_cursor_handles_duplicate_played_at(app_env, pg):
+    """R70/R112: rows sharing played_at are paginated by (played_at, match_id)."""
+    import datetime
+
+    user = _user(pg, STEAM)
+    stamp = datetime.datetime.now(datetime.timezone.utc)
+    match_ids = []
+    try:
+        for i in range(3):
+            mid = pg.execute(
+                """insert into matches (dem_sha256, map, rounds_played, played_at)
+                   values (%s, 'de_dust2', 1, %s) returning match_id""",
+                (f"{i}" + "e" * 63, stamp)).fetchone()["match_id"]
+            match_ids.append(mid)
+            pg.execute("""insert into match_players (match_id, steam_id, name, team, played_at,
+                                                    map, rounds_played, metrics)
+                          values (%s, %s, 'p', 'a', %s, 'de_dust2', 1, '{}'::jsonb)""",
+                       (mid, STEAM, stamp))
+        seen = []
+        cursor = None
+        for _ in range(4):
+            url = f"/players/{STEAM}/matches?limit=1" + (f"&cursor={cursor}" if cursor else "")
+            page = app_env.client.get(url).json()
+            seen += [str(m["match_id"]) for m in page["matches"]]
+            cursor = page["next_cursor"]
+            if not cursor:
+                break
+        assert sorted(seen) == sorted(str(m) for m in match_ids)
+    finally:
+        for mid in match_ids:
+            pg.execute("delete from matches where match_id = %s", (mid,))
+        dbutil.drop_user(pg, user["user_id"])
+
+    bad = app_env.client.get(f"/players/{STEAM}/matches?cursor=bm90LWEtY3Vyc29y")
+    assert bad.status_code in (400, 404)
