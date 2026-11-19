@@ -75,11 +75,11 @@ def player_matches(steam_id: str, db=Depends(get_db),
                    mp.kills, mp.deaths, mp.assists, mp.adr, mp.kast_pct, mp.hs_pct, mp.impact,
                    m.score_a, m.score_b, m.winner
               from match_players mp join matches m on m.match_id = mp.match_id
-             where {where} order by mp.played_at desc nulls last, mp.match_id desc limit %s""",
+             where {where} order by mp.played_at desc, mp.match_id desc limit %s""",
         params).fetchall()
     out = [dict(r) for r in rows]
     next_cursor = None
-    if len(out) == limit and out[-1]["played_at"]:
+    if len(out) == limit:   # played_at is NOT NULL, so every page can continue
         next_cursor = _encode_cursor(out[-1]["played_at"], out[-1]["match_id"])
     return {"matches": out, "next_cursor": next_cursor}
 
@@ -97,7 +97,7 @@ def player_metrics(steam_id: str, db=Depends(get_db), ids: str | None = None,
     rows = db.execute(
         """select mp.metrics from match_players mp
             where mp.steam_id = %s and not mp.redacted
-            order by mp.played_at desc nulls last limit %s""",
+            order by mp.played_at desc limit %s""",
         (steam_id, last_n)).fetchall()
     sums: dict[str, dict] = {}
     for row in rows:

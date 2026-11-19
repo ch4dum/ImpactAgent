@@ -423,11 +423,11 @@ def test_cancel_waits_for_the_job_lock(app_env, pg):
 
     thread = threading.Thread(target=cancel)
     thread.start()
-    time.sleep(0.5)
+    time.sleep(1.0)
     try:
         assert thread.is_alive(), "cancel must wait for the job lock"
-        waiting = pg.execute("select count(*) as n from pg_locks where not granted"
-                             ).fetchone()["n"]
+        waiting = pg.execute("select count(*) as n from pg_stat_activity "
+                             "where wait_event_type = 'Lock'").fetchone()["n"]
         assert waiting >= 1
     finally:
         conn_a.commit()
@@ -475,8 +475,6 @@ def test_recompute_rollback_rejects_a_mismatched_parse_version(app_env, pg):
                                   headers=CSRF)
         assert out.status_code == 400
     finally:
-        for job in pg.execute("select job_id from jobs where kind = 'recompute'").fetchall():
-            pg.execute("delete from jobs where job_id = %s", (job["job_id"],))
         if match_id:
             pg.execute("delete from matches where match_id = %s", (match_id,))
         pg.execute("delete from pipeline_versions where version = "
@@ -499,3 +497,149 @@ def test_artifacts_pinned_response_matches_the_current_bundle(app_env, pg, bundl
         assert len(got) == len(local)
     finally:
         pg.execute("delete from matches where match_id = %s", (match_id,))
+
+
+def test_canceled_request_cannot_complete(app_env, pg):
+    """R118/R119: a canceled requester cannot flip the shared job to processing again."""
+    u1 = _user(pg, STEAM)
+    u2 = _user(pg, "76561190000000045")
+    sha = "4" * 64
+    pg.execute("delete from jobs where declared_sha256 = %s", (sha,))
+    body = {"filename": "shared.dem", "size": 10, "sha256": sha}
+    _login(app_env, u1)
+    a = app_env.client.post("/uploads", json=body, headers=CSRF).json()
+    _login(app_env, u2)
+    b = app_env.client.post("/uploads", json=body, headers=CSRF).json()
+    job = pg.execute("select * from jobs where declared_sha256 = %s", (sha,)).fetchone()
+    try:
+        _login(app_env, u1)
+        assert app_env.client.delete(f"/uploads/{a['request_id']}", headers=CSRF).status_code == 200
+        app_env.store.put_bytes(app_env.store.incoming_key(str(job["job_id"]), ".dem"),
+                                b"x" * 10)
+        _login(app_env, u2)
+        assert app_env.client.post(f"/uploads/{b['request_id']}/complete",
+                                   headers=CSRF).status_code == 200
+        _login(app_env, u1)
+        # u1's request is canceled: completing it must not touch the job again
+        late = app_env.client.post(f"/uploads/{a['request_id']}/complete", headers=CSRF)
+        assert late.status_code == 409
+        assert pg.execute("select status from upload_requests where request_id = %s",
+                          (a["request_id"],)).fetchone()["status"] == "canceled"
+    finally:
+        pg.execute("delete from jobs where job_id = %s", (job["job_id"],))
+        dbutil.drop_user(pg, u1["user_id"])
+        dbutil.drop_user(pg, u2["user_id"])
+
+
+def test_new_upload_after_cancel_creates_a_new_job(app_env, pg):
+    """R119: the canceled job is not reused for a later upload of the same bytes."""
+    user = _user(pg, STEAM)
+    _login(app_env, user)
+    sha = "3" * 64
+    pg.execute("delete from jobs where declared_sha256 = %s", (sha,))
+    body = {"filename": "again.dem", "size": 10, "sha256": sha}
+    first = app_env.client.post("/uploads", json=body, headers=CSRF).json()
+    old = pg.execute("select * from jobs where declared_sha256 = %s", (sha,)).fetchone()
+    try:
+        assert app_env.client.delete(f"/uploads/{first['request_id']}",
+                                     headers=CSRF).status_code == 200
+        second = app_env.client.post("/uploads", json=body, headers=CSRF)
+        assert second.status_code == 200
+        new_job = pg.execute("select * from jobs where declared_sha256 = %s "
+                            "and status in ('awaiting_upload', 'queued')", (sha,)).fetchone()
+        assert new_job is not None and str(new_job["job_id"]) != str(old["job_id"])
+    finally:
+        pg.execute("delete from jobs where declared_sha256 = %s", (sha,))
+        dbutil.drop_user(pg, user["user_id"])
+
+
+def test_create_upload_recovers_from_the_unique_violation_race(app_env, pg, monkeypatch):
+    """R119: a race that misses `_active_job` retries and shares the existing job."""
+    import iaserver.api.repo as repo_mod
+
+    user = _user(pg, STEAM)
+    _login(app_env, user)
+    sha = "2" * 64
+    pg.execute("delete from jobs where declared_sha256 = %s", (sha,))
+    body = {"filename": "race.dem", "size": 10, "sha256": sha}
+    first = app_env.client.post("/uploads", json=body, headers=CSRF).json()
+    job = pg.execute("select * from jobs where declared_sha256 = %s", (sha,)).fetchone()
+    real = repo_mod._active_job
+    calls = {"n": 0}
+
+    def flaky(db, digest):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return None          # pretend the select missed the concurrent insert
+        return real(db, digest)
+
+    monkeypatch.setattr(repo_mod, "_active_job", flaky)
+    try:
+        again = app_env.client.post("/uploads", json={**body, "filename": "race2.dem"},
+                                    headers=CSRF)
+        assert again.status_code == 200
+        assert again.json()["status"] in ("awaiting_upload", "processing")
+        assert pg.execute("select count(*) as n from jobs where declared_sha256 = %s",
+                          (sha,)).fetchone()["n"] == 1
+    finally:
+        pg.execute("delete from jobs where job_id = %s", (job["job_id"],))
+        dbutil.drop_user(pg, user["user_id"])
+
+
+def test_upload_size_mismatch_with_an_existing_job(app_env, pg):
+    """R119: a job that already exists (found under lock) rejects another size."""
+    user = _user(pg, STEAM)
+    _login(app_env, user)
+    sha = "1" * 63 + "0"
+    pg.execute("delete from jobs where declared_sha256 = %s", (sha,))
+    job = pg.execute(
+        """insert into jobs (kind, status, ext, declared_size, declared_sha256)
+           values ('ingest', 'awaiting_upload', '.dem', 10, %s) returning job_id""",
+        (sha,)).fetchone()["job_id"]
+    try:
+        out = app_env.client.post("/uploads", json={"filename": "x.dem", "size": 20,
+                                                   "sha256": sha}, headers=CSRF)
+        assert out.status_code == 409
+    finally:
+        pg.execute("delete from jobs where job_id = %s", (job,))
+        dbutil.drop_user(pg, user["user_id"])
+
+
+def test_recompute_all_reports_skipped_versions(app_env, pg):
+    """R119: all=true queues only matching parse versions and reports what it skipped."""
+    admin = _user(pg, ADMIN_STEAM, admin=True)
+    _login(app_env, admin)
+    versions = {"p2-m33333333-wp2-c33333333-is1": "2" * 63,
+                "p3-m33333333-wp2-c33333333-is1": "3" * 63}
+    match_ids = []
+    job_ids = []
+    try:
+        for version, digest in versions.items():
+            pg.execute("""insert into pipeline_versions (version, parse_version, metrics_version)
+                          values (%s, %s, 'm0') on conflict do nothing""",
+                       (version, version.split("-", 1)[0]))
+            mid = pg.execute(
+                """insert into matches (dem_sha256, map, rounds_played, pipeline_version)
+                   values (%s, 'de_dust2', 1, %s) returning match_id""",
+                (digest, version)).fetchone()["match_id"]
+            match_ids.append(mid)
+        rollback = "p2-m33333333-wp2-c33333333-is1"
+        pg.execute("""insert into pipeline_versions (version, parse_version, metrics_version)
+                      values (%s, 'p2', 'm0') on conflict do nothing""", (rollback,))
+        resp = app_env.client.post("/admin/recompute",
+                                   json={"all": True, "version": rollback}, headers=CSRF)
+        assert resp.status_code == 200, resp.text
+        out = resp.json()
+        job_ids = [j["job_id"] for j in out["jobs"]]
+        assert out["matches"] == 1 and len(out["skipped"]) == 1
+        assert out["skipped"][0] in {str(m) for m in match_ids}
+    finally:
+        for job_id in job_ids:
+            pg.execute("delete from jobs where job_id = %s", (job_id,))
+        for mid in match_ids:
+            pg.execute("delete from matches where match_id = %s", (mid,))
+        for version in versions:
+            pg.execute("delete from pipeline_versions where version = %s", (version,))
+        pg.execute("delete from pipeline_versions where version = "
+                   "'p2-m33333333-wp2-c33333333-is1'")
+        dbutil.drop_user(pg, admin["user_id"])

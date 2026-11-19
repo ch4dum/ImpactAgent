@@ -69,7 +69,7 @@ create table match_players (
     steam_id      text not null,
     name          text,
     team          text check (team in ('a', 'b')),
-    played_at     timestamptz,
+    played_at     timestamptz not null,   -- upload time when the demo has no date (§13)
     map           text,
     rounds_played int,
     kills         int,
@@ -84,9 +84,6 @@ create table match_players (
     primary key (match_id, steam_id)
 );
 create index match_players_steam on match_players (steam_id, played_at desc);
--- played_at is always set (upload time when the demo has no date, §13); the keyset cursor in
--- /players/{steam_id}/matches relies on it (review R115).
-alter table match_players alter column played_at set not null;
 
 create table rounds (
     match_id        uuid not null references matches (match_id) on delete cascade,

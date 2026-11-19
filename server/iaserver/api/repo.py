@@ -132,6 +132,8 @@ def create_upload(db: psycopg.Connection, store: R2Store, settings: Settings, us
 
 def complete_upload(db: psycopg.Connection, store: R2Store, request: dict) -> dict:
     """POST /uploads/{id}/complete: HEAD the object, check its size, queue the job (§4)."""
+    if request.get("status") in ("canceled", "expired", "failed", "done"):
+        raise HTTPException(status_code=409, detail=f"upload is {request['status']}")
     job_id = request.get("job_id")
     if job_id is None:
         raise HTTPException(status_code=409, detail="upload has no job")
@@ -151,18 +153,20 @@ def complete_upload(db: psycopg.Connection, store: R2Store, request: dict) -> di
                             detail=f"uploaded {stored.bytes} bytes, declared {job['declared_size']}")
 
     with db.transaction():
-        # lock the job and only flip it when it is still waiting; a concurrent cancel wins
-        # cleanly instead of leaving a canceled job with a processing request (review R114)
+        # lock the job and this request: a cancel that committed in between wins (R118)
         job = db.execute("select * from jobs where job_id = %s for update", (job_id,)).fetchone()
         if job is None or job["status"] != "awaiting_upload":
             raise HTTPException(status_code=409,
                                 detail=f"job is {job['status'] if job else 'missing'}")
-        changed = db.execute(
-            """update jobs set status = 'queued', stage = null, updated_at = now()
-                where job_id = %s and status = 'awaiting_upload'""", (job_id,))
-        if changed.rowcount != 1:
-            raise HTTPException(status_code=409, detail="job changed while completing")
-        db.execute("update upload_requests set status = 'processing' where request_id = %s",
+        req = db.execute("select * from upload_requests where request_id = %s for update",
+                         (request["request_id"],)).fetchone()
+        if req is None or req["status"] not in ("awaiting_upload", "processing"):
+            raise HTTPException(status_code=409,
+                                detail=f"upload is {req['status'] if req else 'missing'}")
+        db.execute("""update jobs set status = 'queued', stage = null, updated_at = now()
+                       where job_id = %s and status = 'awaiting_upload'""", (job_id,))
+        db.execute("update upload_requests set status = 'processing' where request_id = %s "
+                   "and status in ('awaiting_upload', 'processing')",
                    (request["request_id"],))
     return {"request_id": request["request_id"], "status": "processing"}
 
