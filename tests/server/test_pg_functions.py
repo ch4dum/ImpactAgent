@@ -186,3 +186,42 @@ def test_finish_job_rejects_a_status_outside_the_state_machine(pg):
     finally:
         dbutil.drop_job(pg, job["job_id"])
         dbutil.drop_user(pg, user)
+
+
+def test_redact_job_drops_derived_versions_per_match(pg):
+    """R97: dropping an old derived version for one match must not delete another's row."""
+    user = dbutil.make_user(pg, "76561190000000014")
+    old = "p2-m00000001-wp2-c00000001-is1"
+    matches = []
+    for i in range(2):
+        mid = pg.execute(
+            """insert into matches (dem_sha256, map, rounds_played)
+               values (%s, 'de_dust2', 1) returning match_id""",
+            (f"{i}" + "a" * 63,)).fetchone()["match_id"]
+        matches.append(str(mid))
+        pg.execute("""insert into match_artifacts (match_id, layer, version, r2_prefix, bytes, files)
+                      values (%s, 'derived', %s, %s, 1, '{}'::jsonb)""",
+                   (mid, old, f"derived/{old}"))
+    job = _job(pg, kind="redact")
+    try:
+        result = _call_as(pg, "worker_role", "finish_job", job["job_id"], WORKER, Jsonb({
+            "steam_ids": [], "match_ids": matches,
+            "targets": [
+                {"match_id": matches[0], "dropped_derived_versions": [old], "artifacts": []},
+                {"match_id": matches[1], "dropped_derived_versions": [],
+                 "artifacts": [{"layer": "derived", "version": old,
+                                "r2_prefix": f"derived/{old}", "bytes": 2,
+                                "files": {"a.parquet": {"bytes": 2, "sha256": "x"}}}]},
+            ]}))
+        assert result["status"] == "done"
+        first = pg.execute("select 1 from match_artifacts where match_id = %s and version = %s",
+                           (matches[0], old)).fetchone()
+        second = pg.execute("select 1 from match_artifacts where match_id = %s and version = %s",
+                            (matches[1], old)).fetchone()
+        assert first is None
+        assert second is not None
+    finally:
+        dbutil.drop_job(pg, job["job_id"])
+        for mid in matches:
+            pg.execute("delete from matches where match_id = %s", (mid,))
+        dbutil.drop_user(pg, user)

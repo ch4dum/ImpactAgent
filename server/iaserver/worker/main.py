@@ -363,7 +363,6 @@ class Worker:
             return self._finish(job, {"steam_ids": steam_ids, "match_ids": []})["status"]
         salt = self.settings.require_redaction_salt()
         match_ids: list[str] = []
-        dropped: list[str] = []
         redacted_targets: list[dict] = []
         for target in targets:
             dem_sha = target["dem_sha256"]
@@ -373,6 +372,7 @@ class Worker:
             manifest = self.store.download_bundle(dem_sha, bundle_dir)
             # Old derived prefixes would resurrect unredacted rows through a rollback: drop them
             # (the current prefix is re-written below) and clear the history.
+            dropped: list[str] = []
             for old in manifest.get("derived_history", []):
                 self.store.delete_prefix(
                     f"{self.store.bundle_prefix(dem_sha)}/{old['prefix']}/")
@@ -382,17 +382,19 @@ class Worker:
                 (bundle_dir / "manifest.json").write_text(
                     json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
             self._stage(hb, f"redacting {dem_sha[:8]}")
-            names = {steam_ids[0]: target["name"]} if target.get("name") else {}
+            names = dict(target.get("names") or {})
+            if not names and target.get("name") and steam_ids:
+                names = {steam_ids[0]: target["name"]}
             redact_bundle(bundle_dir, steam_ids, salt, names)
             self._stage(hb, f"storing {dem_sha[:8]}")
             uploaded = self.store.upload_bundle(bundle_dir, dem_sha)
             redacted_targets.append({
                 "match_id": target["match_id"],
                 "artifacts": rows.artifact_rows(uploaded["manifest"]["layers"]),
+                "dropped_derived_versions": sorted(set(dropped)),
             })
         return self._finish(job, {
             "steam_ids": steam_ids, "match_ids": match_ids, "targets": redacted_targets,
-            "dropped_derived_versions": sorted(set(dropped)),
         })["status"]
 
     def _match_for(self, dem_sha256: str) -> dict | None:

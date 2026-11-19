@@ -359,6 +359,7 @@ declare
     v_versions jsonb := p_payload -> 'versions';
     r jsonb;
     v_mid jsonb;
+    v_sid text;
 begin
     select * into j from jobs where job_id = p_job_id for update;
     if j.job_id is null then
@@ -421,6 +422,14 @@ begin
             returning match_id into v_match_id;
 
             -- Upserts, not delete + insert: re-ingesting a match must keep `redacted`.
+            -- The per-steam-id advisory lock is the same one redact_current_user takes, so a
+            -- redaction that lands during this transaction cannot slip through (R96).
+            for v_sid in select e ->> 'steam_id'
+                          from jsonb_array_elements(coalesce(p_payload -> 'players', '[]'::jsonb)) e
+                         order by 1
+            loop
+                perform pg_advisory_xact_lock(hashtext(v_sid));
+            end loop;
             for r in select * from jsonb_array_elements(coalesce(p_payload -> 'players', '[]'::jsonb))
             loop
                 insert into match_players (match_id, steam_id, name, team, played_at, map,
@@ -499,18 +508,22 @@ begin
         on conflict (user_id, match_id) do nothing;
 
         -- A redaction that landed between the worker's check and this transaction still needs a
-        -- Parquet rewrite: queue a redact job for those ids (review R90).
-        insert into jobs (kind, status, progress)
-        select 'redact', 'queued', jsonb_build_object(
-                   'steam_ids', jsonb_agg(distinct mp.steam_id),
-                   'targets', jsonb_build_array(jsonb_build_object(
-                       'match_id', v_match_id, 'dem_sha256', v_dem_sha)))
-          from match_players mp
-          join redactions rd on rd.steam_id = mp.steam_id
-         where mp.match_id = v_match_id
-           and not (mp.steam_id = any (select jsonb_array_elements_text(
-                   coalesce(p_payload -> 'redacted_steam_ids', '[]'::jsonb))))
-        having count(*) > 0;
+        -- Parquet rewrite: queue a redact job for those ids (review R90/R95). Only a fresh
+        -- ingest (`done`) may queue it; a duplicate upload already points at a redacted bundle.
+        if v_status = 'done' then
+            insert into jobs (kind, status, progress)
+            select 'redact', 'queued', jsonb_build_object(
+                       'steam_ids', jsonb_agg(distinct mp.steam_id),
+                       'targets', jsonb_build_array(jsonb_build_object(
+                           'match_id', v_match_id, 'dem_sha256', v_dem_sha,
+                           'names', jsonb_object_agg(distinct mp.steam_id, mp.name))))
+              from match_players mp
+              join redactions rd on rd.steam_id = mp.steam_id
+             where mp.match_id = v_match_id
+               and not (mp.steam_id = any (select jsonb_array_elements_text(
+                       coalesce(p_payload -> 'redacted_steam_ids', '[]'::jsonb))))
+            having count(*) > 0;
+        end if;
 
         update matches set pipeline_version = coalesce(p_payload -> 'match' ->> 'pipeline_version',
                                                        pipeline_version)
@@ -559,7 +572,8 @@ begin
         update match_players set redacted = true
          where steam_id in (select jsonb_array_elements_text(coalesce(p_payload -> 'steam_ids', '[]'::jsonb)))
            and match_id in (select (jsonb_array_elements_text(coalesce(p_payload -> 'match_ids', '[]'::jsonb)))::uuid);
-        -- match_artifacts must describe the files that are in R2 now (review R89)
+        -- match_artifacts must describe the files that are in R2 now (review R89); a dropped
+        -- derived version is deleted for its own match only (review R97).
         for v_mid in select * from jsonb_array_elements(coalesce(p_payload -> 'targets', '[]'::jsonb))
         loop
             for r in select * from jsonb_array_elements(coalesce(v_mid -> 'artifacts', '[]'::jsonb))
@@ -571,13 +585,12 @@ begin
                     set r2_prefix = excluded.r2_prefix, bytes = excluded.bytes,
                         files = excluded.files;
             end loop;
+            delete from match_artifacts
+             where match_id = (v_mid ->> 'match_id')::uuid
+               and layer = 'derived'
+               and version in (select jsonb_array_elements_text(
+                       coalesce(v_mid -> 'dropped_derived_versions', '[]'::jsonb)));
         end loop;
-        delete from match_artifacts
-         where layer = 'derived'
-           and version in (select jsonb_array_elements_text(
-                   coalesce(p_payload -> 'dropped_derived_versions', '[]'::jsonb)))
-           and match_id in (select (jsonb_array_elements_text(
-                   coalesce(p_payload -> 'match_ids', '[]'::jsonb)))::uuid);
     else
         raise exception 'unknown job kind %', j.kind;
     end if;

@@ -219,3 +219,118 @@ def test_late_redaction_queues_a_job_from_finish_job(settings, pg, bundle_dir):
         pg.execute("delete from matches where match_id = %s", (match_id,))
         dbutil.drop_user(pg, user["user_id"])
         pool.close()
+
+
+def test_redacted_bundle_keeps_dtype_and_recomputes(bundle_dir, tmp_path):
+    """R94: uint64 stays uint64 and recompute works on the redacted bundle."""
+    from iaserver.pipeline.bundle import recompute
+
+    copy = tmp_path / "bundle"
+    shutil.copytree(bundle_dir, copy)
+    players = _ids_and_names(copy)
+    steam_id = next(iter(players))
+    ticks_path = copy / "snapshot" / "p2" / "state_ticks.parquet"
+    before_dtype = pd.read_parquet(ticks_path)["steamid"].dtype
+    redact_bundle(copy, [steam_id], "salt", players)
+    ticks = pd.read_parquet(ticks_path)
+    assert ticks["steamid"].dtype == before_dtype
+    assert steam_id not in set(ticks["steamid"].astype(str))
+
+    manifest = recompute(copy)
+    assert manifest["pipeline_version"]
+    derived = pd.read_parquet(copy / manifest["layers"]["derived"]["prefix"] /
+                              "rating_events.parquet")
+    assert steam_id not in set(derived["steam_id"].astype(str))
+
+
+def test_late_redaction_job_carries_the_name(settings, pg, bundle_dir):
+    """R95: the queued job knows the name, and a duplicate upload queues nothing new."""
+    worker, pool = _worker(settings, pg)
+    user = user_row(pg, STEAM)
+    players = _ids_and_names(bundle_dir)
+    steam_id, name = next(iter(players.items()))
+    pg.execute("insert into redactions (steam_id, requested_by) values (%s, %s) "
+               "on conflict (steam_id) do update set requested_by = excluded.requested_by",
+               (steam_id, user["user_id"]))
+    try:
+        payload, match_id = seed_match(pg, bundle_dir, redacted_steam_ids=[])
+        queued = pg.execute("select * from jobs where kind = 'redact' and status = 'queued' "
+                            "and progress ->> 'steam_ids' like %s",
+                            (f"%{steam_id}%",)).fetchall()
+        assert queued
+        targets = queued[0]["progress"]["targets"]
+        assert targets[0]["names"][steam_id] == name
+
+        pg.execute("delete from jobs where kind = 'redact'")
+        _payload2, match_id2 = seed_match(pg, bundle_dir, redacted_steam_ids=[steam_id])
+        assert str(match_id2) == str(match_id)
+        assert not pg.execute("select 1 from jobs where kind = 'redact'").fetchall()
+    finally:
+        pg.execute("delete from redactions where steam_id = %s", (steam_id,))
+        pg.execute("delete from jobs where kind = 'redact'")
+        pg.execute("delete from matches where dem_sha256 = %s",
+                   (payload["match"]["dem_sha256"],))
+        dbutil.drop_user(pg, user["user_id"])
+        pool.close()
+
+
+def test_redaction_and_ingest_are_serialised(settings, pg, bundle_dir):
+    """R96: a redaction committing during finish_job is seen through the advisory lock."""
+    import threading
+    import time
+
+    import psycopg
+    from psycopg.types.json import Jsonb
+
+    from iaserver.core.db import rpc
+
+    user = user_row(pg, STEAM)
+    players = _ids_and_names(bundle_dir)
+    steam_id = next(iter(players))
+    payload, _match_id = seed_match(pg, bundle_dir)
+    dem_sha = payload["match"]["dem_sha256"]
+    pg.execute("delete from matches where dem_sha256 = %s", (dem_sha,))
+
+    job = dbutil.make_job(pg, status="running", worker="pytest-api", user_id=user["user_id"],
+                          declared_sha256=f"declared-{uuid.uuid4().hex}")
+    conn_a = psycopg.connect(settings.database_url_api.get_secret_value())
+    conn_a.execute("select pg_advisory_xact_lock(hashtext(%s))", (steam_id,))
+    result: dict = {}
+
+    def ingest():
+        try:
+            from psycopg.rows import dict_row
+
+            with psycopg.connect(settings.database_url_worker.get_secret_value(),
+                                 row_factory=dict_row) as conn:
+                conn.execute("set role worker_role")
+                result["out"] = rpc(conn, "finish_job", str(job), "pytest-api",
+                                    Jsonb({**payload, "redacted_steam_ids": []}))
+        except Exception as exc:  # noqa: BLE001
+            result["err"] = exc
+
+    thread = threading.Thread(target=ingest)
+    thread.start()
+    time.sleep(0.5)
+    thread_still_blocked = thread.is_alive()
+    conn_a.execute("insert into redactions (steam_id, requested_by) values (%s, %s)",
+                   (steam_id, user["user_id"]))
+    conn_a.commit()
+    conn_a.close()
+    thread.join(30)
+    try:
+        assert thread_still_blocked, "finish_job must wait for the redaction lock"
+        assert "err" not in result, result.get("err")
+        mid = result["out"]["match_id"]
+        player = pg.execute("select redacted from match_players where match_id = %s and "
+                            "steam_id = %s", (mid, steam_id)).fetchone()
+        assert player is not None and player["redacted"] is True
+        assert pg.execute("select 1 from jobs where kind = 'redact' and status = 'queued' "
+                          "and progress ->> 'steam_ids' like %s",
+                          (f"%{steam_id}%",)).fetchall()
+    finally:
+        pg.execute("delete from redactions where steam_id = %s", (steam_id,))
+        pg.execute("delete from jobs where kind = 'redact'")
+        pg.execute("delete from jobs where job_id = %s", (job,))
+        pg.execute("delete from matches where dem_sha256 = %s", (dem_sha,))
+        dbutil.drop_user(pg, user["user_id"])

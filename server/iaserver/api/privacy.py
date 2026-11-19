@@ -16,6 +16,9 @@ def redact_current_user(db, user: dict, settings: Settings) -> dict:
     """Create the redaction row, hide the name right away and queue the Parquet rewrite (§9)."""
     steam_id = user["steam_id"]
     with db.transaction():
+        # the same advisory lock finish_job takes per steam id, so an ingest running at the same
+        # time either sees this redaction or queues a rewrite for it (review R96)
+        db.execute("select pg_advisory_xact_lock(hashtext(%s))", (steam_id,))
         db.execute(
             """insert into redactions (steam_id, requested_by, scope)
                values (%s, %s, 'profile')

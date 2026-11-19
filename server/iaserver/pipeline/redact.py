@@ -62,7 +62,8 @@ def redact_table(df: pd.DataFrame, steam_ids: Iterable[str], salt: str,
         if pd.api.types.is_integer_dtype(values):
             mapped = [numeric_pseudonym(str(v), salt) if m else v
                       for v, m in zip(values, mask)]
-            out[col] = pd.Series(mapped, index=out.index, dtype="int64")
+            # keep the original width (state_ticks.steamid is uint64, review R94)
+            out[col] = pd.Series(mapped, index=out.index).astype(values.dtype)
         else:
             out[col] = pd.Series([pseudonym(str(v), salt) if m else v
                                   for v, m in zip(values, mask)], index=out.index)
