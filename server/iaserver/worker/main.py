@@ -276,9 +276,11 @@ class Worker:
         if hidden:
             from iaserver.pipeline.redact import redact_bundle
 
-            names = [str(n) for n in bundle.events["players"]["name"]
-                     if str(n) not in ("", "nan", "None")]
+            names = {str(s): str(n) for s, n in zip(bundle.events["players"]["steam_id"],
+                                                    bundle.events["players"]["name"])}
             redact_bundle(bundle_dir, hidden, self.settings.require_redaction_salt(), names)
+            # the manifest on disk now describes the redacted files (review R89)
+            manifest = json.loads((bundle_dir / "manifest.json").read_text(encoding="utf-8"))
 
         self._stage(hb, "storing")
         self.store.upload_bundle(bundle_dir, bundle.sha256)
@@ -286,6 +288,7 @@ class Worker:
                                       versions=bundle.versions)
         payload["upload_sha256"] = upload_sha
         payload["dem_sha256"] = bundle.sha256
+        payload["redacted_steam_ids"] = hidden
         result = self._finish(job, payload)
         self.store.delete_incoming(job_id)
         return result["status"]
@@ -360,6 +363,8 @@ class Worker:
             return self._finish(job, {"steam_ids": steam_ids, "match_ids": []})["status"]
         salt = self.settings.require_redaction_salt()
         match_ids: list[str] = []
+        dropped: list[str] = []
+        redacted_targets: list[dict] = []
         for target in targets:
             dem_sha = target["dem_sha256"]
             match_ids.append(target["match_id"])
@@ -371,16 +376,24 @@ class Worker:
             for old in manifest.get("derived_history", []):
                 self.store.delete_prefix(
                     f"{self.store.bundle_prefix(dem_sha)}/{old['prefix']}/")
+                dropped.append(old["prefix"].rsplit("/", 1)[-1])
             if manifest.get("derived_history"):
                 manifest["derived_history"] = []
                 (bundle_dir / "manifest.json").write_text(
                     json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
             self._stage(hb, f"redacting {dem_sha[:8]}")
-            names = [target.get("name")] if target.get("name") else []
+            names = {steam_ids[0]: target["name"]} if target.get("name") else {}
             redact_bundle(bundle_dir, steam_ids, salt, names)
             self._stage(hb, f"storing {dem_sha[:8]}")
-            self.store.upload_bundle(bundle_dir, dem_sha)
-        return self._finish(job, {"steam_ids": steam_ids, "match_ids": match_ids})["status"]
+            uploaded = self.store.upload_bundle(bundle_dir, dem_sha)
+            redacted_targets.append({
+                "match_id": target["match_id"],
+                "artifacts": rows.artifact_rows(uploaded["manifest"]["layers"]),
+            })
+        return self._finish(job, {
+            "steam_ids": steam_ids, "match_ids": match_ids, "targets": redacted_targets,
+            "dropped_derived_versions": sorted(set(dropped)),
+        })["status"]
 
     def _match_for(self, dem_sha256: str) -> dict | None:
         with self.conn() as conn:

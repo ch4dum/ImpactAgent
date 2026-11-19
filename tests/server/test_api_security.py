@@ -272,9 +272,41 @@ def test_create_user_survives_a_concurrent_creation(settings):
             "user_metadata": {"steam_id": STEAM}}]})
 
     transport = httpx.MockTransport(handler)
-    got = supabase_admin.create_user(settings, STEAM, transport=transport)
+    hermetic = settings.model_copy(update={
+        "supabase_url": "http://supabase.test",
+        "supabase_service_role_key": SecretStr("test-key")})
+    got = supabase_admin.create_user(hermetic, STEAM, transport=transport)
     assert got == "11111111-1111-1111-1111-111111111111"
-    assert supabase_admin.find_user(settings, STEAM, transport=transport) == got
+    assert supabase_admin.find_user(hermetic, STEAM, transport=transport) == got
+
+
+def test_profile_without_matches_works_until_redacted(app_env, pg):
+    """R82: a fresh profile has no matches but is still readable; redaction then hides it."""
+    user = _user(pg, STEAM)
+    try:
+        assert app_env.client.get(f"/players/{STEAM}").status_code == 200
+        _login(app_env, user)
+        result = app_env.client.post("/me/redact", headers=CSRF).json()
+        assert result["job_id"] is None          # no matches -> no rewrite job (R91)
+        assert app_env.client.get(f"/players/{STEAM}").status_code == 404
+    finally:
+        pg.execute("delete from redactions where steam_id = %s", (STEAM,))
+        pg.execute("delete from jobs where kind = 'redact' and progress ->> 'steam_ids' like %s",
+                   (f"%{STEAM}%",))
+        dbutil.drop_user(pg, user["user_id"])
+
+
+def test_rate_limiter_prunes_idle_keys():
+    from iaserver.api.ratelimit import RateLimiter
+
+    limiter = RateLimiter(5)
+    for i in range(10):
+        limiter.allow(f"ip-{i}", now=0.0)
+    assert len(limiter._hits) == 10
+    # a minute later every old key is idle: the next call prunes them
+    limiter.MAX_KEYS = 3
+    limiter.allow("new", now=120.0)
+    assert len(limiter._hits) <= 2
 
 
 def test_match_payload_does_not_leak_the_demo_hash(app_env, pg, bundle_dir):
@@ -312,7 +344,8 @@ def test_redaction_hides_all_read_paths(app_env, pg, bundle_dir):
         kills_after = app_env.client.get(f"/matches/{match_id}/kills").json()["kills"]
         # rows stay in the feed, only the identity is blanked (review R81)
         assert len(kills_after) == len(kills_before)
-        assert all(k["attacker_id"] != player and k["victim_id"] != player for k in kills_after)
+        assert all(k["attacker_id"] != player and k["victim_id"] != player
+                   and k["assister_id"] != player for k in kills_after)
     finally:
         pg.execute("delete from redactions where steam_id = %s", (player,))
         pg.execute("delete from jobs where kind = 'redact' and progress ->> 'steam_ids' like %s",

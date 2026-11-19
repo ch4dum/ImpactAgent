@@ -1,7 +1,8 @@
-"""Redaction of the stored bundle (§9, review R65 / R80)."""
+"""Redaction of the stored bundle (§9, review R65 / R80 / R88 / R89 / R91)."""
 
 from __future__ import annotations
 
+import io
 import json
 import shutil
 import uuid
@@ -11,7 +12,7 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from iaserver.core.db import open_pool
-from iaserver.pipeline.redact import pseudonym, redact_bundle
+from iaserver.pipeline.redact import PLAYER, pseudonym, redact_bundle
 from iaserver.worker.main import Worker
 
 from . import dbutil
@@ -26,33 +27,7 @@ STEAM = "76561190000000061"
 
 def _ids_and_names(bundle_dir):
     players = pd.read_parquet(bundle_dir / "events" / "p2" / "players.parquet")
-    return str(players.iloc[0]["steam_id"]), str(players.iloc[0]["name"])
-
-
-def test_redact_bundle_rewrites_parquet_meta_and_snapshot(bundle_dir, tmp_path):
-    copy = tmp_path / "bundle"
-    shutil.copytree(bundle_dir, copy)
-    steam_id, name = _ids_and_names(copy)
-    salt = "test-salt"
-    changed = redact_bundle(copy, [steam_id], salt, [name])
-    assert changed
-
-    kills = pd.read_parquet(copy / "events" / "p2" / "kills.parquet")
-    assert steam_id not in set(kills["attacker_id"].astype(str))
-    assert pseudonym(steam_id, salt) in set(kills["attacker_id"].astype(str))
-
-    state_ticks = pd.read_parquet(copy / "snapshot" / "p2" / "state_ticks.parquet")
-    assert steam_id not in set(state_ticks["steamid"].astype(str))
-
-    meta_path = copy / "replay" / "r2" / "meta.json"
-    meta_text = meta_path.read_text(encoding="utf-8")
-    assert steam_id not in meta_text and name not in meta_text
-
-    manifest = json.loads((copy / "manifest.json").read_text(encoding="utf-8"))
-    for info in manifest["layers"].values():
-        for fname, entry in info["files"].items():
-            if fname == "kills.parquet" or fname == "state_ticks.parquet" or fname == "meta.json":
-                assert entry["bytes"] > 0 and entry["sha256"]
+    return {str(r.steam_id): str(r.name) for r in players.itertuples(index=False)}
 
 
 def _worker(settings, pg):
@@ -64,44 +39,105 @@ def _worker(settings, pg):
     return worker, pool
 
 
+def test_redact_table_keeps_dtype_and_nulls(bundle_dir, tmp_path):
+    """R88: only matched cells change; other values keep their dtype / nullness."""
+    copy = tmp_path / "bundle"
+    shutil.copytree(bundle_dir, copy)
+    players = _ids_and_names(copy)
+    steam_id, name = next(iter(players.items()))
+    changed = redact_bundle(copy, [steam_id], "test-salt", players)
+    assert changed
+
+    kills = pd.read_parquet(copy / "events" / "p2" / "kills.parquet")
+    assert steam_id not in set(kills["attacker_id"].astype(str))
+    assert pseudonym(steam_id, "test-salt") in set(kills["attacker_id"].astype(str))
+    # a null assister stays null, not the string "None"/"nan"
+    assert kills["assister_id"].isna().sum() > 0
+
+    ticks = pd.read_parquet(copy / "snapshot" / "p2" / "state_ticks.parquet")
+    assert steam_id not in set(ticks["steamid"].astype(str))
+    # only the redacted player's rows carry the pseudonym; the rest are untouched strings
+    assert ticks["steamid"].astype(str).str.startswith("7656119").sum() > 0
+
+    meta_text = (copy / "replay" / "r2" / "meta.json").read_text(encoding="utf-8")
+    assert steam_id not in meta_text and name not in meta_text
+
+    manifest = json.loads((copy / "manifest.json").read_text(encoding="utf-8"))
+    for info in manifest["layers"].values():
+        for fname, entry in info["files"].items():
+            if fname in ("kills.parquet", "state_ticks.parquet", "meta.json"):
+                assert entry["bytes"] > 0 and entry["sha256"]
+
+
+def test_redact_bundle_does_not_touch_other_names(bundle_dir, tmp_path):
+    copy = tmp_path / "bundle"
+    shutil.copytree(bundle_dir, copy)
+    players = _ids_and_names(copy)
+    steam_id = next(iter(players))
+    redact_bundle(copy, [steam_id], "salt", players)
+    kills = pd.read_parquet(copy / "events" / "p2" / "kills.parquet")
+    assert PLAYER not in set(kills["weapon"].astype(str))  # weapon values are untouched
+    assert set(kills["attacker_side"].astype(str)) <= {"CT", "T", "nan", "None", "<NA>"}
+
+
+def _claim_as_running(pg, kind: str, progress: dict) -> dict:
+    job_id = pg.execute(
+        """insert into jobs (kind, status, stage, locked_by, locked_at, heartbeat_at, attempts,
+                             progress)
+           values (%s, 'running', 'downloading', %s, now(), now(), 1, %s) returning job_id""",
+        (kind, WORKER_ID, Jsonb(progress))).fetchone()["job_id"]
+    return pg.execute("select * from jobs where job_id = %s", (job_id,)).fetchone()
+
+
 def test_redact_job_rewrites_the_bundle_in_storage(settings, pg, bundle_dir):
     worker, pool = _worker(settings, pg)
     store = worker.store
     user = user_row(pg, STEAM)
     payload, match_id = seed_match(pg, bundle_dir)
     dem_sha = payload["match"]["dem_sha256"]
-    steam_id, name = _ids_and_names(bundle_dir)
+    players = _ids_and_names(bundle_dir)
+    steam_id, name = next(iter(players.items()))
     store.upload_bundle(bundle_dir, dem_sha)
 
-    # an old derived prefix must not survive (rollback would resurrect unredacted rows)
     old_version = "p2-m00000000-wp2-c00000000-is1"
     manifest = store.bundle_manifest(dem_sha)
     store.put_bytes(f"{store.bundle_prefix(dem_sha)}/derived/{old_version}/kills.parquet", b"old")
     manifest["derived_history"] = [{"prefix": f"derived/{old_version}"}]
     store.put_json(store.manifest_key(dem_sha), manifest)
 
-    # only our job may be queued, otherwise run_once could claim a leftover one
-    pg.execute("delete from jobs where status in ('queued', 'retry_wait') "
-               "and kind in ('redact', 'recompute')")
-    job = pg.execute(
-        """insert into jobs (kind, status, progress) values ('redact', 'queued', %s)
-           returning job_id""",
-        (Jsonb({"steam_ids": [steam_id],
-                "targets": [{"match_id": match_id, "dem_sha256": dem_sha, "name": name}]}),),
-    ).fetchone()["job_id"]
+    job = _claim_as_running(pg, "redact", {
+        "steam_ids": [steam_id],
+        "targets": [{"match_id": match_id, "dem_sha256": dem_sha, "name": name}]})
     try:
-        assert worker.run_once() == "done"
-        stored = store.get_bytes(f"{store.bundle_prefix(dem_sha)}/events/p2/kills.parquet")
-        import io
-
-        kills = pd.read_parquet(io.BytesIO(stored))
+        assert worker.process(job) == "done"
+        kills = pd.read_parquet(io.BytesIO(
+            store.get_bytes(f"{store.bundle_prefix(dem_sha)}/events/p2/kills.parquet")))
         assert steam_id not in set(kills["attacker_id"].astype(str))
         assert not store.list(f"{store.bundle_prefix(dem_sha)}/derived/{old_version}/")
         meta = store.get_json(f"{store.bundle_prefix(dem_sha)}/replay/r2/meta.json")
         assert steam_id not in json.dumps(meta)
+        # R89: PG artifacts point at the new files and the dropped version is gone
+        rows = pg.execute("select layer, version from match_artifacts where match_id = %s",
+                          (match_id,)).fetchall()
+        assert all(r["version"] != old_version for r in rows)
+        assert {r["layer"] for r in rows} >= {"events", "snapshot", "derived"}
     finally:
-        pg.execute("delete from jobs where job_id = %s", (job,))
+        pg.execute("delete from jobs where job_id = %s", (job["job_id"],))
         pg.execute("delete from matches where match_id = %s", (match_id,))
+        dbutil.drop_user(pg, user["user_id"])
+        pool.close()
+
+
+def test_redact_job_without_targets_finishes(settings, pg):
+    user = user_row(pg, STEAM)
+    worker, pool = _worker(settings, pg)
+    job = _claim_as_running(pg, "redact", {"steam_ids": ["76561190000009999"], "targets": []})
+    try:
+        assert worker.process(job) == "done"
+        assert pg.execute("select status from jobs where job_id = %s",
+                          (job["job_id"],)).fetchone()["status"] == "done"
+    finally:
+        pg.execute("delete from jobs where job_id = %s", (job["job_id"],))
         dbutil.drop_user(pg, user["user_id"])
         pool.close()
 
@@ -111,7 +147,8 @@ def test_ingest_after_redaction_redacts_before_upload(settings, pg, bundle_dir):
     worker, pool = _worker(settings, pg)
     store = worker.store
     user = user_row(pg, STEAM)
-    steam_id, _name = _ids_and_names(bundle_dir)
+    players = _ids_and_names(bundle_dir)
+    steam_id, name = next(iter(players.items()))
     manifest = json.loads((bundle_dir / "manifest.json").read_text(encoding="utf-8"))
     demo = next((p for p in (bundle_dir.parents[2] / "scripts" / "demos").glob(
         manifest["source_name"])), None)
@@ -122,27 +159,63 @@ def test_ingest_after_redaction_redacts_before_upload(settings, pg, bundle_dir):
                "on conflict (steam_id) do update set requested_by = excluded.requested_by",
                (steam_id, user["user_id"]))
     ext = ".dem.bz2" if demo.name.endswith(".dem.bz2") else ".dem"
-    job = dbutil.make_job(pg, status="queued", worker=WORKER_ID, user_id=user["user_id"],
-                          declared_sha256=f"declared-{uuid.uuid4().hex}", ext=ext)
-    store.upload_incoming(job, demo, ext)
+    job_id = dbutil.make_job(pg, status="queued", worker=WORKER_ID, user_id=user["user_id"],
+                             declared_sha256=f"declared-{uuid.uuid4().hex}", ext=ext)
+    store.upload_incoming(job_id, demo, ext)
     match_dem = None
     try:
         assert worker.run_once() == "done"
-        row = pg.execute("select * from jobs where job_id = %s", (job,)).fetchone()
-        mid = row["match_id"]
+        row = pg.execute("select * from jobs where job_id = %s", (job_id,)).fetchone()
         match_dem = row["dem_sha256"]
-        stored = pd.read_parquet(__import__("io").BytesIO(
-            store.get_bytes(f"{store.bundle_prefix(match_dem)}/events/p2/kills.parquet")))
-        assert steam_id not in set(stored["attacker_id"].astype(str))
+        prefix = store.bundle_prefix(match_dem)
+        kills = pd.read_parquet(io.BytesIO(store.get_bytes(f"{prefix}/events/p2/kills.parquet")))
+        assert steam_id not in set(kills["attacker_id"].astype(str))
         assert pseudonym(steam_id, settings.require_redaction_salt()) in \
-            set(stored["attacker_id"].astype(str))
+            set(kills["attacker_id"].astype(str))
+
+        ticks = pd.read_parquet(io.BytesIO(
+            store.get_bytes(f"{prefix}/snapshot/p2/state_ticks.parquet")))
+        assert steam_id not in set(ticks["steamid"].astype(str))
+        assert name not in set(ticks["name"].astype(str))
+
+        meta = store.get_json(f"{prefix}/replay/r2/meta.json")
+        assert steam_id not in json.dumps(meta) and name not in json.dumps(meta)
         player = pg.execute("select redacted from match_players where match_id = %s and "
-                            "steam_id = %s", (mid, steam_id)).fetchone()
+                            "steam_id = %s", (row["match_id"], steam_id)).fetchone()
         assert player is not None and player["redacted"] is True
+        # R89: the stored artifact info matches the redacted files
+        art = pg.execute("select bytes from match_artifacts where match_id = %s and layer = "
+                         "'events'", (row["match_id"],)).fetchone()
+        assert art is not None and art["bytes"] > 0
     finally:
         pg.execute("delete from redactions where steam_id = %s", (steam_id,))
-        pg.execute("delete from jobs where job_id = %s", (job,))
+        pg.execute("delete from jobs where job_id = %s", (job_id,))
         if match_dem:
             pg.execute("delete from matches where dem_sha256 = %s", (match_dem,))
+        dbutil.drop_user(pg, user["user_id"])
+        pool.close()
+
+
+def test_late_redaction_queues_a_job_from_finish_job(settings, pg, bundle_dir):
+    """R90: a redaction that lands after the worker's check still gets a redact job."""
+    worker, pool = _worker(settings, pg)
+    user = user_row(pg, STEAM)
+    players = _ids_and_names(bundle_dir)
+    steam_id = next(iter(players))
+    pg.execute("insert into redactions (steam_id, requested_by) values (%s, %s) "
+               "on conflict (steam_id) do update set requested_by = excluded.requested_by",
+               (steam_id, user["user_id"]))
+    # the worker reports that it did not redact anything before uploading
+    payload, match_id = seed_match(pg, bundle_dir, redacted_steam_ids=[])
+    try:
+        queued = pg.execute(
+            """select * from jobs where kind = 'redact' and status = 'queued'
+                and progress ->> 'steam_ids' like %s""", (f"%{steam_id}%",)).fetchall()
+        assert queued, "finish_job must queue a redact job for the late redaction"
+    finally:
+        pg.execute("delete from redactions where steam_id = %s", (steam_id,))
+        pg.execute("delete from jobs where kind = 'redact' and progress ->> 'steam_ids' like %s",
+                   (f"%{steam_id}%",))
+        pg.execute("delete from matches where match_id = %s", (match_id,))
         dbutil.drop_user(pg, user["user_id"])
         pool.close()

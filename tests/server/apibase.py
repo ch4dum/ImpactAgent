@@ -41,15 +41,18 @@ def login(target, user: dict) -> None:
 
 def user_row(pg, steam_id: str = STEAM, admin: bool = False) -> dict:
     pg.execute("delete from profiles where steam_id = %s", (steam_id,))
+    pg.execute("delete from redactions where steam_id = %s", (steam_id,))
     uid = dbutil.make_user(pg, steam_id, name=f"tester{steam_id[-2:]}", is_admin=admin)
     return dict(pg.execute("select * from profiles where user_id = %s", (uid,)).fetchone())
 
 
-def seed_match(pg, bundle_dir) -> tuple[dict, str]:
+def seed_match(pg, bundle_dir, *, redacted_steam_ids: list[str] | None = None) -> tuple[dict, str]:
     """Insert a match through finish_job (as worker_role) -> (payload, match_id)."""
     b = read_bundle(bundle_dir, layers=("events", "derived"))
     payload = rows.bundle_payload(b["manifest"], b["events"], b["derived"],
                                   versions=b["manifest"]["versions"])
+    if redacted_steam_ids is not None:
+        payload["redacted_steam_ids"] = redacted_steam_ids
     user = dbutil.make_user(pg, "76561190000000049")
     job = dbutil.make_job(pg, status="running", worker="pytest-api", user_id=user,
                           declared_sha256=f"declared-{uuid.uuid4().hex}")

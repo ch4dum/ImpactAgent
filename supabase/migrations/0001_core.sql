@@ -498,6 +498,20 @@ begin
         select distinct user_id, v_match_id, 'uploader' from upload_requests where job_id = p_job_id
         on conflict (user_id, match_id) do nothing;
 
+        -- A redaction that landed between the worker's check and this transaction still needs a
+        -- Parquet rewrite: queue a redact job for those ids (review R90).
+        insert into jobs (kind, status, progress)
+        select 'redact', 'queued', jsonb_build_object(
+                   'steam_ids', jsonb_agg(distinct mp.steam_id),
+                   'targets', jsonb_build_array(jsonb_build_object(
+                       'match_id', v_match_id, 'dem_sha256', v_dem_sha)))
+          from match_players mp
+          join redactions rd on rd.steam_id = mp.steam_id
+         where mp.match_id = v_match_id
+           and not (mp.steam_id = any (select jsonb_array_elements_text(
+                   coalesce(p_payload -> 'redacted_steam_ids', '[]'::jsonb))))
+        having count(*) > 0;
+
         update matches set pipeline_version = coalesce(p_payload -> 'match' ->> 'pipeline_version',
                                                        pipeline_version)
          where match_id = v_match_id;
@@ -545,6 +559,25 @@ begin
         update match_players set redacted = true
          where steam_id in (select jsonb_array_elements_text(coalesce(p_payload -> 'steam_ids', '[]'::jsonb)))
            and match_id in (select (jsonb_array_elements_text(coalesce(p_payload -> 'match_ids', '[]'::jsonb)))::uuid);
+        -- match_artifacts must describe the files that are in R2 now (review R89)
+        for v_mid in select * from jsonb_array_elements(coalesce(p_payload -> 'targets', '[]'::jsonb))
+        loop
+            for r in select * from jsonb_array_elements(coalesce(v_mid -> 'artifacts', '[]'::jsonb))
+            loop
+                insert into match_artifacts (match_id, layer, version, r2_prefix, bytes, files)
+                values ((v_mid ->> 'match_id')::uuid, (r ->> 'layer')::artifact_layer,
+                        r ->> 'version', r ->> 'r2_prefix', (r ->> 'bytes')::bigint, r -> 'files')
+                on conflict (match_id, layer, version) do update
+                    set r2_prefix = excluded.r2_prefix, bytes = excluded.bytes,
+                        files = excluded.files;
+            end loop;
+        end loop;
+        delete from match_artifacts
+         where layer = 'derived'
+           and version in (select jsonb_array_elements_text(
+                   coalesce(p_payload -> 'dropped_derived_versions', '[]'::jsonb)))
+           and match_id in (select (jsonb_array_elements_text(
+                   coalesce(p_payload -> 'match_ids', '[]'::jsonb)))::uuid);
     else
         raise exception 'unknown job kind %', j.kind;
     end if;
