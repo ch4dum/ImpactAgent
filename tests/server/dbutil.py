@@ -110,3 +110,11 @@ def drop_fixture_user(conn: psycopg.Connection) -> None:
                        (FIXTURE_STEAM,)).fetchone()
     if row is not None:
         drop_user(conn, str(row["user_id"]))
+
+
+def drop_fixture_user(conn: psycopg.Connection) -> None:
+    """Remove the shared fixture profile/session user created by `_fixture_user`."""
+    row = conn.execute("select user_id from profiles where steam_id = %s",
+                       (FIXTURE_STEAM,)).fetchone()
+    if row is not None:
+        drop_user(conn, str(row[0]))

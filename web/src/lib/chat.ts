@@ -1,6 +1,11 @@
 import { API_URL } from "./env";
 import { SseParser } from "./sse";
-import type { ChatHistoryItem } from "./types";
+import type { ChatHistoryItem, CoachMeta } from "./types";
+
+/** `service.MAX_HISTORY_CHARS` on the API: a longer item is rejected with 422, so cap it here. */
+export const MAX_HISTORY_CHARS = 4000;
+/** The coach looks at the last `COACH_MAX_HISTORY` messages; the panel keeps the last 6 turns. */
+export const MAX_HISTORY_ITEMS = 12;
 
 export class ChatError extends Error {
   status: number;
@@ -18,7 +23,7 @@ export class ChatError extends Error {
 }
 
 export type ChatHandlers = {
-  onMeta?: (meta: { coach: string; model: string; you: string | null }) => void;
+  onMeta?: (meta: CoachMeta) => void;
   onDelta?: (text: string) => void;
   onTool?: (name: string) => void;
   onDone?: (usage: { input_tokens: number; output_tokens: number }) => void;
@@ -33,7 +38,28 @@ type Options = {
   handlers: ChatHandlers;
 };
 
-function dispatch(event: string, data: unknown, handlers: ChatHandlers) {
+export type ChatResult = { sawDone: boolean; sawError: boolean };
+
+type HistoryTurn = { role: "user" | "assistant"; text: string; error?: string };
+
+/**
+ * The history sent with the next message: only complete user → assistant pairs, newest last,
+ * at most 12 items, every item ≤ MAX_HISTORY_CHARS (the API rejects, it does not truncate).
+ */
+export function buildHistory(turns: HistoryTurn[]): ChatHistoryItem[] {
+  const clean = turns.filter((turn) => !turn.error && turn.text.trim().length > 0);
+  const pairs: ChatHistoryItem[] = [];
+  for (let index = 0; index + 1 < clean.length; index += 1) {
+    const user = clean[index];
+    const assistant = clean[index + 1];
+    if (user.role !== "user" || assistant.role !== "assistant") continue;
+    pairs.push({ role: "user", text: user.text.slice(0, MAX_HISTORY_CHARS) });
+    pairs.push({ role: "assistant", text: assistant.text.slice(0, MAX_HISTORY_CHARS) });
+  }
+  return pairs.slice(-MAX_HISTORY_ITEMS);
+}
+
+function dispatch(event: string, data: unknown, handlers: ChatHandlers): string | null {
   const payload = (data ?? {}) as Record<string, unknown>;
   if (event === "meta") {
     handlers.onMeta?.({
@@ -54,10 +80,17 @@ function dispatch(event: string, data: unknown, handlers: ChatHandlers) {
   } else if (event === "error") {
     handlers.onError?.(String(payload.code ?? "internal_error"), String(payload.message ?? "coach error"));
   }
+  return event;
 }
 
 /** POST the message and feed the SSE stream to the handlers. Throws ChatError before streaming. */
-export async function streamChat({ matchId, message, history, signal, handlers }: Options): Promise<void> {
+export async function streamChat({
+  matchId,
+  message,
+  history,
+  signal,
+  handlers,
+}: Options): Promise<ChatResult> {
   const response = await fetch(`${API_URL}/matches/${matchId}/chat`, {
     method: "POST",
     credentials: "include",
@@ -84,12 +117,18 @@ export async function streamChat({ matchId, message, history, signal, handlers }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   const parser = new SseParser();
+  let sawDone = false;
+  let sawError = false;
+  const consume = (event: { event: string; data: unknown }) => {
+    const name = dispatch(event.event, event.data, handlers);
+    if (name === "done") sawDone = true;
+    if (name === "error") sawError = true;
+  };
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    for (const event of parser.push(decoder.decode(value, { stream: true }))) {
-      dispatch(event.event, event.data, handlers);
-    }
+    for (const event of parser.push(decoder.decode(value, { stream: true }))) consume(event);
   }
-  for (const event of parser.flush()) dispatch(event.event, event.data, handlers);
+  for (const event of parser.flush()) consume(event);
+  return { sawDone, sawError };
 }

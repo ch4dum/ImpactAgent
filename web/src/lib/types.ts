@@ -99,6 +99,8 @@ export type Kill = {
 
 export type CoachUsage = { used: number; limit: number; resets_at: string | null };
 
+export type CoachMeta = { coach: string; model: string; you: string | null };
+
 export type WpPoint = { round_no: number; tick: number; wp: number };
 
 export type WpRound = {
@@ -117,6 +119,4 @@ export type WpResponse = {
 export type RatingPart = { part: string; category: string; sum: number; count: number };
 
 export type RatingBreakdown = { steam_id: string; parts: RatingPart[]; total: number };
-
-
 export type ChatHistoryItem = { role: "user" | "assistant"; text: string };

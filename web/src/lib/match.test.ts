@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { pickRow, playerRows } from "./match";
+import { numLabel, pctLabel, pickRow, playerRows } from "./match";
 import type { Player } from "./types";
 
 function player(steamId: string | null, name: string, team: "a" | "b" = "a"): Player {
@@ -49,5 +49,17 @@ describe("playerRows / pickRow", () => {
     expect(pickRow(rows, "missing", null)?.player.name).toBe("Player 1");
     expect(pickRow(rows, null, "76561190000000999")?.player.name).toBe("Player 1");
     expect(pickRow([], null, null)).toBeNull();
+  });
+});
+
+describe("numLabel / pctLabel", () => {
+  it("shows a dash for null/undefined/NaN and formats numbers", () => {
+    expect(numLabel(null)).toBe("–");
+    expect(numLabel(undefined)).toBe("–");
+    expect(numLabel(Number.NaN)).toBe("–");
+    expect(numLabel(6.34)).toBe("6.3");
+    expect(numLabel(6.34, 2)).toBe("6.34");
+    expect(pctLabel(null)).toBe("–");
+    expect(pctLabel(0.917, 1)).toBe("91.7%");
   });
 });

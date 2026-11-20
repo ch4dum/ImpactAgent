@@ -7,9 +7,9 @@ import { useAuth } from "@/components/auth-provider";
 import { AuthButtons } from "@/components/auth-buttons";
 import { RichText } from "@/components/coach/rich-text";
 import { api } from "@/lib/api";
-import { ChatError, streamChat } from "@/lib/chat";
+import { buildHistory, ChatError, streamChat } from "@/lib/chat";
 import { COACH_NAME } from "@/lib/env";
-import type { ChatHistoryItem, CoachUsage } from "@/lib/types";
+import type { CoachMeta, CoachUsage } from "@/lib/types";
 
 type Turn = {
   role: "user" | "assistant";
@@ -19,7 +19,6 @@ type Turn = {
 };
 
 const MAX_MESSAGE = 2000;
-const HISTORY_TURNS = 12;
 
 const SUGGESTIONS = [
   "What cost us the most rounds?",
@@ -43,7 +42,7 @@ export function CoachPanel({ matchId }: { matchId: string }) {
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [usage, setUsage] = useState<CoachUsage | null>(null);
-  const [meta, setMeta] = useState<{ coach: string; model: string; you: string | null } | null>(null);
+  const [meta, setMeta] = useState<CoachMeta | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -70,10 +69,7 @@ export function CoachPanel({ matchId }: { matchId: string }) {
     async (text: string) => {
       const message = text.trim();
       if (!message || busy) return;
-      const history: ChatHistoryItem[] = turns
-        .filter((turn) => !turn.error)
-        .slice(-HISTORY_TURNS)
-        .map((turn) => ({ role: turn.role, text: turn.text }));
+      const history = buildHistory(turns);
       setTurns((prev) => [...prev, { role: "user", text: message }, { role: "assistant", text: "", tools: [] }]);
       setInput("");
       setNotice(null);
@@ -89,7 +85,7 @@ export function CoachPanel({ matchId }: { matchId: string }) {
         });
       };
       try {
-        await streamChat({
+        const result = await streamChat({
           matchId,
           message,
           history,
@@ -103,6 +99,16 @@ export function CoachPanel({ matchId }: { matchId: string }) {
               updateLast((turn) => ({ ...turn, error: `${errorMessage} (${code})` })),
           },
         });
+        if (!result.sawDone && !result.sawError) {
+          updateLast((turn) =>
+            turn.error
+              ? turn
+              : {
+                  ...turn,
+                  error: turn.text ? "the answer was cut off (connection closed)" : "the coach returned an empty answer",
+                },
+          );
+        }
       } catch (exc) {
         if (exc instanceof DOMException && exc.name === "AbortError") {
           updateLast((turn) => ({ ...turn, error: "stopped" }));
@@ -224,10 +230,12 @@ export function CoachPanel({ matchId }: { matchId: string }) {
                       )}
                       {turn.text ? (
                         <RichText text={turn.text} />
-                      ) : turn.error ? null : (
+                      ) : turn.error ? null : busy ? (
                         <span className="flex items-center gap-2 text-[12px] text-dim">
                           <Loader2 size={12} className="animate-spin" /> thinking…
                         </span>
+                      ) : (
+                        <span className="text-[12px] text-dim">no answer</span>
                       )}
                       {turn.error && (
                         <p className="mt-1 text-[11px] text-bad">{turn.error}</p>

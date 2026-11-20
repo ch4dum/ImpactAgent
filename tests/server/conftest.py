@@ -136,16 +136,22 @@ def app_env(api_settings, bundle_dir):
         yield SimpleNamespace(client=client, app=app, store=store, settings=api_settings)
     pool.close()
 
+
 def pytest_sessionfinish(session, exitstatus):
     """Drop the shared fixture profile `dbutil.make_job` creates for uploader-less jobs."""
+    import psycopg
+
+    from iaserver.core.db import db_available
+    from iaserver.core.settings import get_settings
+    from tests.server import dbutil
+
+    settings = get_settings()
+    ok, _reason = db_available(settings)
+    if not ok:                         # never touch a non-local / unreachable database
+        return
+    url = settings.database_url_api.get_secret_value()
     try:
-        import psycopg
-
-        from iaserver.core.settings import get_settings
-        from tests.server import dbutil
-
-        with psycopg.connect(get_settings().database_url_api.get_secret_value(),
-                             autocommit=True) as conn:
+        with psycopg.connect(url, autocommit=True) as conn:
             dbutil.drop_fixture_user(conn)
-    except Exception:  # no DB: nothing to clean up, and teardown must not fail a run
-        pass
+    except psycopg.OperationalError:    # the local DB went away during the run
+        return
