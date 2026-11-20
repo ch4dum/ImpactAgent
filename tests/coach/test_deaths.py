@@ -184,6 +184,8 @@ def test_unknown_trader_means_traded_is_unknown():
     assert death["killer_death_in"] == 4.0        # the killer did die, 4 s later
     assert death["killer_traded_by_teammate"] is None
     assert death_mod.traded_state(death, 5.0) is None
+    # but if the killer died after the window, the death is decided as untraded
+    assert death_mod.traded_state(death, 2.0) is False
 
 
 needs_bundles = pytest.mark.skipif(not BUNDLES.is_dir() or not GOLDEN.is_dir(),

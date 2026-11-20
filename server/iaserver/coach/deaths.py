@@ -191,18 +191,19 @@ def build_deaths(replay: dict | None, kills: pd.DataFrame | None,
 def traded_state(death: dict, window_s: float = TRADE_WINDOW_S) -> bool | None:
     """True = traded inside the window · False = not traded · None = cannot be decided.
 
-    None happens only when the killer (or the player who killed the killer) is an id that cannot
-    be linked, e.g. a pseudonym after a redaction. A killer who survived the round is a decided
-    "not traded" (False), not an unknown.
+    "Traded" needs the killer to die inside the window; if the killer died later than that (or
+    survived, or died to the world) the death is decided as not traded whoever killed them. None
+    is only for an id that cannot be linked (a pseudonym after a redaction) inside the window.
     """
-    if death.get("killer_traded_by_teammate") is None:
-        return None
-    if not death.get("killer_traded_by_teammate"):
-        return False            # decided: no teammate killed the killer (survived / world death)
     within = death.get("killer_death_in")
-    if within is None:
-        return False            # the killer died, but not by a teammate; nothing to time
-    return bool(within <= float(window_s))
+    if within is not None and within > float(window_s):
+        return False            # too late to be a trade, whoever killed the killer
+    traded = death.get("killer_traded_by_teammate")
+    if traded is None:
+        return None
+    if not traded:
+        return False            # the killer survived / died to the world / to the victim's team?
+    return within is not None
 
 
 def traded(death: dict, window_s: float = TRADE_WINDOW_S) -> bool:
