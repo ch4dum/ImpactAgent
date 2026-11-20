@@ -26,7 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "server"))
 
-DEV_STEAM_ID = "76561190000000099"
+DEV_STEAM_ID = "76561190000000099"      # settings.dev_steam_id (override with --steam-id)
 DEV_NAME = "Dev Player"
 DEFAULT_DEMO = ROOT / "scripts" / "demos" / "003852158461294936246_0991785667.dem.bz2"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -41,10 +41,11 @@ def _local_only(conninfo: str) -> str:
     return host
 
 
-def ensure_dev_profile(db) -> str:
-    row = db.execute("select user_id from profiles where steam_id = %s", (DEV_STEAM_ID,)).fetchone()
+def ensure_dev_profile(db, steam_id: str, *, admin: bool) -> str:
+    row = db.execute("select user_id from profiles where steam_id = %s", (steam_id,)).fetchone()
     if row is not None:
-        db.execute("update profiles set last_login_at = now() where user_id = %s", (row["user_id"],))
+        db.execute("update profiles set last_login_at = now(), is_admin = %s where user_id = %s",
+                   (admin, row["user_id"]))
         return str(row["user_id"])
     user_id = str(uuid.uuid4())
     db.execute(
@@ -53,23 +54,23 @@ def ensure_dev_profile(db) -> str:
                                    is_sso_user, is_anonymous, created_at, updated_at)
            values (%s, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
                    %s, '', now(), '{}'::jsonb, '{}'::jsonb, false, false, now(), now())""",
-        (user_id, f"dev-{DEV_STEAM_ID}@example.invalid"),
+        (user_id, f"dev-{steam_id}@example.invalid"),
     )
     db.execute(
         """insert into profiles (user_id, steam_id, persona_name, is_admin, last_login_at)
-           values (%s, %s, %s, true, now())""",
-        (user_id, DEV_STEAM_ID, DEV_NAME),
+           values (%s, %s, %s, %s, now())""",
+        (user_id, steam_id, DEV_NAME, admin),
     )
-    print(f"created dev profile {DEV_NAME} ({DEV_STEAM_ID})")
+    print(f"created dev profile {DEV_NAME} ({steam_id})")
     return user_id
 
 
-def main(demo: Path) -> int:
+def main(demo: Path, *, steam_id: str, admin: bool) -> int:
     import psycopg
     from psycopg.rows import dict_row
 
     from iaserver.core.db import open_pool
-    from iaserver.core.r2 import R2Store
+    from iaserver.core.r2 import R2Store, extension_of
     from iaserver.core.settings import get_settings
     from iaserver.worker.main import Worker
 
@@ -82,12 +83,16 @@ def main(demo: Path) -> int:
     if not settings.r2_account_id:
         print("R2 is not configured in .env (R2_ACCOUNT_ID / keys / bucket)")
         return 2
+    try:
+        ext = extension_of(demo.name)
+    except ValueError as exc:
+        print(exc)
+        return 2
 
     db = psycopg.connect(settings.database_url_api.get_secret_value(), autocommit=True,
                          row_factory=dict_row)
     try:
-        user_id = ensure_dev_profile(db)
-        ext = "".join(demo.suffixes[-2:]) if demo.name.endswith(".dem.bz2") else demo.suffix
+        user_id = ensure_dev_profile(db, steam_id, admin=admin)
         data = demo.read_bytes()
         upload_sha = hashlib.sha256(data).hexdigest()
         job_id = uuid.uuid4()
@@ -96,7 +101,7 @@ def main(demo: Path) -> int:
         db.execute(
             """insert into jobs (job_id, kind, status, stage, upload_key, ext, declared_size,
                                  declared_sha256, attempts)
-               values (%s, 'ingest', 'awaiting_upload', 'downloading', %s, %s, %s, %s, 1)""",
+               values (%s, 'ingest', 'awaiting_upload', 'downloading', %s, %s, %s, %s, 0)""",
             (job_id, key, ext, len(data), upload_sha),
         )
         db.execute(
@@ -151,5 +156,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--demo", default=str(DEFAULT_DEMO))
+    parser.add_argument("--steam-id", default=None, help="dev steam id (default: settings.dev_steam_id)")
+    parser.add_argument("--admin", action="store_true", help="make the dev profile an admin")
     args = parser.parse_args()
-    raise SystemExit(main(Path(args.demo)))
+    settings = get_settings()
+    raise SystemExit(main(Path(args.demo), steam_id=args.steam_id or settings.dev_steam_id,
+                          admin=args.admin))

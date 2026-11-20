@@ -92,6 +92,8 @@ class Settings(BaseSettings):
     # `development` enables the local-only simulated login (`POST /auth/dev-login`); every other
     # value keeps it disabled. Never set this in a public deployment.
     env: str = "production"
+    # The profile the simulated login signs in (seeded by `scripts/seed_dev.py`).
+    dev_steam_id: str = "76561190000000099"
 
     # --- AI coach (docs/design/coach.md §0, §6) --------------------------------------------
     gemini_api_key: SecretStr = SecretStr("")

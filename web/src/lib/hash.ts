@@ -28,8 +28,14 @@ export function putToPresigned(
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
     request.open("PUT", url, true);
-    request.setRequestHeader("Content-Type", "application/octet-stream");
-    for (const [key, value] of Object.entries(headers)) request.setRequestHeader(key, value);
+    // the API already signs `Content-Type` (repo.py returns it in `headers`): set every header
+    // exactly once, otherwise XHR combines duplicates into "a, a" and R2 rejects the signature
+    const sent = new Map<string, string>();
+    for (const [key, value] of Object.entries(headers ?? {})) {
+      sent.set(key.toLowerCase(), value);
+    }
+    if (!sent.has("content-type")) sent.set("content-type", "application/octet-stream");
+    for (const [key, value] of sent) request.setRequestHeader(key, value);
     request.upload.onprogress = (event) => {
       if (event.lengthComputable) onProgress?.(event.loaded / event.total);
     };

@@ -8,7 +8,6 @@ import { useAuth } from "@/components/auth-provider";
 import { AuthButtons } from "@/components/auth-buttons";
 import { api, ApiError } from "@/lib/api";
 import { hashFile, putToPresigned } from "@/lib/hash";
-import { fileSize } from "@/lib/format";
 import type { UploadCreate, UploadRequest } from "@/lib/types";
 
 type Phase = "idle" | "hashing" | "uploading" | "processing" | "done" | "error";
@@ -52,6 +51,7 @@ export function UploadPanel() {
           setMatchId(request.match_id);
           setProgress(1);
           setPhase("done");
+          window.dispatchEvent(new Event("ia:upload-finished"));
           return;
         }
         if (["failed", "canceled", "expired"].includes(request.status)) {
@@ -97,6 +97,7 @@ export function UploadPanel() {
           setMatchId(created.match_id);
           setProgress(1);
           setPhase("done");
+          window.dispatchEvent(new Event("ia:upload-finished"));
           return;
         }
         if (created.upload_url) {
@@ -125,6 +126,7 @@ export function UploadPanel() {
   const onDrop = (event: React.DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setDragging(false);
+    if (busy) return;
     const file = event.dataTransfer.files?.[0];
     if (file) void start(file);
   };
@@ -243,7 +245,7 @@ export function UploadPanel() {
                 limited per day.
               </div>
             )}
-            <p className="mt-4 text-[11px] text-dim">{fileSize(512 * 1024 * 1024)} maximum per file.</p>
+            <p className="mt-4 text-[11px] text-dim">The API enforces its own per-file size limit.</p>
           </aside>
         </div>
       </div>

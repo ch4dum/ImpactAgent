@@ -6,7 +6,7 @@
  *     opened on a loopback hostname;
  *  2. the API's `POST /auth/dev-login`: `ENV=development` AND the request Host is loopback.
  * A production build never renders the button (`NODE_ENV` is "production"), and the API refuses
- * the call even if someone posts it by hand (tests/server/test_api.py).
+ * the call even if someone posts it by hand (tests/server/test_dev_login.py).
  */
 export function devLoginAllowed(nodeEnv: string | undefined, hostname: string | undefined): boolean {
   if (nodeEnv !== "development") return false;

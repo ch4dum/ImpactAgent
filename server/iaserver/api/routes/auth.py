@@ -20,18 +20,24 @@ NEXT_COOKIE = "ia_openid_next"
 NONCE_TTL = 600
 
 # Local-development login (never available in production): the profile must be seeded first.
-DEV_STEAM_ID = "76561190000000099"
-LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _host_name(host_header: str) -> str:
+    """Host header -> hostname, with the port and IPv6 brackets removed."""
+    raw = (host_header or "").strip()
+    if not raw:
+        return ""
+    parsed = urllib.parse.urlsplit(f"//{raw}")
+    return (parsed.hostname or "").lower()
 
 
 def _is_local_request(request: Request) -> bool:
-    """The Host header must point at this machine (a proxy in front would not)."""
-    host = (request.headers.get("host") or "").split(":")[0].strip().lower()
-    if host not in LOOPBACK_HOSTS:
+    """Host and peer must both point at this machine (a proxy in front would not)."""
+    if _host_name(request.headers.get("host", "")) not in LOOPBACK_HOSTS:
         return False
     peer = getattr(request.client, "host", "") or ""
-    # `testclient` is Starlette's in-process client (tests); a real server sees a loopback peer.
-    return peer in LOOPBACK_HOSTS or peer == "testclient"
+    return peer in LOOPBACK_HOSTS
 
 
 def _callback_url(settings: Settings) -> str:
@@ -116,13 +122,13 @@ def dev_login(request: Request, response: Response, db=Depends(get_db)) -> dict:
     settings: Settings = request.app.state.settings
     if settings.env.strip().lower() != "development" or not _is_local_request(request):
         raise HTTPException(status_code=404, detail="not found")
-    row = db.execute("select user_id from profiles where steam_id = %s",
-                     (DEV_STEAM_ID,)).fetchone()
+    steam_id = settings.dev_steam_id
+    row = db.execute("select user_id from profiles where steam_id = %s", (steam_id,)).fetchone()
     if row is None:
         raise HTTPException(status_code=409,
                             detail="dev profile is not seeded; run `python scripts/seed_dev.py`")
     set_session(response, str(row["user_id"]), settings)
-    return {"ok": True, "steam_id": DEV_STEAM_ID, "dev_login": True}
+    return {"ok": True, "steam_id": steam_id, "dev_login": True}
 
 
 @router.post("/auth/logout")

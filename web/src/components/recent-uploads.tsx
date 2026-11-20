@@ -33,6 +33,13 @@ export function RecentUploads() {
   const { me, loading } = useAuth();
   const [uploads, setUploads] = useState<UploadRequest[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  useEffect(() => {
+    const onFinished = () => setRefreshKey((value) => value + 1);
+    window.addEventListener("ia:upload-finished", onFinished);
+    return () => window.removeEventListener("ia:upload-finished", onFinished);
+  }, []);
 
   useEffect(() => {
     if (!me) return;
@@ -58,7 +65,7 @@ export function RecentUploads() {
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [me]);
+  }, [me, refreshKey]);
 
   return (
     <section id="matches" className="scroll-mt-24">
