@@ -135,3 +135,17 @@ def app_env(api_settings, bundle_dir):
     with TestClient(app) as client:
         yield SimpleNamespace(client=client, app=app, store=store, settings=api_settings)
     pool.close()
+
+def pytest_sessionfinish(session, exitstatus):
+    """Drop the shared fixture profile `dbutil.make_job` creates for uploader-less jobs."""
+    try:
+        import psycopg
+
+        from iaserver.core.settings import get_settings
+        from tests.server import dbutil
+
+        with psycopg.connect(get_settings().database_url_api.get_secret_value(),
+                             autocommit=True) as conn:
+            dbutil.drop_fixture_user(conn)
+    except Exception:  # no DB: nothing to clean up, and teardown must not fail a run
+        pass

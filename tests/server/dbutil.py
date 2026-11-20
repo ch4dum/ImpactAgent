@@ -103,3 +103,10 @@ def drop_demo_match(conn: psycopg.Connection, demo_path) -> str:
     sha = demo_sha256(demo_path)
     conn.execute("delete from matches where dem_sha256 = %s", (sha,))
     return sha
+
+def drop_fixture_user(conn: psycopg.Connection) -> None:
+    """Remove the shared fixture profile/session user created by `_fixture_user`."""
+    row = conn.execute("select user_id from profiles where steam_id = %s",
+                       (FIXTURE_STEAM,)).fetchone()
+    if row is not None:
+        drop_user(conn, str(row["user_id"]))

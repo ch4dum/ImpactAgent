@@ -23,7 +23,8 @@ def test_wp_returns_a_downsampled_curve(app_env, pg, bundle_dir):
         body = response.json()
         assert body["tickrate"] == payload["match"]["tickrate"]
         points = body["points"]
-        assert 1 <= len(points) <= 50
+        # the first and last state of every round are kept, so the cap is a hint
+        assert 1 <= len(points) <= max(50, 2 * len(body["rounds"]))
         assert all(0.0 <= point["wp"] <= 1.0 for point in points)
         assert [p["tick"] for p in points] == sorted(p["tick"] for p in points)
         rounds = body["rounds"]
@@ -33,10 +34,36 @@ def test_wp_returns_a_downsampled_curve(app_env, pg, bundle_dir):
             assert 0.0 <= round_info["opening_wp"] <= 1.0
             assert 0.0 <= round_info["closing_wp"] <= 1.0
             assert round_info["winner_side"] in ("CT", "T")
+        # every round keeps at least one point (the UI draws one mini chart per round)
+        assert {p["round_no"] for p in points} == {r["round_no"] for r in rounds}
         # no player identity may leak from wp_states.event_ref
         text = response.text
         for player in payload["players"]:
             assert player["steam_id"] not in text
+    finally:
+        pg.execute("delete from matches where match_id = %s", (match_id,))
+
+
+def test_wp_rejects_a_max_points_outside_the_range(app_env, pg, bundle_dir):
+    payload, match_id = seed_match(pg, bundle_dir)
+    try:
+        for value in ("10", "5000", "nope"):
+            response = app_env.client.get(f"/matches/{match_id}/wp?max_points={value}")
+            assert response.status_code == 422, value
+    finally:
+        pg.execute("delete from matches where match_id = %s", (match_id,))
+
+
+def test_wp_works_for_a_redacted_match(app_env, pg, bundle_dir):
+    from iaserver.pipeline.bundle import read_bundle
+
+    steam_id = str(read_bundle(bundle_dir, layers=("events",))["events"]["players"]["steam_id"][0])
+    payload, match_id = seed_match(pg, bundle_dir, redacted_steam_ids=[steam_id])
+    try:
+        response = app_env.client.get(f"/matches/{match_id}/wp")
+        assert response.status_code == 200
+        assert response.json()["points"]
+        assert steam_id not in response.text
     finally:
         pg.execute("delete from matches where match_id = %s", (match_id,))
 

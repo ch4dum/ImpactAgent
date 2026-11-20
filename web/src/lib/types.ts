@@ -38,10 +38,10 @@ export type Player = {
   kills: number;
   deaths: number;
   assists: number;
-  adr: number;
-  kast_pct: number;
-  hs_pct: number;
-  impact: number;
+  adr: number | null;
+  kast_pct: number | null;
+  hs_pct: number | null;
+  impact: number | null;
   metrics: { all?: MetricValues; CT?: MetricValues; T?: MetricValues };
 };
 

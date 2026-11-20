@@ -102,7 +102,11 @@ def get_match_player(match_id: str, steam_id: str, db=Depends(get_db)) -> dict:
 @router.get("/matches/{match_id}/wp")
 def get_wp(match_id: str, db=Depends(get_db), reader: ParquetReader = Depends(get_reader),
            max_points: int = Query(default=400, ge=20, le=2000)) -> dict:
-    """Win-probability track for the round timeline (wp_states + the public WP model)."""
+    """Win-probability track for the round timeline (wp_states + the public WP model).
+
+    `max_points` is a hint: the first and last state of every round are always kept, so a long
+    match can return more points than asked (2 × rounds at minimum).
+    """
     from impactagent.ratings.wp_model import predict_wp
 
     match = _match_or_404(db, parse_uuid(match_id, "match_id"))
@@ -111,17 +115,20 @@ def get_wp(match_id: str, db=Depends(get_db), reader: ParquetReader = Depends(ge
         raise HTTPException(status_code=404, detail="derived tables are not stored for this match")
     try:
         df = reader.read(match["dem_sha256"], derived["r2_prefix"], "wp_states")
+        if len(df):
+            df = df.sort_values(["round_no", "tick"], kind="stable")
         prob = predict_wp(df) if len(df) else None
-    except (ParquetError, ValueError) as exc:
+    except (ParquetError, ValueError, KeyError) as exc:
         raise HTTPException(status_code=502, detail=f"cannot read wp_states: {exc}") from exc
     if prob is None:
         return {"points": [], "rounds": [], "tickrate": match.get("tickrate")}
-    points = []
+    by_round: dict[int, list[dict]] = {}
     rounds: dict[int, dict] = {}
     for row, wp in zip(df.to_dict(orient="records"), prob):
         round_no = int(row["round_no"])
         value = round(float(wp), 4)
-        points.append({"round_no": round_no, "tick": int(row["tick"]), "wp": value})
+        by_round.setdefault(round_no, []).append(
+            {"round_no": round_no, "tick": int(row["tick"]), "wp": value})
         entry = rounds.setdefault(round_no, {
             "round_no": round_no,
             "winner_side": "T" if int(row.get("t_won") or 0) == 1 else "CT",
@@ -129,10 +136,15 @@ def get_wp(match_id: str, db=Depends(get_db), reader: ParquetReader = Depends(ge
             "closing_wp": value,
         })
         entry["closing_wp"] = value
-    if len(points) > max_points:
-        step = (len(points) - 1) / (max_points - 1)
-        picked = sorted({min(len(points) - 1, round(i * step)) for i in range(max_points)})
-        points = [points[i] for i in picked]
+    budget = max(2, max_points // max(1, len(by_round)))
+    points = []
+    for round_no in sorted(by_round):
+        states = by_round[round_no]
+        if len(states) > budget:
+            step = (len(states) - 1) / (budget - 1)
+            picked = sorted({min(len(states) - 1, round(i * step)) for i in range(budget)})
+            states = [states[i] for i in picked]
+        points.extend(states)
     return {"points": points, "rounds": [rounds[k] for k in sorted(rounds)],
             "tickrate": match.get("tickrate")}
 

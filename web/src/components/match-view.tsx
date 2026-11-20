@@ -11,6 +11,7 @@ import { Scoreboard } from "@/components/match/scoreboard";
 import { api, ApiError } from "@/lib/api";
 import { API_URL } from "@/lib/env";
 import { dateLabel, mapName } from "@/lib/format";
+import { pickRow, playerRows } from "@/lib/match";
 import type {
   Match,
   MatchResponse,
@@ -80,13 +81,11 @@ export function MatchView({ matchId }: Props) {
     };
   }, [matchId]);
 
-  const activePlayer = useMemo(() => {
-    if (!data) return null;
-    const chosen = data.players.find((player) => player.steam_id === selectedPlayer);
-    if (chosen) return chosen;
-    const mine = data.players.find((player) => player.steam_id === me?.steam_id);
-    return mine ?? data.players[0] ?? null;
-  }, [data, selectedPlayer, me?.steam_id]);
+  const rows = useMemo(() => (data ? playerRows(data.players) : []), [data]);
+  const activeRow = useMemo(
+    () => pickRow(rows, selectedPlayer, me?.steam_id ?? null),
+    [rows, selectedPlayer, me?.steam_id],
+  );
 
   if (error) {
     return (
@@ -156,8 +155,8 @@ export function MatchView({ matchId }: Props) {
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
         <div className="min-w-0 space-y-5">
           <Scoreboard
-            players={players}
-            activeSteam={activePlayer?.steam_id ?? null}
+            rows={rows}
+            activeKey={activeRow?.key ?? null}
             youSteam={me?.steam_id ?? null}
             onSelect={setSelectedPlayer}
           />
@@ -169,7 +168,7 @@ export function MatchView({ matchId }: Props) {
           />
         </div>
         <aside className="min-w-0 space-y-5">
-          <PlayerPanel player={activePlayer} registry={registry} youSteam={me?.steam_id ?? null} />
+          <PlayerPanel player={activeRow?.player ?? null} registry={registry} youSteam={me?.steam_id ?? null} />
           <section className="card-surface rounded-3xl p-6">
             <span className="eyebrow">take it with you</span>
             <h2 className="mt-1 text-sm font-semibold text-ink">Export this match</h2>

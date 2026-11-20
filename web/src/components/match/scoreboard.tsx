@@ -3,8 +3,7 @@
 import { ArrowUpDown } from "lucide-react";
 import { useMemo, useState } from "react";
 
-import { kdRatio, pctLabel } from "@/lib/match";
-import type { Player } from "@/lib/types";
+import { kdRatio, numLabel, pctLabel, type PlayerRow } from "@/lib/match";
 
 type SortKey = "kills" | "adr" | "impact" | "kd";
 
@@ -21,35 +20,35 @@ const COLUMNS: { key: SortKey | null; label: string; title?: string }[] = [
 ];
 
 type Props = {
-  players: Player[];
-  activeSteam: string | null;
+  rows: PlayerRow[];
+  activeKey: string | null;
   youSteam: string | null;
-  onSelect: (steam: string | null) => void;
+  onSelect: (key: string) => void;
 };
 
-export function Scoreboard({ players, activeSteam, youSteam, onSelect }: Props) {
+export function Scoreboard({ rows, activeKey, youSteam, onSelect }: Props) {
   const [sort, setSort] = useState<SortKey>("kills");
   const teams = useMemo(() => {
-    const value = (player: Player): number => {
-      if (sort === "adr") return player.adr ?? 0;
-      if (sort === "impact") return player.impact ?? 0;
-      if (sort === "kd") return kdRatio(player.kills, player.deaths);
-      return player.kills;
+    const value = (row: PlayerRow): number => {
+      if (sort === "adr") return row.player.adr ?? 0;
+      if (sort === "impact") return row.player.impact ?? 0;
+      if (sort === "kd") return kdRatio(row.player.kills, row.player.deaths);
+      return row.player.kills;
     };
-    const sorted = [...players].sort((a, b) => value(b) - value(a));
+    const sorted = [...rows].sort((a, b) => value(b) - value(a));
     return {
-      a: sorted.filter((player) => player.team === "a"),
-      b: sorted.filter((player) => player.team === "b"),
+      a: sorted.filter((row) => row.player.team === "a"),
+      b: sorted.filter((row) => row.player.team === "b"),
     };
-  }, [players, sort]);
+  }, [rows, sort]);
 
-  const row = (player: Player) => {
-    const isActive = player.steam_id !== null && player.steam_id === activeSteam;
+  const row = ({ key, player }: PlayerRow) => {
+    const isActive = key === activeKey;
     const isYou = player.steam_id !== null && player.steam_id === youSteam;
     return (
       <tr
-        key={player.steam_id ?? player.name}
-        onClick={() => onSelect(player.steam_id)}
+        key={key}
+        onClick={() => onSelect(key)}
         className={`cursor-pointer border-t border-line/60 transition-colors ${
           isActive ? "bg-accent/[0.07]" : "hover:bg-white/[0.03]"
         }`}
@@ -73,7 +72,7 @@ export function Scoreboard({ players, activeSteam, youSteam, onSelect }: Props) 
         <td className="px-2 py-2.5 text-right text-[13px] tabular text-muted">{player.deaths}</td>
         <td className="px-2 py-2.5 text-right text-[13px] tabular text-muted">{player.assists}</td>
         <td className="px-2 py-2.5 text-right text-[13px] tabular text-ink">
-          {(player.adr ?? 0).toFixed(0)}
+          {player.adr === null ? "–" : player.adr.toFixed(0)}
         </td>
         <td className="px-2 py-2.5 text-right text-[13px] tabular text-muted">
           {pctLabel(player.kast_pct)}
@@ -82,7 +81,7 @@ export function Scoreboard({ players, activeSteam, youSteam, onSelect }: Props) 
           {pctLabel(player.hs_pct)}
         </td>
         <td className="px-2 py-2.5 text-right text-[13px] tabular text-accent-2">
-          {(player.impact ?? 0).toFixed(1)}
+          {numLabel(player.impact, 1)}
         </td>
         <td className="px-2 py-2.5 pr-4 text-right text-[13px] tabular text-muted">
           {kdRatio(player.kills, player.deaths).toFixed(2)}

@@ -3,7 +3,7 @@
 import { ChevronDown, Crosshair, Info } from "lucide-react";
 
 import { formatMetric, metricGroups } from "@/lib/metrics";
-import { kdRatio, pctLabel, teamLabel } from "@/lib/match";
+import { kdRatio, numLabel, pctLabel, teamLabel } from "@/lib/match";
 import type { Player, RegistryMetric } from "@/lib/types";
 
 type Props = {
@@ -46,10 +46,10 @@ export function PlayerPanel({ player, registry, youSteam }: Props) {
         {[
           ["K / D / A", `${player.kills} / ${player.deaths} / ${player.assists}`],
           ["K/D", kdRatio(player.kills, player.deaths).toFixed(2)],
-          ["ADR", player.adr.toFixed(0)],
+          ["ADR", numLabel(player.adr, 0)],
           ["KAST", pctLabel(player.kast_pct)],
           ["HS", pctLabel(player.hs_pct)],
-          ["Impact", player.impact.toFixed(1)],
+          ["Impact", numLabel(player.impact, 1)],
         ].map(([label, value]) => (
           <div key={label} className="rounded-xl border border-line bg-white/[0.02] px-2 py-2">
             <dt className="text-[9px] uppercase tracking-[0.14em] text-dim">{label}</dt>
