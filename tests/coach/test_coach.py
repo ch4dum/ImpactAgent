@@ -99,12 +99,12 @@ def test_death_context_summary_and_window():
     data = make_data()
     out = json.loads(tools.run_tool(data, "death_context", {"player": "P1"}))
     assert out["player"]["label"] == "P1" and out["trade_window_s"] == 5.0
-    assert out["deaths"] == 3 and out["untraded"] == 1        # round 7 is traded after 9 s
-    assert out["unknown"] == 1                                 # round 12 has no killer death link
-    assert out["untraded_zones"][0]["zone"] == "Mid"
+    assert out["deaths"] == 4 and out["untraded"] == 2       # rounds 7 (9 s) and 12 (survived)
+    assert out["unknown"] == 1                                 # round 18: an unlinkable killer
+    assert out["untraded_zones"][0]["zone"] in ("Mid", "A site")
     wider = json.loads(tools.run_tool(data, "death_context",
                                       {"player": "P1", "trade_window_s": 10}))
-    assert wider["untraded"] == 0 and wider["unknown"] == 1    # the 9 s trade now counts
+    assert wider["untraded"] == 1 and wider["unknown"] == 1   # the 9 s trade now counts
     assert out["worst_deaths"][0]["round_no"] == 12           # biggest ΔWP loss first
     assert "steam_id" not in json.dumps(out)
 

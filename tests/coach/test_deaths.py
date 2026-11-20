@@ -98,7 +98,17 @@ def test_one_death_with_position_zone_and_trade():
 def test_no_trade_when_the_killer_survives():
     death = _p1(_build(kills=_kills(killer_death_tick=None)))
     assert death["killer_death_in"] is None and death["killer_killed_by"] is None
-    assert death_mod.traded(death, 5.0) is False
+    assert death["killer_traded_by_teammate"] is False      # decided: nobody traded it
+    assert death_mod.traded_state(death, 5.0) is False
+
+
+def test_a_killer_that_dies_to_the_world_is_not_a_trade():
+    kills = _kills()
+    kills.loc[kills["victim_id"] == "s3", "attacker_id"] = None
+    death = _p1(_build(kills=kills))
+    assert death["killer_death_in"] == 4.0
+    assert death["killer_traded_by_teammate"] is False
+    assert death_mod.traded_state(death, 5.0) is False
 
 
 def test_missing_rating_events_and_replay_are_none_not_guessed():
@@ -126,8 +136,8 @@ def test_summary_counts_zones_and_worst_deaths():
          "killer_traded_by_teammate": True, "delta_wp": -0.1},
         {"label": "P1", "round_no": 2, "time_s": 20.0, "side": "CT", "place": "Mid",
          "coords": None, "nearest_teammate": "P2", "nearest_distance": 600.0,
-         "teammates_alive": 1, "killer": "P4", "killer_death_in": None,
-         "killer_traded_by_teammate": None, "delta_wp": -0.4},
+         "teammates_alive": 1, "killer": None, "killer_death_in": None,
+         "killer_traded_by_teammate": None, "delta_wp": -0.4},   # unlinkable killer (R142)
         {"label": "P1", "round_no": 3, "time_s": 30.0, "side": "T", "place": "B site",
          "coords": None, "nearest_teammate": None, "nearest_distance": None,
          "teammates_alive": 0, "killer": "P3", "killer_death_in": 9.0,
@@ -144,16 +154,27 @@ def test_summary_counts_zones_and_worst_deaths():
 
 
 def test_unknown_ids_are_null_not_counted_as_untraded():
-    """A redaction rewrites ids to pseudonyms: nothing may be guessed (review R140)."""
+    """A redaction rewrites ids to pseudonyms: nothing may be guessed (review R140/R142)."""
     replay = _replay()
     replay["meta"]["players"][1]["steam_id"] = "pseudo-teammate"
     death = _p1(_build(replay=replay, kills=_kills(killer_death_tick=None)))
     assert death["teammates_alive"] is None and death["nearest_teammate"] is None
     assert death["nearest_distance"] is None
+    # the killer is known and survived -> decided (not traded); only the teammate is unknown
     summary = death_mod.summarise([death], player="P1", window_s=5.0)
-    assert summary["deaths"] == 1 and summary["untraded"] == 0
-    assert summary["unknown"] == 1 and summary["untraded_pct"] is None
-    assert summary["worst_deaths"][0]["traded"] is None
+    assert summary["deaths"] == 1 and summary["untraded"] == 1
+    assert summary["unknown"] == 0 and summary["untraded_pct"] == 100.0
+    assert summary["worst_deaths"][0]["traded"] is False
+
+
+def test_an_unlinkable_killer_is_unknown():
+    kills = _kills(killer_death_tick=None)
+    kills.loc[kills["victim_id"] == "s1", "attacker_id"] = "pseudo-killer"
+    death = _p1(_build(kills=kills))
+    assert death["killer"] is None and death["killer_traded_by_teammate"] is None
+    assert death_mod.traded_state(death, 5.0) is None
+    summary = death_mod.summarise([death], player="P1", window_s=5.0)
+    assert summary["untraded"] == 0 and summary["unknown"] == 1
 
 
 def test_unknown_trader_means_traded_is_unknown():

@@ -56,7 +56,7 @@ def make_rows(redact: bool = True):
 
 
 def make_deaths() -> list[dict]:
-    """Compact death facts for P1 (the fixture's top player) + one for P2."""
+    """Compact death facts for P1 (the fixture's top player) + P2, incl. an unlinkable killer."""
     base = {"label": "P1", "side": "CT", "team": "a", "coords": "x=100 y=200 z=0",
             "nearest_teammate": "P2", "nearest_distance": 320.5, "killer": "P6",
             "killer_killed_by": "P2", "killer_traded_by_teammate": True}
@@ -66,11 +66,14 @@ def make_deaths() -> list[dict]:
         {**base, "round_no": 7, "time_s": 22.0, "place": "Mid", "teammates_alive": 1,
          "killer_death_in": 9.0, "delta_wp": -0.18},                 # traded too late for 5 s
         {**base, "round_no": 12, "time_s": 63.0, "place": "A site", "teammates_alive": 0,
-         "killer_killed_by": None, "killer_traded_by_teammate": None,
-         "killer_death_in": None, "delta_wp": -0.35},
+         "killer_killed_by": None, "killer_traded_by_teammate": False,
+         "killer_death_in": None, "delta_wp": -0.35},                # the killer survived
+        {**base, "round_no": 18, "time_s": 15.0, "place": "Mid", "teammates_alive": 2,
+         "killer": None, "killer_killed_by": None,                   # pseudonym after redaction
+         "killer_traded_by_teammate": None, "killer_death_in": None, "delta_wp": -0.05},
         {**base, "label": "P2", "team": "a", "round_no": 5, "time_s": 12.0, "place": "B site",
          "teammates_alive": 4, "killer": "P7", "killer_killed_by": None,
-         "killer_traded_by_teammate": None, "killer_death_in": None, "delta_wp": -0.05},
+         "killer_traded_by_teammate": False, "killer_death_in": None, "delta_wp": -0.05},
     ]
 
 

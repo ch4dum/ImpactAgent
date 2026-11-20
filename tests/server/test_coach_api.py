@@ -212,7 +212,7 @@ def test_death_context_tool_over_the_api(coach_env, pg):
 
 
 def test_death_context_after_a_redacted_bundle(coach_env, pg, bundle_dir, tmp_path, settings):
-    """R140: with pseudonymised ids nothing is guessed; the hidden player's detail is refused."""
+    """R140/R142: with pseudonymised ids nothing is guessed; the hidden player is refused."""
     import shutil
 
     from iaserver.coach.data import MatchData
@@ -222,34 +222,38 @@ def test_death_context_after_a_redacted_bundle(coach_env, pg, bundle_dir, tmp_pa
 
     env, payload, match_id = coach_env.env, coach_env.payload, coach_env.match_id
     labels = MatchData.label_map(payload["players"])
-    target = payload["players"][1]
-    target_label = labels[target["steam_id"]]
-    assert target_label != "P1"
-    viewer = coach_env.users(payload["players"][0]["steam_id"])
-    _login(env, viewer)
+    viewer = payload["players"][0]
+    viewer_label = labels[viewer["steam_id"]]
+    enemies = [p for p in payload["players"] if p["team"] != viewer["team"]]
+    hidden = enemies[0]
+    assert labels[hidden["steam_id"]] != viewer_label
+    user = coach_env.users(viewer["steam_id"])
+    _login(env, user)
     copy = tmp_path / "redacted-bundle"
     shutil.copytree(bundle_dir, copy)
     salt = settings.redaction_salt.get_secret_value()
-    assert redact_bundle(copy, [target["steam_id"]], salt)
+    assert redact_bundle(copy, [p["steam_id"] for p in enemies], salt)
     env.app.state.reader = StubReader(copy)
-    pg.execute("update match_players set redacted = true where match_id = %s and steam_id = %s",
-               (match_id, target["steam_id"]))
+    for enemy in enemies:
+        pg.execute("update match_players set redacted = true where match_id = %s and steam_id = %s",
+                   (match_id, enemy["steam_id"]))
     env.fake.turns = [
-        FakeTurn(tool_calls=[ToolCall("death_context", {"player": target_label}),
-                             ToolCall("death_context", {"player": "P1"})]),
+        FakeTurn(tool_calls=[ToolCall("death_context", {"player": labels[hidden["steam_id"]]}),
+                             ToolCall("death_context", {"player": viewer_label})]),
         FakeTurn(text=["ok"]),
     ]
     assert _events(_chat(env, match_id).text)[-1][0] == "done"
     results = [json.loads(r.content) for m in env.fake.requests[-1]["messages"]
                for r in m.tool_results]
-    hidden, teammate = results
-    assert "hidden player" in hidden["error"]
-    assert target["name"] not in env.fake.seen_text()
-    assert pseudonym(target["steam_id"], salt) not in env.fake.seen_text()
-    # the redacted teammate can no longer be located: null, never a guessed 0 / untraded
-    assert teammate["deaths"] >= 1
-    assert teammate["unknown"] >= 1
-    assert any(d["teammates_alive"] is None for d in teammate["worst_deaths"])
+    refused, teammate = results
+    assert "hidden player" in refused["error"]
+    assert hidden["name"] not in env.fake.seen_text()
+    for enemy in enemies:
+        assert pseudonym(enemy["steam_id"], salt) not in env.fake.seen_text()
+    # every killer is a pseudonym now: those deaths are "unknown", never untraded
+    assert teammate["deaths"] >= 1 and teammate["unknown"] >= teammate["deaths"] - 1
+    assert teammate["untraded"] <= 1          # at most a world death, which is decided
+    assert all(d["traded"] is None for d in teammate["worst_deaths"] if d["killer"] is None)
 
 
 def test_daily_quota(coach_env, pg):

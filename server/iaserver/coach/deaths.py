@@ -152,21 +152,37 @@ def build_deaths(replay: dict | None, kills: pd.DataFrame | None,
         if killer is not None and not (isinstance(killer, float) and math.isnan(killer)):
             killer = str(killer)
             rec["killer"] = label_of.get(killer)
+            if rec["killer"] is None:
+                # an id outside this match (a pseudonym after redaction): the trade cannot be
+                # linked, so it stays None and the death is not counted as untraded
+                out.append(rec)
+                continue
             later = df[(df["round_no"] == rn) & (df["victim_id"].astype(str) == killer)
                        & (df["tick"].astype(int) > tick)]
-            if len(later):
+            if not len(later):
+                # the killer survived the round: nobody traded this death
+                rec["killer_traded_by_teammate"] = False
+            else:
                 first = later.sort_values("tick").iloc[0]
                 traveller = first.get("attacker_id")
                 known = not (traveller is None
                              or (isinstance(traveller, float) and math.isnan(traveller)))
-                traveller_label = label_of.get(str(traveller)) if known else None
                 rec["killer_death_in"] = _f((int(first["tick"]) - tick) / rate, 1)
-                rec["killer_killed_by"] = traveller_label
-                if known and team_of.get(str(traveller)) is not None:
-                    rec["killer_traded_by_teammate"] = (
-                        traveller_label is not None and team_of.get(str(traveller)) == rec["team"])
-                # an id that is not in this match (a pseudonym after redaction) stays None:
-                # "traded or not" cannot be decided, so it must not be counted as untraded
+                if not known:
+                    # the killer died to the world / a grenade / suicide: not a trade
+                    rec["killer_traded_by_teammate"] = False
+                else:
+                    traveller_label = label_of.get(str(traveller))
+                    rec["killer_killed_by"] = traveller_label
+                    if traveller_label is None or team_of.get(str(traveller)) is None:
+                        # the player who killed the killer cannot be identified after a redaction
+                        rec["killer_traded_by_teammate"] = None
+                    else:
+                        rec["killer_traded_by_teammate"] = (
+                            team_of.get(str(traveller)) == rec["team"])
+        else:
+            # no attacker (the world, a grenade or a suicide): nobody traded this death
+            rec["killer_traded_by_teammate"] = False
         out.append(rec)
     out.sort(key=lambda d: (d["round_no"], d["time_s"] if d["time_s"] is not None else 0.0))
     return out
@@ -175,15 +191,17 @@ def build_deaths(replay: dict | None, kills: pd.DataFrame | None,
 def traded_state(death: dict, window_s: float = TRADE_WINDOW_S) -> bool | None:
     """True = traded inside the window · False = not traded · None = cannot be decided.
 
-    None happens when the killer's death (or the teammate who killed them) cannot be linked,
-    e.g. after a redaction rewrote the ids to pseudonyms: the death must not be counted as
-    untraded in that case.
+    None happens only when the killer (or the player who killed the killer) is an id that cannot
+    be linked, e.g. a pseudonym after a redaction. A killer who survived the round is a decided
+    "not traded" (False), not an unknown.
     """
     if death.get("killer_traded_by_teammate") is None:
         return None
+    if not death.get("killer_traded_by_teammate"):
+        return False            # decided: no teammate killed the killer (survived / world death)
     within = death.get("killer_death_in")
     if within is None:
-        return False            # the killer survived (known), so nobody traded the death
+        return False            # the killer died, but not by a teammate; nothing to time
     return bool(within <= float(window_s))
 
 
