@@ -308,9 +308,26 @@ def test_gemini_message_conversion():
     g = GeminiProvider("test-key", "gemini-test")
     contents = g._contents([
         Message("user", "hi"),
-        Message("assistant", "", tool_calls=[ToolCall("scoreboard", {}, id="c1")]),
+        Message("assistant", "", tool_calls=[ToolCall("scoreboard", {}, id="c1",
+                                                      thought_signature=b"sig")]),
         Message("tool", tool_results=[ToolResult("c1", "scoreboard", '{"players": []}')]),
     ])
     assert [c.role for c in contents] == ["user", "model", "user"]
     assert contents[1].parts[0].function_call.name == "scoreboard"
+    # Gemini 3.x rejects a function-call part without its thought signature (2026-11-21)
+    assert contents[1].parts[0].thought_signature == b"sig"
     assert contents[2].parts[0].function_response.response == {"result": {"players": []}}
+
+
+def test_gemini_config_keeps_the_thinking_budget_separate():
+    """E08 was cut off because thinking tokens ate the answer budget (2026-11-21)."""
+    pytest.importorskip("google.genai")
+    from google.genai import types
+
+    from iaserver.coach.llm import build_config
+
+    both = build_config(types, system="s", tools=[], max_output_tokens=1024,
+                        thinking_budget=512)
+    assert both.max_output_tokens == 1536 and both.thinking_config.thinking_budget == 512
+    plain = build_config(types, system="s", tools=[], max_output_tokens=1024)
+    assert plain.max_output_tokens == 1024 and plain.thinking_config is None

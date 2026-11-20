@@ -93,10 +93,13 @@ class Settings(BaseSettings):
     # --- AI coach (docs/design/coach.md §0, §6) --------------------------------------------
     gemini_api_key: SecretStr = SecretStr("")
     coach_provider: str = "gemini"          # gemini | fake (tests)
-    coach_model: str = "gemini-2.5-flash"
+    # Verified from `client.models.list()` on 2026-11-21 (see `.collab/models-2026-11-21.md`);
+    # never pick a model name from memory. gemini-3.5-flash-lite = newest non-preview Flash Lite.
+    coach_model: str = "gemini-3.5-flash-lite"
     coach_name: str = "Agent"
     coach_messages_per_day: int = 30        # per user, rolling 24 h (coach_usage)
-    coach_max_output_tokens: int = 1024
+    coach_max_output_tokens: int = 1024     # answer budget only
+    coach_thinking_budget: int = 0          # separate from the answer budget; 0 = model default
     coach_timeout_seconds: float = 45.0
     coach_max_tool_rounds: int = 4
     coach_max_history: int = 12

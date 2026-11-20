@@ -74,7 +74,7 @@ class MatchData:
     def build(cls, match: dict, players: list[dict], rounds: list[dict],
               player_rounds: list[dict], kills: pd.DataFrame | None = None,
               round_ticks: pd.DataFrame | None = None, you_steam_id: str | None = None,
-              registry: list[dict] | None = None) -> MatchData:
+              registry: list[dict] | None = None, you_label: str | None = None) -> MatchData:
         # "Player N" follows the scoreboard order of GET /matches/{id} (kills desc), §9.
         by_kills = sorted(range(len(players)),
                           key=lambda i: -(players[i].get("kills") or 0))
@@ -116,6 +116,10 @@ class MatchData:
         if kills is not None:
             out_kills = cls._kills(kills, label_of, round_ticks, match.get("tickrate"))
         you = label_of.get(str(you_steam_id)) if you_steam_id else None
+        if you is None and you_label:      # eval set: name the player by label, no steam id
+            candidate = str(you_label).strip().upper()
+            if candidate in label_of.values():
+                you = candidate
         if you is not None and next(p for p in out_players if p["label"] == you)["redacted"]:
             you = None
         reg = {m["id"]: m for m in (registry if registry is not None else registry_public())}
@@ -161,7 +165,8 @@ class MatchData:
         return out
 
     @classmethod
-    def from_bundle(cls, bundle_dir, you_steam_id: str | None = None) -> MatchData:
+    def from_bundle(cls, bundle_dir, you_steam_id: str | None = None,
+                    you_label: str | None = None) -> MatchData:
         """Eval set / CLI: the same rows finish_job would write, read from a local bundle."""
         from iaserver.pipeline import rows
         from iaserver.pipeline.bundle import read_bundle
@@ -171,7 +176,7 @@ class MatchData:
         match = dict(payload["match"])
         return cls.build(match, payload["players"], payload["rounds"], payload["player_rounds"],
                          kills=b["events"].get("kills"), round_ticks=b["events"].get("rounds"),
-                         you_steam_id=you_steam_id)
+                         you_steam_id=you_steam_id, you_label=you_label)
 
     @classmethod
     def load(cls, db, reader, match: dict, you_steam_id: str | None = None) -> MatchData:

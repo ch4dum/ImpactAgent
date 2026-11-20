@@ -22,6 +22,8 @@ class ToolCall:
     name: str
     args: dict[str, Any]
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
+    # Gemini 3.x requires the thought signature of a function-call part to be sent back with it
+    thought_signature: bytes | None = None
 
 
 @dataclass
@@ -79,7 +81,8 @@ class LLMProvider(Protocol):
     model: str
 
     def generate(self, *, system: str, messages: list[Message], tools: list[ToolSpec],
-                 max_output_tokens: int, timeout: float) -> Iterator[LLMEvent]: ...
+                 max_output_tokens: int, thinking_budget: int = 0,
+                 timeout: float) -> Iterator[LLMEvent]: ...
 
 
 # ------------------------------------------------------------------ fake (tests)
@@ -103,10 +106,11 @@ class FakeProvider:
         self.model = model
         self.requests: list[dict[str, Any]] = []
 
-    def generate(self, *, system, messages, tools, max_output_tokens, timeout):
+    def generate(self, *, system, messages, tools, max_output_tokens, thinking_budget=0, timeout):
         self.requests.append({"system": system, "messages": [_copy_msg(m) for m in messages],
                               "tools": [t.name for t in tools],
-                              "max_output_tokens": max_output_tokens, "timeout": timeout})
+                              "max_output_tokens": max_output_tokens,
+                              "thinking_budget": thinking_budget, "timeout": timeout})
         turn = self.turns.pop(0) if self.turns else FakeTurn(text=["(no more turns)"])
         if turn.error:
             raise ProviderError(turn.error, f"fake provider error {turn.error}")
@@ -134,6 +138,30 @@ def _copy_msg(m: Message) -> Message:
 
 
 # ------------------------------------------------------------------ Gemini
+def build_config(types, *, system: str, tools: list[ToolSpec], max_output_tokens: int,
+                 thinking_budget: int = 0):
+    """GenerateContentConfig with the answer budget and the thinking budget kept apart.
+
+    The Gemini API counts thinking tokens inside `max_output_tokens`, so when a thinking budget
+    is set the request asks for `answer + thinking` and the answer still gets its full budget
+    (coach.md §2; without this, a thinking model truncates the reply — eval E08, 2026-11-21).
+    """
+    thinking = max(0, int(thinking_budget or 0))
+    options = dict(
+        system_instruction=system,
+        max_output_tokens=max_output_tokens + thinking,
+        temperature=0.4,
+        tools=[types.Tool(function_declarations=[
+            types.FunctionDeclaration(name=t.name, description=t.description,
+                                      parameters_json_schema=t.parameters)
+            for t in tools])] if tools else None,
+        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+    )
+    if thinking:
+        options["thinking_config"] = types.ThinkingConfig(thinking_budget=thinking)
+    return types.GenerateContentConfig(**options)
+
+
 class GeminiProvider:
     """Google Gemini through `google-genai` (free tier during the beta, backend.md §0)."""
 
@@ -158,7 +186,8 @@ class GeminiProvider:
                 contents.append(types.Content(role="user", parts=[types.Part(text=m.text)]))
             elif m.role == "assistant":
                 parts = [types.Part(text=m.text)] if m.text else []
-                parts += [types.Part(function_call=types.FunctionCall(name=c.name, args=c.args))
+                parts += [types.Part(function_call=types.FunctionCall(name=c.name, args=c.args),
+                                     thought_signature=c.thought_signature)
                           for c in m.tool_calls]
                 if parts:
                     contents.append(types.Content(role="model", parts=parts))
@@ -169,7 +198,7 @@ class GeminiProvider:
                 contents.append(types.Content(role="user", parts=parts))
         return contents
 
-    def generate(self, *, system, messages, tools, max_output_tokens, timeout):
+    def generate(self, *, system, messages, tools, max_output_tokens, thinking_budget=0, timeout):
         from google import genai
         from google.genai import errors, types
 
@@ -182,16 +211,9 @@ class GeminiProvider:
                                   # both, on the free tier too.
                                   api_version="v1beta",
                                   timeout=int(timeout * 1000)))
-        config = types.GenerateContentConfig(
-            system_instruction=system,
-            max_output_tokens=max_output_tokens,
-            temperature=0.4,
-            tools=[types.Tool(function_declarations=[
-                types.FunctionDeclaration(name=t.name, description=t.description,
-                                          parameters_json_schema=t.parameters)
-                for t in tools])] if tools else None,
-            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-        )
+        config = build_config(types, system=system, tools=tools,
+                              max_output_tokens=max_output_tokens,
+                              thinking_budget=thinking_budget)
         usage = Usage()
         calls = 0
         try:
@@ -211,13 +233,19 @@ class GeminiProvider:
                         if part.function_call is not None:
                             calls += 1
                             yield ToolCall(name=part.function_call.name,
-                                           args=dict(part.function_call.args or {}))
+                                           args=dict(part.function_call.args or {}),
+                                           thought_signature=getattr(part, "thought_signature",
+                                                                     None))
                         elif part.text:
                             yield TextDelta(part.text)
         except errors.APIError as exc:
             code = getattr(exc, "code", 0) or 0
             if code == 429:
-                raise ProviderError("provider_quota", str(exc)) from exc
+                # a daily quota must stop an eval run instead of being retried (free tier)
+                text = str(exc).lower()
+                daily = any(key in text for key in ("per day", "perday", "daily"))
+                raise ProviderError("provider_quota_daily" if daily else "provider_quota",
+                                    str(exc)) from exc
             if code in (401, 403):
                 raise ProviderError("provider_unavailable", str(exc)) from exc
             raise ProviderError("provider_error", str(exc)) from exc

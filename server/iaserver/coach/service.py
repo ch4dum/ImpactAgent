@@ -26,6 +26,7 @@ MAX_HISTORY_CHARS = 4000
 @dataclass
 class ChatLimits:
     max_output_tokens: int = 1024
+    thinking_budget: int = 0
     timeout: float = 45.0
     max_tool_rounds: int = 4
     max_history: int = 12
@@ -71,6 +72,7 @@ def chat_events(data: MatchData, provider: LLMProvider, message: str,
             calls: list[ToolCall] = []
             for ev in provider.generate(system=system, messages=messages, tools=specs,
                                         max_output_tokens=limits.max_output_tokens,
+                                        thinking_budget=limits.thinking_budget,
                                         timeout=remaining):
                 if time.monotonic() > deadline:
                     raise ProviderError("provider_timeout", "deadline passed while streaming")
@@ -110,6 +112,7 @@ def chat_events(data: MatchData, provider: LLMProvider, message: str,
 ERROR_TEXT = {
     "provider_unavailable": "The coach is not available right now.",
     "provider_quota": "The coach is busy (provider quota). Try again in a minute.",
+    "provider_quota_daily": "The coach has used its daily quota. Try again tomorrow.",
     "provider_timeout": "The coach took too long to answer.",
     "provider_error": "The coach could not answer this time.",
     "too_many_tool_rounds": "The coach needed too many steps; ask a narrower question.",

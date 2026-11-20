@@ -93,6 +93,7 @@ def chat(match_id: str, body: ChatIn, request: Request, user: dict = Depends(ses
             db.commit()
             raise HTTPException(status_code=500, detail="coach error") from None
     limits = service.ChatLimits(max_output_tokens=s.coach_max_output_tokens,
+                                thinking_budget=s.coach_thinking_budget,
                                 timeout=s.coach_timeout_seconds,
                                 max_tool_rounds=s.coach_max_tool_rounds,
                                 max_history=s.coach_max_history)
