@@ -29,6 +29,11 @@ class StubReader:
     def read(self, dem_sha, prefix, table):
         return pd.read_parquet(self.bundle_dir / prefix / f"{table}.parquet")
 
+    def read_replay(self, dem_sha, prefix):
+        from iaserver.pipeline.replay import read_replay
+
+        return read_replay(self.bundle_dir)
+
     def close(self):
         pass
 

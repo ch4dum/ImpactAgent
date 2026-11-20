@@ -55,10 +55,29 @@ def make_rows(redact: bool = True):
     return match, players, rounds, player_rounds, kills, ticks
 
 
+def make_deaths() -> list[dict]:
+    """Compact death facts for P1 (the fixture's top player) + one for P2."""
+    base = {"label": "P1", "side": "CT", "team": "a", "coords": "x=100 y=200 z=0",
+            "nearest_teammate": "P2", "nearest_distance": 320.5, "killer": "P6",
+            "killer_killed_by": "P2", "killer_traded_by_teammate": True}
+    return [
+        {**base, "round_no": 3, "time_s": 41.0, "place": "Mid", "teammates_alive": 3,
+         "killer_death_in": 2.5, "delta_wp": -0.21},
+        {**base, "round_no": 7, "time_s": 22.0, "place": "Mid", "teammates_alive": 1,
+         "killer_death_in": 9.0, "delta_wp": -0.18},                 # traded too late for 5 s
+        {**base, "round_no": 12, "time_s": 63.0, "place": "A site", "teammates_alive": 0,
+         "killer_killed_by": None, "killer_traded_by_teammate": None,
+         "killer_death_in": None, "delta_wp": -0.35},
+        {**base, "label": "P2", "team": "a", "round_no": 5, "time_s": 12.0, "place": "B site",
+         "teammates_alive": 4, "killer": "P7", "killer_killed_by": None,
+         "killer_traded_by_teammate": None, "killer_death_in": None, "delta_wp": -0.05},
+    ]
+
+
 def make_data(you: str | None = None, redact: bool = True) -> MatchData:
     match, players, rounds, prs, kills, ticks = make_rows(redact)
     return MatchData.build(match, players, rounds, prs, kills=kills, round_ticks=ticks,
-                           you_steam_id=you)
+                           you_steam_id=you, deaths=make_deaths())
 
 
 def all_steam_ids() -> list[str]:

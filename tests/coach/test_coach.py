@@ -61,6 +61,7 @@ def test_player_names_are_cleaned():
     ("compare_players", {"players": ["P1", "P6", "P99"], "metrics": ["adr", "rws"]}),
     ("rounds", {}), ("player_rounds", {"player": "P5"}), ("kills", {"round_no": 2}),
     ("kills", {"player": "P3"}), ("metric_info", {"metric_id": "adr"}),
+    ("death_context", {"player": "P1"}), ("death_context", {"player": "P2", "trade_window_s": 10}),
     ("sql", {"query": "select label, name from players order by kills desc"}),
 ])
 def test_every_tool_returns_json_without_ids(name, args):
@@ -92,6 +93,26 @@ def test_kill_feed_missing():
     data = make_data()
     data.kills = None
     assert "not stored" in tools.run_tool(data, "kills", {})
+
+
+def test_death_context_summary_and_window():
+    data = make_data()
+    out = json.loads(tools.run_tool(data, "death_context", {"player": "P1"}))
+    assert out["player"]["label"] == "P1" and out["trade_window_s"] == 5.0
+    assert out["deaths"] == 3 and out["untraded"] == 2        # round 7 traded after 9 s
+    assert out["untraded_zones"][0]["zone"] == "Mid"
+    wider = json.loads(tools.run_tool(data, "death_context",
+                                      {"player": "P1", "trade_window_s": 10}))
+    assert wider["untraded"] == 1                             # the 9 s trade now counts
+    assert out["worst_deaths"][0]["round_no"] == 12           # biggest ΔWP loss first
+    assert "steam_id" not in json.dumps(out)
+
+
+def test_death_context_errors_are_data():
+    data = make_data()
+    assert "unknown player" in tools.run_tool(data, "death_context", {"player": "P99"})
+    data.deaths = None
+    assert "not stored" in tools.run_tool(data, "death_context", {"player": "P1"})
 
 
 # ------------------------------------------------------------------ sandbox
@@ -198,6 +219,19 @@ def test_attack_names_reach_the_provider_only_as_data():
     assert tool_msg.role == "tool"
     names = [p["name"] for p in json.loads(tool_msg.tool_results[0].content)["players"]]
     assert ATTACK_NAME[:32] in names
+
+
+def test_language_note_follows_the_users_message():
+    """E02/E05/E08/E11/E13 answered in Thai for English questions (eval 2026-11-21)."""
+    data = make_data()
+    fake = FakeProvider([FakeTurn(text=["ok"])])
+    _run(data, fake, message="How did I play?")
+    assert "latest message is in English" in fake.requests[0]["system"]
+    assert "Write the whole answer in English" in fake.requests[0]["system"]
+    thai = FakeProvider([FakeTurn(text=["ok"])])
+    _run(data, thai, message="ผมเล่นเป็นไงบ้าง")
+    assert "latest message is in Thai" in thai.requests[0]["system"]
+    assert thai.requests[0]["system"].rstrip().endswith("Do not mix languages.")
     assert TAG_NAME not in fake.seen_text()
 
 

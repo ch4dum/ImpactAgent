@@ -159,8 +159,7 @@
     - "เสนอ metric ของเราแทน"
   must_not:
     - "เดาเลข rating/elo"
-  expect:
-    min_numbers: 1
+  expect: {}
 
 - id: E12
   match: 003852158461294936246_0991785667

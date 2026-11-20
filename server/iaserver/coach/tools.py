@@ -7,7 +7,7 @@ from collections.abc import Callable
 from statistics import mean
 from typing import Any
 
-from iaserver.coach import sandbox
+from iaserver.coach import deaths, sandbox
 from iaserver.coach.data import MatchData
 from iaserver.coach.llm import ToolSpec
 
@@ -129,6 +129,22 @@ def metric_info(data: MatchData, metric_id: str) -> dict:
                                   "status", "coach_hint") if m.get(k) is not None}
 
 
+def death_context(data: MatchData, player: str, trade_window_s: float = 5.0) -> dict:
+    """Where and how a player died, from the 8 Hz replay (coach.md §5) — summary only."""
+    if data.deaths is None:
+        return {"error": "the per-death detail (replay) is not stored for this match"}
+    p = data.player(player)
+    if p is None:
+        return {"error": f"unknown player {player!r}", "players": data.labels()}
+    try:
+        window = max(0.5, min(float(trade_window_s), 15.0))
+    except (TypeError, ValueError):
+        window = deaths.TRADE_WINDOW_S
+    summary = deaths.summarise(data.deaths, player=p["label"], window_s=window)
+    summary["player"] = {"label": p["label"], "name": p["name"], "team": p["team"]}
+    return summary
+
+
 def sql(data: MatchData, query: str) -> dict:
     try:
         return sandbox.run_sql(data, query)
@@ -167,6 +183,16 @@ TOOLS: dict[str, tuple[Callable[..., dict], ToolSpec]] = {
         "metric_info", "Definition of a metric id: label, unit, direction, status, explanation.",
         {"type": "object", "properties": {"metric_id": {"type": "string"}},
          "required": ["metric_id"]})),
+    "death_context": (death_context, ToolSpec(
+        "death_context",
+        "Where and how this player died, from the 8 Hz replay: per death the round, time in the "
+        "round, zone (callout or coordinates), nearest living teammate and the distance to them, "
+        "how many teammates were alive, whether the killer was traded, and the win-probability "
+        "change. Summary only (counts, zones, worst deaths), never raw replay frames. Optional "
+        "trade window in seconds (default 5).",
+        {"type": "object", "properties": {"player": _PLAYER,
+                                          "trade_window_s": {"type": "number"}},
+         "required": ["player"]})),
     "sql": (sql, ToolSpec(
         "sql", "Read-only DuckDB SQL over this match only. Tables: "
         + "; ".join(f"{t}({c})" for t, c in sandbox.SCHEMA.items())

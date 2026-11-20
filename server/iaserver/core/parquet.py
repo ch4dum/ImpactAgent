@@ -13,6 +13,7 @@ downloading whole tables. A bounded LRU keeps the last few results for the pages
 
 from __future__ import annotations
 
+import json
 import re
 import threading
 from collections import OrderedDict
@@ -28,6 +29,8 @@ SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 # backend.md §3: events/ + snapshot/ are p{N}, replay is r{N}, derived is a pipeline_version.
 PIPELINE_VERSION = r"p\d+-m[0-9a-f]{8}-wp\d+-c[0-9a-f]{8}-is\d+"
 LAYER_RE = re.compile(rf"^(?:(?:events|snapshot)/p\d+|replay/r\d+|derived/{PIPELINE_VERSION})$")
+REPLAY_PREFIX_RE = re.compile(r"^replay/r\d+$")
+REPLAY_ROUND_RE = re.compile(r"round_(\d+)\.parquet$")
 # Table names a bundle can contain (backend.md §3, §2.2). Anything else is rejected.
 KNOWN_TABLES = frozenset({
     "blinds", "bomb", "damages", "death_inventory", "detonations", "engagements", "grenades",
@@ -124,3 +127,41 @@ class ParquetReader:
                 f"select count(*) from read_parquet({_lit(url)})").fetchone()[0])
         except duckdb.Error as exc:
             raise ParquetError(f"count {url}: {exc}") from exc
+
+    # ------------------------------------------------------------------ replay
+    def read_replay(self, dem_sha256: str, prefix: str) -> dict:
+        """-> {"meta", "rounds": {round_no: frame}} from `replay/r{N}/` (shared, do not mutate).
+
+        The round files are read with one glob (`round_*.parquet`, built here — never from a
+        caller's string) plus DuckDB's `filename` column, so a coach request needs two reads
+        instead of one per round. `meta.json` comes from the bucket as bytes.
+        """
+        if not SHA256_RE.match(str(dem_sha256)):
+            raise ValueError(f"not a dem_sha256: {dem_sha256!r}")
+        if not REPLAY_PREFIX_RE.match(str(prefix)):
+            raise ValueError(f"not a replay prefix: {prefix!r}")
+        cache_key = (dem_sha256, prefix, "replay")
+        with self._lock:
+            if cache_key in self._cache:
+                self._cache.move_to_end(cache_key)
+                return self._cache[cache_key]
+        key = f"{self.store.bundle_prefix(dem_sha256)}/{prefix}"
+        try:
+            meta = json.loads(self.store.get_bytes(f"{key}/meta.json").decode("utf-8"))
+            url = self.store.url(f"{key}/round_*.parquet")
+            df = self._cursor().execute(
+                f"select *, filename from read_parquet({_lit(url)}, filename=true)").fetch_df()
+        except (duckdb.Error, OSError, ValueError) as exc:
+            raise ParquetError(f"read replay {key}: {exc}") from exc
+        rounds: dict[int, pd.DataFrame] = {}
+        for name, part in df.groupby("filename"):
+            match = REPLAY_ROUND_RE.search(str(name))
+            if match:
+                rounds[int(match.group(1))] = part.drop(columns=["filename"])
+        result = {"meta": meta, "rounds": rounds}
+        with self._lock:
+            self._cache[cache_key] = result
+            self._cache.move_to_end(cache_key)
+            while len(self._cache) > self.cache_size:
+                self._cache.popitem(last=False)
+        return result

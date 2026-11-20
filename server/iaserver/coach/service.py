@@ -57,7 +57,7 @@ def chat_events(data: MatchData, provider: LLMProvider, message: str,
                 outcome: ChatOutcome) -> Iterator[tuple[str, dict[str, Any]]]:
     """Run one user message to completion. Fills `outcome` as it goes (for coach_usage)."""
     name = clean_name(coach_name) or "Agent"
-    system = persona.system_prompt(data, name)
+    system = persona.system_prompt(data, name, message=str(message)[:MAX_MESSAGE_CHARS])
     messages = history_messages(history, limits.max_history)
     messages.append(Message(role="user", text=str(message)[:MAX_MESSAGE_CHARS]))
     specs = tools.specs()

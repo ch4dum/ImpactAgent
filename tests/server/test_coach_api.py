@@ -195,6 +195,22 @@ def test_reader_error_still_streams_without_the_kill_feed(coach_env, pg):
     assert row["status"] == "done"
 
 
+def test_death_context_tool_over_the_api(coach_env, pg):
+    """The API path loads the replay + rating_events, so `death_context` has real data."""
+    env, payload, match_id = coach_env.env, coach_env.payload, coach_env.match_id
+    user = coach_env.users(payload["players"][0]["steam_id"])
+    _login(env, user)
+    env.fake.turns = [FakeTurn(tool_calls=[ToolCall("death_context", {"player": "P1"})]),
+                      FakeTurn(text=["ok"])]
+    events = _events(_chat(env, match_id).text)
+    assert [e for e, _ in events] == ["meta", "tool", "delta", "done"]
+    seen = env.fake.seen_text()
+    assert '"untraded"' in seen and '"worst_deaths"' in seen
+    assert '"error"' not in seen.split("death_context")[1][:400]
+    for p in payload["players"]:
+        assert p["steam_id"] not in seen
+
+
 def test_daily_quota(coach_env, pg):
     env, payload, match_id = coach_env.env, coach_env.payload, coach_env.match_id
     env.app.state.settings = env.settings.model_copy(update={"coach_messages_per_day": 2})

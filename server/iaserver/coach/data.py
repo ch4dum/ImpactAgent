@@ -68,27 +68,35 @@ class MatchData:
     kills: list[dict[str, Any]] | None      # None = event tables not stored
     you: str | None = None                  # label of the requesting user, if they played
     registry: dict[str, dict] = field(default_factory=dict)
+    deaths: list[dict[str, Any]] | None = None   # compact death facts (coach/deaths.py)
 
     # -------------------------------------------------------------- construction
+    @staticmethod
+    def label_map(players: list[dict]) -> dict[str, str]:
+        """steam_id -> label: team a then team b, each by kills desc (stable and readable)."""
+        order = sorted(range(len(players)),
+                       key=lambda i: (str(players[i].get("team") or "z"),
+                                      -(players[i].get("kills") or 0)))
+        return {str(players[i].get("steam_id")): f"P{n + 1}" for n, i in enumerate(order)}
+
     @classmethod
     def build(cls, match: dict, players: list[dict], rounds: list[dict],
               player_rounds: list[dict], kills: pd.DataFrame | None = None,
               round_ticks: pd.DataFrame | None = None, you_steam_id: str | None = None,
-              registry: list[dict] | None = None, you_label: str | None = None) -> MatchData:
+              registry: list[dict] | None = None, you_label: str | None = None,
+              deaths: list[dict] | None = None) -> MatchData:
         # "Player N" follows the scoreboard order of GET /matches/{id} (kills desc), §9.
         by_kills = sorted(range(len(players)),
                           key=lambda i: -(players[i].get("kills") or 0))
         anon = {i: f"Player {rank + 1}" for rank, i in enumerate(by_kills)}
-        # Labels: team a then team b, each by kills desc — stable and readable.
         order = sorted(range(len(players)),
                        key=lambda i: (str(players[i].get("team") or "z"),
                                       -(players[i].get("kills") or 0)))
-        label_of: dict[str, str] = {}
+        label_of = cls.label_map(players)
         out_players = []
         for n, i in enumerate(order):
             p = players[i]
             label = f"P{n + 1}"
-            label_of[str(p.get("steam_id"))] = label
             redacted = bool(p.get("redacted"))
             metrics = (p.get("metrics") or {}).get("all", {})
             out_players.append({
@@ -126,7 +134,7 @@ class MatchData:
         return cls(match={k: _iso(_num(match.get(k)) if k != "played_at" else match.get(k))
                           for k in MATCH_KEYS},
                    players=out_players, rounds=out_rounds, player_rounds=out_pr,
-                   kills=out_kills, you=you, registry=reg)
+                   kills=out_kills, you=you, registry=reg, deaths=deaths)
 
     @staticmethod
     def _kills(kills: pd.DataFrame, label_of: dict[str, str], round_ticks: pd.DataFrame | None,
@@ -170,18 +178,31 @@ class MatchData:
         """Eval set / CLI: the same rows finish_job would write, read from a local bundle."""
         from iaserver.pipeline import rows
         from iaserver.pipeline.bundle import read_bundle
+        from iaserver.pipeline.replay import read_replay
+
+        from iaserver.coach.deaths import build_deaths
 
         b = read_bundle(bundle_dir, layers=("events", "derived"))
         payload = rows.bundle_payload(b["manifest"], b["events"], b["derived"])
         match = dict(payload["match"])
+        try:
+            replay = read_replay(bundle_dir)
+        except Exception:  # noqa: BLE001 - replay is optional for the coach
+            replay = {}
+        deaths = build_deaths(replay, b["events"].get("kills"), b["derived"].get("rating_events"),
+                              payload["players"], b["events"].get("rounds"),
+                              match.get("tickrate"))
         return cls.build(match, payload["players"], payload["rounds"], payload["player_rounds"],
                          kills=b["events"].get("kills"), round_ticks=b["events"].get("rounds"),
-                         you_steam_id=you_steam_id, you_label=you_label)
+                         you_steam_id=you_steam_id, you_label=you_label, deaths=deaths)
 
     @classmethod
-    def load(cls, db, reader, match: dict, you_steam_id: str | None = None) -> MatchData:
-        """API: rows from Postgres (api_role) + kills / round ticks from the events Parquet."""
+    def load(cls, db, reader, match: dict, you_steam_id: str | None = None,
+             you_label: str | None = None) -> MatchData:
+        """API: rows from Postgres (api_role) + kills / round ticks / replay from Parquet."""
         from iaserver.api.routes.matches import _artifacts
+
+        from iaserver.coach.deaths import build_deaths
 
         mid = match["match_id"]
         players = [dict(r) for r in db.execute(
@@ -192,16 +213,27 @@ class MatchData:
             "select * from rounds where match_id = %s order by round_no", (mid,)).fetchall()]
         prs = [dict(r) for r in db.execute(
             "select * from player_rounds where match_id = %s", (mid,)).fetchall()]
-        kills = ticks = None
-        events = _artifacts(db, match).get("events")
-        if events and reader is not None:
+        arts = _artifacts(db, match)
+        kills = ticks = rating_events = replay = None
+        if arts.get("events") and reader is not None:
             try:
-                kills = reader.read(match["dem_sha256"], events["r2_prefix"], "kills")
-                ticks = reader.read(match["dem_sha256"], events["r2_prefix"], "rounds")
+                kills = reader.read(match["dem_sha256"], arts["events"]["r2_prefix"], "kills")
+                ticks = reader.read(match["dem_sha256"], arts["events"]["r2_prefix"], "rounds")
             except Exception:  # noqa: BLE001 - the coach works without the kill feed
                 kills = ticks = None
+        if reader is not None:
+            try:
+                if arts.get("derived"):
+                    rating_events = reader.read(match["dem_sha256"],
+                                                arts["derived"]["r2_prefix"], "rating_events")
+                if arts.get("replay") and hasattr(reader, "read_replay"):
+                    replay = reader.read_replay(match["dem_sha256"], arts["replay"]["r2_prefix"])
+            except Exception:  # noqa: BLE001 - death detail is optional
+                rating_events = replay = None
+        deaths = build_deaths(replay, kills, rating_events, players, ticks,
+                              match.get("tickrate"))
         return cls.build(match, players, rounds, prs, kills=kills, round_ticks=ticks,
-                         you_steam_id=you_steam_id)
+                         you_steam_id=you_steam_id, you_label=you_label, deaths=deaths)
 
     # -------------------------------------------------------------- helpers
     def player(self, label: str) -> dict | None:
