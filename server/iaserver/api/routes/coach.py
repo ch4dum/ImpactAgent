@@ -84,6 +84,10 @@ def chat(match_id: str, body: ChatIn, request: Request, user: dict = Depends(ses
                                   you_steam_id=user.get("steam_id"))
         except Exception:  # noqa: BLE001 - the quota row must not stay `running` for 24 h
             logger.exception("coach: MatchData.load failed after reserving usage %s", usage_id)
+            # A failed query leaves the connection's transaction aborted, and `finish` opens a
+            # savepoint: roll back first or the update below raises InFailedSqlTransaction
+            # (review R139).
+            db.rollback()
             service.finish(db, usage_id,
                            service.ChatOutcome(status="failed", error_code="internal_error"), 0)
             db.commit()

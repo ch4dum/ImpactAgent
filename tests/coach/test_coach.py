@@ -156,6 +156,12 @@ def test_compare_players_accepts_a_bare_string():
     assert out["metrics"][0]["P1"] == pytest.approx(90.0)
 
 
+def test_compare_players_rejects_bad_types():
+    out = json.loads(tools.run_tool(make_data(), "compare_players",
+                                    {"players": None, "metrics": ["adr"]}))
+    assert "must be a list of strings" in out["error"]
+
+
 def test_sandbox_timeout():
     with pytest.raises(sandbox.SqlRejected, match="timed out"):
         sandbox.run_sql(make_data(), "select sum(a.range * b.range) from range(200000) a, "

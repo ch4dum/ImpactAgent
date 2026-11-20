@@ -81,6 +81,9 @@ def compare_players(data: MatchData, players: list[str], metrics: list[str]) -> 
         players = [players]
     if isinstance(metrics, str):
         metrics = [metrics]
+    for name, value in (("players", players), ("metrics", metrics)):
+        if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+            return {"error": f"{name} must be a list of strings"}
     chosen = [data.player(x) for x in players[:10]]
     unknown = [x for x, p in zip(players, chosen) if p is None]
     rows = []

@@ -147,6 +147,54 @@ def test_redacted_player_cannot_chat_and_is_hidden(coach_env, pg):
     assert target["name"] not in exported and target["steam_id"] not in exported
 
 
+def test_load_failure_marks_the_usage_row_failed(coach_env, pg, monkeypatch):
+    """R139: a failed MatchData.load must not leave the quota row `running` for 24 h."""
+    from iaserver.coach.data import MatchData
+
+    env, match_id = coach_env.env, coach_env.match_id
+    user = coach_env.users(STEAM)
+    pg.execute("insert into user_matches (user_id, match_id) values (%s, %s)",
+               (user["user_id"], match_id))
+    _login(env, user)
+
+    def broken(cls, db, reader, match, you_steam_id=None):
+        db.execute("select 1 / 0")        # aborts the connection's transaction (the real case)
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(MatchData, "load", classmethod(broken))
+    r = _chat(env, match_id)
+    assert r.status_code == 500 and r.json()["detail"] == "coach error"
+    row = pg.execute("select status, error_code from coach_usage where user_id = %s",
+                     (user["user_id"],)).fetchone()
+    assert (row["status"], row["error_code"]) == ("failed", "internal_error")
+    assert env.client.get("/me/coach/usage").json()["used"] == 1
+
+
+def test_reader_error_still_streams_without_the_kill_feed(coach_env, pg):
+    """The Parquet reader is optional: a reader failure must not fail the chat."""
+    env, match_id = coach_env.env, coach_env.match_id
+    user = coach_env.users(STEAM)
+    pg.execute("insert into user_matches (user_id, match_id) values (%s, %s)",
+               (user["user_id"], match_id))
+    _login(env, user)
+
+    class BrokenReader:
+        def read(self, *args, **kwargs):
+            raise RuntimeError("no R2 today")
+
+        def close(self):
+            pass
+
+    env.app.state.reader = BrokenReader()
+    env.fake.turns = [FakeTurn(text=["ok"])]
+    events = _events(_chat(env, match_id).text)
+    assert events[-1][0] == "done"
+    assert '"kill_feed_available": false' in env.fake.seen_text()
+    row = pg.execute("select status from coach_usage where user_id = %s",
+                     (user["user_id"],)).fetchone()
+    assert row["status"] == "done"
+
+
 def test_daily_quota(coach_env, pg):
     env, payload, match_id = coach_env.env, coach_env.payload, coach_env.match_id
     env.app.state.settings = env.settings.model_copy(update={"coach_messages_per_day": 2})

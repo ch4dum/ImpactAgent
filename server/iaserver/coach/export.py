@@ -12,7 +12,8 @@ SCHEMA = "impactagent.match_export/v1"
 
 # The JSON keeps the API's raw values; say what the units are so no reader (human or model)
 # has to guess (review R138).
-UNITS = {"kast_pct": "fraction 0-1 (the Markdown shows percent)", "hs_pct": "fraction 0-1",
+UNITS = {"kast_pct": "fraction 0-1 (the Markdown shows percent)",
+         "hs_pct": "fraction 0-1 (the Markdown shows percent)",
          "adr": "damage per round", "impact": "win-probability points per round",
          "rating": "Impact per round", "equip_value": "USD at round start"}
 
