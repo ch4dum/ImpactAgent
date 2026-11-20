@@ -4,8 +4,14 @@ import type { ChatHistoryItem, CoachMeta } from "./types";
 
 /** `service.MAX_HISTORY_CHARS` on the API: a longer item is rejected with 422, so cap it here. */
 export const MAX_HISTORY_CHARS = 4000;
-/** The coach looks at the last `COACH_MAX_HISTORY` messages; the panel keeps the last 6 turns. */
+/** The coach looks at the last `COACH_MAX_HISTORY` (12) messages; the panel keeps 6 turns. */
 export const MAX_HISTORY_ITEMS = 12;
+
+/** `String.slice` counts UTF-16 units and can split a surrogate pair; slice by code point. */
+function clip(text: string, limit = MAX_HISTORY_CHARS): string {
+  const points = Array.from(text);
+  return points.length <= limit ? text : points.slice(0, limit).join("");
+}
 
 export class ChatError extends Error {
   status: number;
@@ -53,8 +59,8 @@ export function buildHistory(turns: HistoryTurn[]): ChatHistoryItem[] {
     const user = clean[index];
     const assistant = clean[index + 1];
     if (user.role !== "user" || assistant.role !== "assistant") continue;
-    pairs.push({ role: "user", text: user.text.slice(0, MAX_HISTORY_CHARS) });
-    pairs.push({ role: "assistant", text: assistant.text.slice(0, MAX_HISTORY_CHARS) });
+    pairs.push({ role: "user", text: clip(user.text) });
+    pairs.push({ role: "assistant", text: clip(assistant.text) });
   }
   return pairs.slice(-MAX_HISTORY_ITEMS);
 }

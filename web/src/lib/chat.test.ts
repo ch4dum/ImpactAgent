@@ -35,6 +35,13 @@ describe("buildHistory", () => {
     expect(history[1].text).toHaveLength(MAX_HISTORY_CHARS);
   });
 
+  it("never leaves half a surrogate pair when it clips an emoji", () => {
+    const emoji = "😀".repeat(MAX_HISTORY_CHARS);
+    const [user] = buildHistory([{ role: "user", text: emoji }, { role: "assistant", text: "ok" }]);
+    expect(Array.from(user.text)).toHaveLength(MAX_HISTORY_CHARS);
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(user.text)).toBe(false);
+  });
+
   it("keeps at most 12 items (6 turns)", () => {
     const many = Array.from({ length: 10 }, (_, index) => [
       { role: "user" as const, text: `q${index}` },

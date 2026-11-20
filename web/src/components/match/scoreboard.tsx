@@ -72,7 +72,7 @@ export function Scoreboard({ rows, activeKey, youSteam, onSelect }: Props) {
         <td className="px-2 py-2.5 text-right text-[13px] tabular text-muted">{player.deaths}</td>
         <td className="px-2 py-2.5 text-right text-[13px] tabular text-muted">{player.assists}</td>
         <td className="px-2 py-2.5 text-right text-[13px] tabular text-ink">
-          {player.adr === null ? "–" : player.adr.toFixed(0)}
+          {numLabel(player.adr, 0)}
         </td>
         <td className="px-2 py-2.5 text-right text-[13px] tabular text-muted">
           {pctLabel(player.kast_pct)}
