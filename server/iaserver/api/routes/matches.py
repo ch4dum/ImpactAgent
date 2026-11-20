@@ -99,6 +99,44 @@ def get_match_player(match_id: str, steam_id: str, db=Depends(get_db)) -> dict:
     return {"player": player, "rounds": [dict(r) for r in rounds]}
 
 
+@router.get("/matches/{match_id}/wp")
+def get_wp(match_id: str, db=Depends(get_db), reader: ParquetReader = Depends(get_reader),
+           max_points: int = Query(default=400, ge=20, le=2000)) -> dict:
+    """Win-probability track for the round timeline (wp_states + the public WP model)."""
+    from impactagent.ratings.wp_model import predict_wp
+
+    match = _match_or_404(db, parse_uuid(match_id, "match_id"))
+    derived = _artifacts(db, match).get("derived")
+    if not derived:
+        raise HTTPException(status_code=404, detail="derived tables are not stored for this match")
+    try:
+        df = reader.read(match["dem_sha256"], derived["r2_prefix"], "wp_states")
+        prob = predict_wp(df) if len(df) else None
+    except (ParquetError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail=f"cannot read wp_states: {exc}") from exc
+    if prob is None:
+        return {"points": [], "rounds": [], "tickrate": match.get("tickrate")}
+    points = []
+    rounds: dict[int, dict] = {}
+    for row, wp in zip(df.to_dict(orient="records"), prob):
+        round_no = int(row["round_no"])
+        value = round(float(wp), 4)
+        points.append({"round_no": round_no, "tick": int(row["tick"]), "wp": value})
+        entry = rounds.setdefault(round_no, {
+            "round_no": round_no,
+            "winner_side": "T" if int(row.get("t_won") or 0) == 1 else "CT",
+            "opening_wp": value,
+            "closing_wp": value,
+        })
+        entry["closing_wp"] = value
+    if len(points) > max_points:
+        step = (len(points) - 1) / (max_points - 1)
+        picked = sorted({min(len(points) - 1, round(i * step)) for i in range(max_points)})
+        points = [points[i] for i in picked]
+    return {"points": points, "rounds": [rounds[k] for k in sorted(rounds)],
+            "tickrate": match.get("tickrate")}
+
+
 @router.get("/matches/{match_id}/kills")
 def get_kills(match_id: str, db=Depends(get_db), reader: ParquetReader = Depends(get_reader),
               round_no: int | None = Query(default=None, ge=1)) -> dict:

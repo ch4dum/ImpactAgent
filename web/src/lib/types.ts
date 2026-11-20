@@ -98,3 +98,22 @@ export type Kill = {
 };
 
 export type CoachUsage = { used: number; limit: number; resets_at: string | null };
+
+export type WpPoint = { round_no: number; tick: number; wp: number };
+
+export type WpRound = {
+  round_no: number;
+  winner_side: "CT" | "T";
+  opening_wp: number;
+  closing_wp: number;
+};
+
+export type WpResponse = {
+  points: WpPoint[];
+  rounds: WpRound[];
+  tickrate: number | null;
+};
+
+export type RatingPart = { part: string; category: string; sum: number; count: number };
+
+export type RatingBreakdown = { steam_id: string; parts: RatingPart[]; total: number };

@@ -1,10 +1,11 @@
 """Local dev seed: the dev profile + one real match through the pipeline (not a mock).
 
-    python scripts/seed_dev.py                 # the smallest demo (de_inferno 13:0)
+    python scripts/seed_dev.py                 # de_mirage 13:11 (a demo the tests do not touch)
     python scripts/seed_dev.py --demo path.dem.bz2
 
 What it does, in the same order the product does it:
- 1. creates the dev profile (`76561190000000099`) that `POST /auth/dev-login` signs in
+ 1. creates the dev profile (the steam id in `settings.dev_steam_id`, by default
+    `76561190000000099`) that `POST /auth/dev-login` signs in
  2. queues an ingest job and puts the demo into `incoming/` in R2 (the same key the API's
     presigned PUT would use)
  3. runs ONE worker iteration: download -> verify -> parse -> bundle -> R2 upload -> finish_job
@@ -27,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "server"))
 
 DEV_NAME = "Dev Player"
-DEFAULT_DEMO = ROOT / "scripts" / "demos" / "003852158461294936246_0991785667.dem.bz2"
+DEFAULT_DEMO = ROOT / "scripts" / "demos" / "003850878442929127864_1489073941.dem.bz2"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
@@ -71,7 +72,8 @@ def ensure_dev_profile(db, steam_id: str, *, admin: bool) -> str:
                    is_admin = profiles.is_admin or excluded.is_admin""",
         (user_id, steam_id, DEV_NAME, admin),
     )
-    print(f"created dev profile {DEV_NAME} ({steam_id})")
+    note = " (reused an existing auth user)" if orphan is not None else ""
+    print(f"created dev profile {DEV_NAME} ({steam_id}){note}")
     return user_id
 
 

@@ -71,20 +71,20 @@ export function AuthButtons({ showDev = true }: { showDev?: boolean }) {
   }
 
   return (
-    <div className="relative flex items-center gap-2">
+    <div className="relative flex shrink-0 items-center gap-1.5 sm:gap-2">
       {showDev && devAllowed && (
         <button
           type="button"
           onClick={() => void devLogin()}
           disabled={busy}
-          className="btn-ghost !px-3 !py-2 text-xs"
+          className="btn-ghost !px-2.5 !py-2 text-xs whitespace-nowrap"
           title="Local development sign-in (never available in production)"
         >
           <ShieldCheck size={14} />
-          Dev sign-in
+          <span className="hidden sm:inline">Dev sign-in</span>
         </button>
       )}
-      <button type="button" onClick={steamLogin} className="btn-primary !py-2 text-xs">
+      <button type="button" onClick={steamLogin} className="btn-primary !px-3 !py-2 text-xs whitespace-nowrap">
         <LogIn size={14} />
         Steam
       </button>

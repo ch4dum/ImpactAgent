@@ -8,6 +8,10 @@ import uuid
 import psycopg
 
 TEST_PREFIX = "pytest-"
+# A job created without an uploader (most tests do not care) belongs to this fixture profile
+# instead of "whichever profile happens to be first" — a seeded dev profile (scripts/seed_dev.py)
+# must never receive a test's upload request (Part C, review R146 nice).
+FIXTURE_STEAM = "76561190000000777"
 
 
 def make_user(conn: psycopg.Connection, steam_id: str, name: str = "tester",
@@ -38,6 +42,14 @@ def drop_match(conn: psycopg.Connection, dem_sha256: str) -> None:
     conn.execute("delete from matches where dem_sha256 = %s", (dem_sha256,))
 
 
+def _fixture_user(conn: psycopg.Connection) -> str:
+    row = conn.execute("select user_id from profiles where steam_id = %s",
+                       (FIXTURE_STEAM,)).fetchone()
+    if row is not None:
+        return str(row["user_id"])
+    return make_user(conn, FIXTURE_STEAM, name="pytest-fixture")
+
+
 def make_job(conn: psycopg.Connection, *, kind: str = "ingest", status: str = "running",
              worker: str = "pytest-worker", declared_sha256: str | None = None,
              upload_key: str | None = None, ext: str = "dem", dem_sha256: str | None = None,
@@ -57,14 +69,13 @@ def make_job(conn: psycopg.Connection, *, kind: str = "ingest", status: str = "r
         req = conn.execute(
             """insert into upload_requests (user_id, job_id, filename, ext, declared_size,
                                             declared_sha256, status)
-               select coalesce(%s::uuid, (select user_id from profiles limit 1)), %s, 'test.dem',
-                      %s, 1, %s, 'processing'
+               values (%s, %s, 'test.dem', %s, 1, %s, 'processing')
                returning request_id""",
-            (user_id, job_id, ext, declared_sha256),
+            (user_id or _fixture_user(conn), job_id, ext, declared_sha256),
         ).fetchone()
         if req is None:
             conn.execute("delete from jobs where job_id = %s", (job_id,))
-            raise RuntimeError("make_job needs a profiles row first (make_user)")
+            raise RuntimeError("make_job needs an uploader profile")
     return str(job_id)
 
 

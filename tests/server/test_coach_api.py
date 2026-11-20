@@ -5,9 +5,9 @@ Integration: local Supabase + the local bundle (StubReader). The LLM is a FakePr
 Every row these tests create is removed in fixture teardown: the seeded match (match_players /
 rounds / player_rounds / user_matches cascade), every user they log in as (auth.users ->
 profiles -> coach_usage / upload_requests / user_matches), and any redact job the ingest queued.
-Leaving a `profiles` row behind breaks later tests: `dbutil.make_job()` falls back to
-`(select user_id from profiles limit 1)` when no user is given, so the next match would be
-linked to the stale profile (see `.collab/status.md`, 2026-11-21).
+A leftover `profiles` row used to break later tests through `dbutil.make_job()`'s implicit
+uploader; that fallback now uses a dedicated fixture profile, but these tests still clean up
+after themselves (see `.collab/status.md`, 2026-11-21).
 """
 
 from __future__ import annotations

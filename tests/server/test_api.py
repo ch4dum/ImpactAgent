@@ -333,6 +333,8 @@ def test_recompute_makes_one_job_per_parse_version(app_env, pg):
     _login(app_env, admin)
     versions = ["p2-m00000000-wp2-c00000000-is1", "p3-m00000000-wp2-c00000000-is1"]
     match_ids = []
+    # local dev data may already hold matches (the seeded dev match, Part C): count them in
+    before = pg.execute("select count(*) as n from matches").fetchone()["n"]
     try:
         for i, version in enumerate(versions):
             pg.execute("""insert into pipeline_versions (version, parse_version, metrics_version)
@@ -344,7 +346,8 @@ def test_recompute_makes_one_job_per_parse_version(app_env, pg):
                 (f"{i}" + "d" * 63, version)).fetchone()["match_id"]
             match_ids.append(mid)
         out = app_env.client.post("/admin/recompute", json={"all": True}, headers=CSRF).json()
-        assert out["matches"] == 2
+        assert out["matches"] == before + 2
+        assert sum(job["matches"] for job in out["jobs"]) == before + 2
         assert len(out["jobs"]) == 2
         assert {j["parse_version"] for j in out["jobs"]} == {"p2", "p3"}
         for j in out["jobs"]:
