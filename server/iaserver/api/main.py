@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from psycopg_pool import ConnectionPool
 
 from iaserver.api.ratelimit import RateLimiter, client_ip
-from iaserver.api.routes import admin, auth, matches, meta, players, privacy, uploads
+from iaserver.api.routes import admin, auth, coach, matches, meta, players, privacy, uploads
 from iaserver.core.db import api_pool
 from iaserver.core.parquet import ParquetReader
 from iaserver.core.r2 import R2Store
@@ -21,7 +21,8 @@ MUTATING = ("POST", "PUT", "PATCH", "DELETE")
 
 
 def create_app(settings: Settings | None = None, *, pool: ConnectionPool | None = None,
-               store: R2Store | None = None, reader: ParquetReader | None = None) -> FastAPI:
+               store: R2Store | None = None, reader: ParquetReader | None = None,
+               coach_provider_factory=None) -> FastAPI:
     s = settings or get_settings()
     # Refuse to start with a weak / missing signing key (review R63).
     s.require_session_secret()
@@ -52,6 +53,8 @@ def create_app(settings: Settings | None = None, *, pool: ConnectionPool | None 
     app.state.pool = pool
     app.state.store = store
     app.state.reader = reader
+    # tests inject a FakeProvider factory; None = get_provider(settings) per request
+    app.state.coach_provider_factory = coach_provider_factory
     app.state.limiter = limiter
     app.state.upload_limiter = upload_limiter
 
@@ -85,7 +88,7 @@ def create_app(settings: Settings | None = None, *, pool: ConnectionPool | None 
         max_age=600,
     )
 
-    for module in (meta, auth, uploads, matches, players, privacy, admin):
+    for module in (meta, auth, uploads, matches, coach, players, privacy, admin):
         app.include_router(module.router)
     return app
 

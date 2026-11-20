@@ -48,6 +48,17 @@ services:
       DB_POOL_MAX: ${DB_POOL_MAX:-8}
       DB_CONNECT_TIMEOUT: ${DB_CONNECT_TIMEOUT:-15}
       HTTP_TIMEOUT: ${HTTP_TIMEOUT:-10}
+      # AI coach (coach.md §0): the key stays in the API only, never in the worker.
+      PRODUCT_NAME: ${PRODUCT_NAME:-ImpactAgent}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      COACH_PROVIDER: ${COACH_PROVIDER:-gemini}
+      COACH_MODEL: ${COACH_MODEL:-gemini-2.5-flash}
+      COACH_NAME: ${COACH_NAME:-Agent}
+      COACH_MESSAGES_PER_DAY: ${COACH_MESSAGES_PER_DAY:-30}
+      COACH_MAX_OUTPUT_TOKENS: ${COACH_MAX_OUTPUT_TOKENS:-1024}
+      COACH_TIMEOUT_SECONDS: ${COACH_TIMEOUT_SECONDS:-45}
+      COACH_MAX_TOOL_ROUNDS: ${COACH_MAX_TOOL_ROUNDS:-4}
+      COACH_MAX_HISTORY: ${COACH_MAX_HISTORY:-12}
     command: ["uvicorn", "iaserver.api.main:main", "--factory", "--host", "0.0.0.0",
               "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "172.28.0.0/24"]
     extra_hosts:

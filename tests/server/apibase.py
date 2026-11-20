@@ -7,7 +7,7 @@ import uuid
 import pandas as pd
 from psycopg.types.json import Jsonb
 
-from iaserver.api.deps import current_user
+from iaserver.api.deps import current_user, session_user
 from iaserver.core.db import rpc, set_role
 from iaserver.pipeline import rows
 from iaserver.pipeline.bundle import read_bundle
@@ -37,6 +37,7 @@ def login(target, user: dict) -> None:
     """Override the session dependency; accepts the app fixture namespace or a FastAPI app."""
     app = getattr(target, "app", target)
     app.dependency_overrides[current_user] = lambda: user
+    app.dependency_overrides[session_user] = lambda: user
 
 
 def user_row(pg, steam_id: str = STEAM, admin: bool = False) -> dict:

@@ -1,0 +1,130 @@
+"""Coach endpoints (coach.md §7): chat (SSE), export, usage."""
+
+from __future__ import annotations
+
+import json
+import time
+from typing import Literal
+
+import psycopg
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from pydantic import BaseModel, Field
+
+from iaserver.api.deps import current_user, get_db, get_reader, parse_uuid, session_user
+from iaserver.api.routes.matches import _match_or_404
+from iaserver.coach import export, service
+from iaserver.coach.data import MatchData
+from iaserver.coach.llm import ProviderError, get_provider
+
+router = APIRouter(tags=["coach"])
+
+
+class HistoryItem(BaseModel):
+    role: Literal["user", "assistant"]
+    text: str = Field(max_length=service.MAX_HISTORY_CHARS)
+
+
+class ChatIn(BaseModel):
+    message: str = Field(min_length=1, max_length=service.MAX_MESSAGE_CHARS)
+    history: list[HistoryItem] = Field(default_factory=list, max_length=40)
+
+
+def _can_chat(db: psycopg.Connection, user: dict, match_id) -> bool:
+    """Linked to the match, or played in it (and not redacted), or admin (coach.md §0)."""
+    if user.get("is_admin"):
+        return True
+    row = db.execute(
+        """select exists(select 1 from user_matches where user_id = %s and match_id = %s)
+               or exists(select 1 from match_players where match_id = %s and steam_id = %s
+                         and not redacted) as ok""",
+        (user["user_id"], match_id, match_id, user.get("steam_id"))).fetchone()
+    return bool(row["ok"])
+
+
+def _sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _provider(request: Request):
+    factory = getattr(request.app.state, "coach_provider_factory", None)
+    return factory() if factory else get_provider(request.app.state.settings)
+
+
+@router.post("/matches/{match_id}/chat")
+def chat(match_id: str, body: ChatIn, request: Request, user: dict = Depends(session_user)):
+    s = request.app.state.settings
+    pool = request.app.state.pool
+    mid = parse_uuid(match_id, "match_id")
+    with pool.connection() as db:
+        match = _match_or_404(db, mid)
+        if not _can_chat(db, user, match["match_id"]):
+            raise HTTPException(status_code=403,
+                                detail="chat is for players of this match or its uploader")
+        try:
+            provider = _provider(request)
+        except ProviderError as exc:
+            return JSONResponse({"detail": service.ERROR_TEXT.get(exc.code, "coach error"),
+                                 "code": exc.code}, status_code=503)
+        try:
+            usage_id = service.reserve(db, user["user_id"], match["match_id"],
+                                       limit=s.coach_messages_per_day, provider=provider.name,
+                                       model=provider.model)
+        except service.QuotaExceeded as exc:
+            return JSONResponse(
+                {"detail": "daily coach limit reached", "code": "quota_exceeded",
+                 "used": exc.used, "limit": exc.limit,
+                 "resets_at": exc.resets_at.isoformat() if exc.resets_at else None},
+                status_code=429)
+        db.commit()
+        data = MatchData.load(db, request.app.state.reader, match,
+                              you_steam_id=user.get("steam_id"))
+    limits = service.ChatLimits(max_output_tokens=s.coach_max_output_tokens,
+                                timeout=s.coach_timeout_seconds,
+                                max_tool_rounds=s.coach_max_tool_rounds,
+                                max_history=s.coach_max_history)
+    history = [h.model_dump() for h in body.history]
+
+    def stream():
+        outcome = service.ChatOutcome()
+        started = time.monotonic()
+        try:
+            for event, payload in service.chat_events(data, provider, body.message, history,
+                                                      coach_name=s.coach_name, limits=limits,
+                                                      outcome=outcome):
+                yield _sse(event, payload)
+        except Exception:  # noqa: BLE001 - never leak internals to the client
+            outcome.status, outcome.error_code = "failed", "internal_error"
+            yield _sse("error", {"code": "internal_error", "message": "coach error"})
+        finally:
+            if outcome.status == "running":       # client went away mid-stream
+                outcome.status, outcome.error_code = "failed", "aborted"
+            with pool.connection() as db2:
+                service.finish(db2, usage_id, outcome,
+                               int((time.monotonic() - started) * 1000))
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@router.get("/me/coach/usage")
+def coach_usage(request: Request, user: dict = Depends(current_user), db=Depends(get_db)) -> dict:
+    return service.usage_today(db, user["user_id"],
+                               request.app.state.settings.coach_messages_per_day)
+
+
+@router.get("/matches/{match_id}/export")
+def export_match(match_id: str, request: Request, db=Depends(get_db),
+                 reader=Depends(get_reader),
+                 format: Literal["json", "md"] = Query(default="json")):
+    """Unlisted like GET /matches/{id}: same redacted data the coach sees, no steam ids."""
+    match = _match_or_404(db, parse_uuid(match_id, "match_id"))
+    data = MatchData.load(db, reader, match)
+    product = request.app.state.settings.product_name
+    name = f"match-{str(match['match_id'])[:8]}"
+    if format == "md":
+        return PlainTextResponse(export.export_markdown(data, product),
+                                 media_type="text/markdown; charset=utf-8",
+                                 headers={"Content-Disposition": f'attachment; filename="{name}.md"'})
+    return PlainTextResponse(export.dumps(data, product), media_type="application/json",
+                             headers={"Content-Disposition": f'attachment; filename="{name}.json"'})

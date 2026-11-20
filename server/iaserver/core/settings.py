@@ -88,7 +88,18 @@ class Settings(BaseSettings):
 
     # --- Misc -------------------------------------------------------------------------------
     admin_webhook_url: str = ""
+    product_name: str = "ImpactAgent"
+
+    # --- AI coach (docs/design/coach.md §0, §6) --------------------------------------------
     gemini_api_key: SecretStr = SecretStr("")
+    coach_provider: str = "gemini"          # gemini | fake (tests)
+    coach_model: str = "gemini-2.5-flash"
+    coach_name: str = "Agent"
+    coach_messages_per_day: int = 30        # per user, rolling 24 h (coach_usage)
+    coach_max_output_tokens: int = 1024
+    coach_timeout_seconds: float = 45.0
+    coach_max_tool_rounds: int = 4
+    coach_max_history: int = 12
 
     # ---------------------------------------------------------------- helpers
     @property

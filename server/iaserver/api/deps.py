@@ -51,6 +51,14 @@ def current_user(request: Request, db: psycopg.Connection = Depends(get_db)) -> 
     return dict(row)
 
 
+def session_user(request: Request) -> dict:
+    """`current_user` that gives its pool connection back before the handler returns: for
+    streaming endpoints, whose dependencies would otherwise hold a connection for the whole
+    stream (coach.md §1)."""
+    with request.app.state.pool.connection() as db:
+        return current_user(request, db)
+
+
 def admin_user(user: dict = Depends(current_user)) -> dict:
     if not user.get("is_admin"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="admin only")

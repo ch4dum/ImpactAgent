@@ -22,6 +22,7 @@ data/raw/
 data/parsed/
 data/bundles/
 data/train_demos/
+data/coach_eval/
 
 # OS / editor
 .DS_Store

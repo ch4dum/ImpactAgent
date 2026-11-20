@@ -1,0 +1,211 @@
+"""`MatchData`: everything the coach may see about one match (coach.md §5.1).
+
+Built once per request from Postgres rows (+ the kills Parquet) or from a local bundle (eval
+set). Redaction is applied here and steam ids are replaced by labels P1…P10: no steam id,
+dem_sha256, fingerprint, user id or storage path is kept in the object, so nothing a tool
+returns can carry them.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from typing import Any
+
+import pandas as pd
+
+from iaserver.api.registry import registry_public
+
+NAME_MAX = 32
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f​-‏ -‮⁦-⁩]")
+
+MATCH_KEYS = ("map", "tickrate", "rounds_played", "score_a", "score_b", "winner", "played_at")
+SCORE_KEYS = ("rounds_played", "kills", "deaths", "assists", "adr", "kast_pct", "hs_pct",
+              "impact")
+ROUND_KEYS = ("round_no", "winner_side", "win_reason", "ct_team", "plant_site", "ct_equip_value",
+              "t_equip_value", "ct_buy_type", "t_buy_type")
+PLAYER_ROUND_KEYS = ("round_no", "side", "kills", "deaths", "assists", "damage", "survived",
+                     "was_traded", "kast", "equip_value", "rating")
+KILL_FLAGS = ("headshot", "wallbang", "through_smoke", "noscope", "attacker_blind",
+              "flash_assist", "is_team_kill", "is_suicide")
+
+
+def clean_name(name: Any) -> str:
+    """Player names are user-controlled (coach.md §4): no control / bidi characters, no angle
+    brackets (cannot close the <match_data> tag), at most 32 characters."""
+    text = unicodedata.normalize("NFKC", str(name or ""))
+    text = _CONTROL.sub(" ", text).replace("<", "‹").replace(">", "›")
+    text = " ".join(text.split())
+    return (text[:NAME_MAX] or "?")
+
+
+def _num(v: Any) -> Any:
+    if v is None:
+        return None
+    if isinstance(v, bool):
+        return v
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return v
+    if math.isnan(f) or math.isinf(f):
+        return None
+    return int(f) if f.is_integer() and not isinstance(v, float) else round(f, 4)
+
+
+def _iso(v: Any) -> Any:
+    return v.isoformat() if hasattr(v, "isoformat") else v
+
+
+@dataclass
+class MatchData:
+    match: dict[str, Any]
+    players: list[dict[str, Any]]           # label, name, team, scoreboard…, metrics, redacted
+    rounds: list[dict[str, Any]]
+    player_rounds: list[dict[str, Any]]     # label + PLAYER_ROUND_KEYS
+    kills: list[dict[str, Any]] | None      # None = event tables not stored
+    you: str | None = None                  # label of the requesting user, if they played
+    registry: dict[str, dict] = field(default_factory=dict)
+
+    # -------------------------------------------------------------- construction
+    @classmethod
+    def build(cls, match: dict, players: list[dict], rounds: list[dict],
+              player_rounds: list[dict], kills: pd.DataFrame | None = None,
+              round_ticks: pd.DataFrame | None = None, you_steam_id: str | None = None,
+              registry: list[dict] | None = None) -> MatchData:
+        # "Player N" follows the scoreboard order of GET /matches/{id} (kills desc), §9.
+        by_kills = sorted(range(len(players)),
+                          key=lambda i: -(players[i].get("kills") or 0))
+        anon = {i: f"Player {rank + 1}" for rank, i in enumerate(by_kills)}
+        # Labels: team a then team b, each by kills desc — stable and readable.
+        order = sorted(range(len(players)),
+                       key=lambda i: (str(players[i].get("team") or "z"),
+                                      -(players[i].get("kills") or 0)))
+        label_of: dict[str, str] = {}
+        out_players = []
+        for n, i in enumerate(order):
+            p = players[i]
+            label = f"P{n + 1}"
+            label_of[str(p.get("steam_id"))] = label
+            redacted = bool(p.get("redacted"))
+            metrics = (p.get("metrics") or {}).get("all", {})
+            out_players.append({
+                "label": label,
+                "name": anon[i] if redacted else clean_name(p.get("name")),
+                "team": p.get("team"),
+                **{k: _num(p.get(k)) for k in SCORE_KEYS},
+                "metrics": {mid: [_num(x) for x in (vals if isinstance(vals, list) else [vals])]
+                            for mid, vals in metrics.items()},
+                "redacted": redacted,
+            })
+        out_rounds = [{k: _num(r.get(k)) if k != "win_reason" else r.get(k)
+                       for k in ROUND_KEYS} for r in rounds]
+        for r in out_rounds:
+            for k in ("winner_side", "ct_team", "plant_site", "ct_buy_type", "t_buy_type"):
+                r[k] = None if r[k] is None else str(r[k])
+        out_pr = []
+        for r in player_rounds:
+            label = label_of.get(str(r.get("steam_id")))
+            if label is None:
+                continue
+            out_pr.append({"label": label, **{k: _num(r.get(k)) for k in PLAYER_ROUND_KEYS}})
+        out_pr.sort(key=lambda r: (r["round_no"] or 0, r["label"]))
+        out_kills = None
+        if kills is not None:
+            out_kills = cls._kills(kills, label_of, round_ticks, match.get("tickrate"))
+        you = label_of.get(str(you_steam_id)) if you_steam_id else None
+        if you is not None and next(p for p in out_players if p["label"] == you)["redacted"]:
+            you = None
+        reg = {m["id"]: m for m in (registry if registry is not None else registry_public())}
+        return cls(match={k: _iso(_num(match.get(k)) if k != "played_at" else match.get(k))
+                          for k in MATCH_KEYS},
+                   players=out_players, rounds=out_rounds, player_rounds=out_pr,
+                   kills=out_kills, you=you, registry=reg)
+
+    @staticmethod
+    def _kills(kills: pd.DataFrame, label_of: dict[str, str], round_ticks: pd.DataFrame | None,
+               tickrate: Any) -> list[dict]:
+        df = kills
+        if "post_match" in df.columns:
+            df = df[~df["post_match"].astype(bool)]
+        start = {}
+        if round_ticks is not None and "freeze_end_tick" in round_ticks.columns:
+            start = dict(zip(round_ticks["round_no"].astype(int),
+                             round_ticks["freeze_end_tick"].astype(float)))
+        rate = float(tickrate or 64) or 64.0
+
+        def lab(v):
+            if v is None or (isinstance(v, float) and math.isnan(v)) or v is pd.NA:
+                return None
+            return label_of.get(str(v), "other")
+
+        out = []
+        for row in df.to_dict(orient="records"):
+            rn = int(row["round_no"])
+            t0 = start.get(rn)
+            out.append({
+                "round_no": rn,
+                "time_s": round((float(row["tick"]) - t0) / rate, 1) if t0 is not None else None,
+                "attacker": lab(row.get("attacker_id")),
+                "victim": lab(row.get("victim_id")),
+                "assister": lab(row.get("assister_id")),
+                "weapon": None if pd.isna(row.get("weapon")) else str(row.get("weapon")),
+                "attacker_side": None if pd.isna(row.get("attacker_side")) else str(row["attacker_side"]),
+                "victim_side": None if pd.isna(row.get("victim_side")) else str(row["victim_side"]),
+                "attacker_place": None if pd.isna(row.get("attacker_place")) else str(row["attacker_place"]),
+                "victim_place": None if pd.isna(row.get("victim_place")) else str(row["victim_place"]),
+                **{f: bool(row.get(f)) for f in KILL_FLAGS if f in row},
+            })
+        return out
+
+    @classmethod
+    def from_bundle(cls, bundle_dir, you_steam_id: str | None = None) -> MatchData:
+        """Eval set / CLI: the same rows finish_job would write, read from a local bundle."""
+        from iaserver.pipeline import rows
+        from iaserver.pipeline.bundle import read_bundle
+
+        b = read_bundle(bundle_dir, layers=("events", "derived"))
+        payload = rows.bundle_payload(b["manifest"], b["events"], b["derived"])
+        match = dict(payload["match"])
+        return cls.build(match, payload["players"], payload["rounds"], payload["player_rounds"],
+                         kills=b["events"].get("kills"), round_ticks=b["events"].get("rounds"),
+                         you_steam_id=you_steam_id)
+
+    @classmethod
+    def load(cls, db, reader, match: dict, you_steam_id: str | None = None) -> MatchData:
+        """API: rows from Postgres (api_role) + kills / round ticks from the events Parquet."""
+        from iaserver.api.routes.matches import _artifacts
+
+        mid = match["match_id"]
+        players = [dict(r) for r in db.execute(
+            "select steam_id, name, team, rounds_played, kills, deaths, assists, adr, kast_pct, "
+            "hs_pct, impact, metrics, redacted from match_players where match_id = %s "
+            "order by kills desc nulls last", (mid,)).fetchall()]
+        rounds = [dict(r) for r in db.execute(
+            "select * from rounds where match_id = %s order by round_no", (mid,)).fetchall()]
+        prs = [dict(r) for r in db.execute(
+            "select * from player_rounds where match_id = %s", (mid,)).fetchall()]
+        kills = ticks = None
+        events = _artifacts(db, match).get("events")
+        if events and reader is not None:
+            try:
+                kills = reader.read(match["dem_sha256"], events["r2_prefix"], "kills")
+                ticks = reader.read(match["dem_sha256"], events["r2_prefix"], "rounds")
+            except Exception:  # noqa: BLE001 - the coach works without the kill feed
+                kills = ticks = None
+        return cls.build(match, players, rounds, prs, kills=kills, round_ticks=ticks,
+                         you_steam_id=you_steam_id)
+
+    # -------------------------------------------------------------- helpers
+    def player(self, label: str) -> dict | None:
+        label = str(label or "").strip().upper()
+        return next((p for p in self.players if p["label"] == label), None)
+
+    def labels(self) -> list[str]:
+        return [p["label"] for p in self.players]
+
+    def metric_value(self, player: dict, metric_id: str) -> Any:
+        vals = player["metrics"].get(metric_id)
+        return vals[0] if vals else None
