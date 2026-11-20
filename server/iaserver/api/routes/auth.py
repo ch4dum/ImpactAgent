@@ -19,6 +19,20 @@ NONCE_COOKIE = "ia_openid_state"
 NEXT_COOKIE = "ia_openid_next"
 NONCE_TTL = 600
 
+# Local-development login (never available in production): the profile must be seeded first.
+DEV_STEAM_ID = "76561190000000099"
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
+
+
+def _is_local_request(request: Request) -> bool:
+    """The Host header must point at this machine (a proxy in front would not)."""
+    host = (request.headers.get("host") or "").split(":")[0].strip().lower()
+    if host not in LOOPBACK_HOSTS:
+        return False
+    peer = getattr(request.client, "host", "") or ""
+    # `testclient` is Starlette's in-process client (tests); a real server sees a loopback peer.
+    return peer in LOOPBACK_HOSTS or peer == "testclient"
+
 
 def _callback_url(settings: Settings) -> str:
     return settings.public_api_url.rstrip("/") + "/auth/steam/callback"
@@ -89,6 +103,26 @@ def steam_callback(request: Request, db=Depends(get_db)) -> RedirectResponse:
     response.delete_cookie(NEXT_COOKIE, path="/")
     set_session(response, user_id, settings)
     return response
+
+
+@router.post("/auth/dev-login")
+def dev_login(request: Request, response: Response, db=Depends(get_db)) -> dict:
+    """Simulated login for local development only (`ENV=development` + a loopback Host).
+
+    It signs in the pre-seeded dev profile (`scripts/seed_dev.py` creates it). In production this
+    is a 404, and a non-loopback host is a 404 as well — the UI hides the button but the API is
+    the real gate (review: tests/server/test_dev_login.py).
+    """
+    settings: Settings = request.app.state.settings
+    if settings.env.strip().lower() != "development" or not _is_local_request(request):
+        raise HTTPException(status_code=404, detail="not found")
+    row = db.execute("select user_id from profiles where steam_id = %s",
+                     (DEV_STEAM_ID,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=409,
+                            detail="dev profile is not seeded; run `python scripts/seed_dev.py`")
+    set_session(response, str(row["user_id"]), settings)
+    return {"ok": True, "steam_id": DEV_STEAM_ID, "dev_login": True}
 
 
 @router.post("/auth/logout")

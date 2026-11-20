@@ -89,6 +89,9 @@ class Settings(BaseSettings):
     # --- Misc -------------------------------------------------------------------------------
     admin_webhook_url: str = ""
     product_name: str = "ImpactAgent"
+    # `development` enables the local-only simulated login (`POST /auth/dev-login`); every other
+    # value keeps it disabled. Never set this in a public deployment.
+    env: str = "production"
 
     # --- AI coach (docs/design/coach.md §0, §6) --------------------------------------------
     gemini_api_key: SecretStr = SecretStr("")
