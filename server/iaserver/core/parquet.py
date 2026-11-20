@@ -21,7 +21,7 @@ from collections import OrderedDict
 import duckdb
 import pandas as pd
 
-from iaserver.core.r2 import R2Store
+from iaserver.core.r2 import R2Error, R2Store
 from iaserver.core.settings import Settings, get_settings
 
 CACHE_MAX = 32
@@ -150,9 +150,11 @@ class ParquetReader:
             meta = json.loads(self.store.get_bytes(f"{key}/meta.json").decode("utf-8"))
             url = self.store.url(f"{key}/round_*.parquet")
             df = self._cursor().execute(
-                f"select *, filename from read_parquet({_lit(url)}, filename=true)").fetch_df()
-        except (duckdb.Error, OSError, ValueError) as exc:
+                f"select * from read_parquet({_lit(url)}, filename=true)").fetch_df()
+        except (duckdb.Error, OSError, ValueError, R2Error) as exc:
             raise ParquetError(f"read replay {key}: {exc}") from exc
+        if "filename" not in df.columns:
+            raise ParquetError(f"read replay {key}: DuckDB returned no filename column")
         rounds: dict[int, pd.DataFrame] = {}
         for name, part in df.groupby("filename"):
             match = REPLAY_ROUND_RE.search(str(name))

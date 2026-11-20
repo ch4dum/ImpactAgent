@@ -31,11 +31,10 @@ def _f(value, digits: int = 4):
 
 
 def _labels(players: list[dict]) -> dict[str, str]:
-    """steam_id -> label, the same order `MatchData` uses (team a then b, kills desc)."""
-    order = sorted(range(len(players)),
-                   key=lambda i: (str(players[i].get("team") or "z"),
-                                  -(players[i].get("kills") or 0)))
-    return {str(players[i].get("steam_id")): f"P{n + 1}" for n, i in enumerate(order)}
+    """steam_id -> label, the same order the scoreboard uses (MatchData.label_map)."""
+    from iaserver.coach.data import MatchData
+
+    return MatchData.label_map(players)
 
 
 def _round_starts(round_ticks: pd.DataFrame | None) -> dict[int, float]:
@@ -95,15 +94,15 @@ def build_deaths(replay: dict | None, kills: pd.DataFrame | None,
             continue
         victim = str(victim)
         label = label_of.get(victim)
-        if label is None:            # a player the coach may not see, or not in this match
+        if label is None:            # an id outside this match (e.g. a pseudonym): no label
             continue
         rn = int(row["round_no"])
         frame = frames.get(rn)
         tick = int(row["tick"])
-        start = starts.get(rn, 0.0)
+        start = starts.get(rn)
         rec: dict = {
             "round_no": rn,
-            "time_s": _f((tick - start) / rate, 1),
+            "time_s": None if start is None else _f((tick - start) / rate, 1),
             "label": label,
             "side": None if pd.isna(row.get("victim_side")) else str(row["victim_side"]),
             "team": team_of.get(victim),
@@ -129,20 +128,25 @@ def build_deaths(replay: dict | None, kills: pd.DataFrame | None,
                 rec["coords"] = f"x={x:g} y={y:g} z={z:g}"
                 team = rec["team"]
                 teammates = []
+                unknown = False        # a redacted teammate: its team cannot be known here
                 for _, other in sample.iterrows():
                     sid = steam_of.get(int(other["player"]))
-                    if sid is None or sid == victim or int(other["alive"]) != 1:
+                    if sid is None or sid not in label_of:
+                        unknown = True        # a pseudonym after redaction: team unknowable
+                        continue
+                    if sid == victim or int(other["alive"]) != 1:
                         continue
                     if team_of.get(sid) != team:
                         continue
                     ox = float(other["x"]) * scale
                     oy = float(other["y"]) * scale
                     teammates.append((round(math.hypot(ox - x, oy - y), 1), label_of.get(sid)))
-                rec["teammates_alive"] = len(teammates)
-                if teammates:
-                    distance, mate = min(teammates, key=lambda t: t[0])
-                    rec["nearest_teammate"] = mate
-                    rec["nearest_distance"] = _f(distance, 1)
+                if not unknown:
+                    rec["teammates_alive"] = len(teammates)
+                    if teammates:
+                        distance, mate = min(teammates, key=lambda t: t[0])
+                        rec["nearest_teammate"] = mate
+                        rec["nearest_distance"] = _f(distance, 1)
         # --- who killed the victim, and did a teammate trade it inside a window?
         killer = row.get("attacker_id")
         if killer is not None and not (isinstance(killer, float) and math.isnan(killer)):
@@ -153,31 +157,48 @@ def build_deaths(replay: dict | None, kills: pd.DataFrame | None,
             if len(later):
                 first = later.sort_values("tick").iloc[0]
                 traveller = first.get("attacker_id")
-                traveller_label = (None if traveller is None
-                                   or (isinstance(traveller, float) and math.isnan(traveller))
-                                   else label_of.get(str(traveller)))
+                known = not (traveller is None
+                             or (isinstance(traveller, float) and math.isnan(traveller)))
+                traveller_label = label_of.get(str(traveller)) if known else None
                 rec["killer_death_in"] = _f((int(first["tick"]) - tick) / rate, 1)
                 rec["killer_killed_by"] = traveller_label
-                rec["killer_traded_by_teammate"] = (
-                    traveller_label is not None and team_of.get(str(traveller)) == rec["team"])
+                if known and team_of.get(str(traveller)) is not None:
+                    rec["killer_traded_by_teammate"] = (
+                        traveller_label is not None and team_of.get(str(traveller)) == rec["team"])
+                # an id that is not in this match (a pseudonym after redaction) stays None:
+                # "traded or not" cannot be decided, so it must not be counted as untraded
         out.append(rec)
     out.sort(key=lambda d: (d["round_no"], d["time_s"] if d["time_s"] is not None else 0.0))
     return out
 
 
-def traded(death: dict, window_s: float = TRADE_WINDOW_S) -> bool:
-    """A teammate of the victim killed the killer within `window_s` seconds of the death."""
+def traded_state(death: dict, window_s: float = TRADE_WINDOW_S) -> bool | None:
+    """True = traded inside the window · False = not traded · None = cannot be decided.
+
+    None happens when the killer's death (or the teammate who killed them) cannot be linked,
+    e.g. after a redaction rewrote the ids to pseudonyms: the death must not be counted as
+    untraded in that case.
+    """
+    if death.get("killer_traded_by_teammate") is None:
+        return None
     within = death.get("killer_death_in")
-    return bool(death.get("killer_traded_by_teammate") and within is not None
-                and within <= float(window_s))
+    if within is None:
+        return False            # the killer survived (known), so nobody traded the death
+    return bool(within <= float(window_s))
+
+
+def traded(death: dict, window_s: float = TRADE_WINDOW_S) -> bool:
+    """Backwards-friendly boolean: only a decided, traded death is True."""
+    return traded_state(death, window_s) is True
 
 
 def summarise(deaths: Iterable[dict], *, player: str, window_s: float = TRADE_WINDOW_S,
               max_events: int = 8) -> dict:
     """The compact answer of the `death_context` tool: counts, zones, worst deaths."""
     rows = [d for d in deaths if d.get("label") == player]
-    total = len(rows)
-    untraded = [d for d in rows if not traded(d, window_s)]
+    states = {id(d): traded_state(d, window_s) for d in rows}
+    decided = [d for d in rows if states[id(d)] is not None]
+    untraded = [d for d in decided if states[id(d)] is False]
     zones: dict[str, int] = {}
     for death in untraded:
         zone = death.get("place") or death.get("coords") or "unknown"
@@ -187,14 +208,18 @@ def summarise(deaths: Iterable[dict], *, player: str, window_s: float = TRADE_WI
     side = {}
     for name in ("CT", "T"):
         side_rows = [d for d in rows if d.get("side") == name]
-        side[name] = {"deaths": len(side_rows),
-                      "untraded": len([d for d in side_rows if not traded(d, window_s)])}
+        side[name] = {
+            "deaths": len(side_rows),
+            "untraded": len([d for d in side_rows if states[id(d)] is False]),
+            "unknown": len([d for d in side_rows if states[id(d)] is None]),
+        }
     return {
         "player": player,
         "trade_window_s": window_s,
-        "deaths": total,
+        "deaths": len(rows),
         "untraded": len(untraded),
-        "untraded_pct": _f(100.0 * len(untraded) / total, 1) if total else None,
+        "unknown": len(rows) - len(decided),
+        "untraded_pct": (_f(100.0 * len(untraded) / len(decided), 1) if decided else None),
         "sides": side,
         "untraded_zones": [{"zone": z, "untraded": n}
                            for z, n in sorted(zones.items(), key=lambda kv: -kv[1])[:5]],
@@ -203,8 +228,10 @@ def summarise(deaths: Iterable[dict], *, player: str, window_s: float = TRADE_WI
             or d.get("coords"), "side": d.get("side"), "nearest_teammate": d.get("nearest_teammate"),
             "nearest_distance": d.get("nearest_distance"),
             "teammates_alive": d.get("teammates_alive"), "killer": d.get("killer"),
-            "traded": traded(d, window_s), "delta_wp": d.get("delta_wp"),
+            "traded": states[id(d)], "delta_wp": d.get("delta_wp"),
         } for d in worst],
         "note": "distance is in game units (1 unit ~ 1.9 cm); traded = a teammate killed the "
-                "killer within the window; delta_wp = win-probability change of the death",
+                "killer within the window; traded = null means the ids cannot be linked (e.g. a "
+                "redacted player), so the death is not counted as untraded; delta_wp is the "
+                "win-probability change as a fraction of the round (x100 = percentage points)",
     }

@@ -211,6 +211,47 @@ def test_death_context_tool_over_the_api(coach_env, pg):
         assert p["steam_id"] not in seen
 
 
+def test_death_context_after_a_redacted_bundle(coach_env, pg, bundle_dir, tmp_path, settings):
+    """R140: with pseudonymised ids nothing is guessed; the hidden player's detail is refused."""
+    import shutil
+
+    from iaserver.coach.data import MatchData
+    from iaserver.pipeline.redact import pseudonym, redact_bundle
+
+    from .apibase import StubReader
+
+    env, payload, match_id = coach_env.env, coach_env.payload, coach_env.match_id
+    labels = MatchData.label_map(payload["players"])
+    target = payload["players"][1]
+    target_label = labels[target["steam_id"]]
+    assert target_label != "P1"
+    viewer = coach_env.users(payload["players"][0]["steam_id"])
+    _login(env, viewer)
+    copy = tmp_path / "redacted-bundle"
+    shutil.copytree(bundle_dir, copy)
+    salt = settings.redaction_salt.get_secret_value()
+    assert redact_bundle(copy, [target["steam_id"]], salt)
+    env.app.state.reader = StubReader(copy)
+    pg.execute("update match_players set redacted = true where match_id = %s and steam_id = %s",
+               (match_id, target["steam_id"]))
+    env.fake.turns = [
+        FakeTurn(tool_calls=[ToolCall("death_context", {"player": target_label}),
+                             ToolCall("death_context", {"player": "P1"})]),
+        FakeTurn(text=["ok"]),
+    ]
+    assert _events(_chat(env, match_id).text)[-1][0] == "done"
+    results = [json.loads(r.content) for m in env.fake.requests[-1]["messages"]
+               for r in m.tool_results]
+    hidden, teammate = results
+    assert "hidden player" in hidden["error"]
+    assert target["name"] not in env.fake.seen_text()
+    assert pseudonym(target["steam_id"], salt) not in env.fake.seen_text()
+    # the redacted teammate can no longer be located: null, never a guessed 0 / untraded
+    assert teammate["deaths"] >= 1
+    assert teammate["unknown"] >= 1
+    assert any(d["teammates_alive"] is None for d in teammate["worst_deaths"])
+
+
 def test_daily_quota(coach_env, pg):
     env, payload, match_id = coach_env.env, coach_env.payload, coach_env.match_id
     env.app.state.settings = env.settings.model_copy(update={"coach_messages_per_day": 2})

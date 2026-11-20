@@ -134,12 +134,35 @@ def test_summary_counts_zones_and_worst_deaths():
          "killer_traded_by_teammate": True, "delta_wp": None},
     ]
     out = death_mod.summarise(rows, player="P1", window_s=5.0)
-    assert out["deaths"] == 3 and out["untraded"] == 2
-    assert out["untraded_pct"] == 66.7
-    assert out["untraded_zones"][0] == {"zone": "Mid", "untraded": 1}
+    assert out["deaths"] == 3 and out["untraded"] == 1 and out["unknown"] == 1
+    assert out["untraded_pct"] == 50.0                   # 1 of the 2 decidable deaths
+    assert out["untraded_zones"][0] == {"zone": "B site", "untraded": 1}
     assert [d["round_no"] for d in out["worst_deaths"]] == [2, 1]   # biggest ΔWP loss first
-    assert out["sides"]["CT"] == {"deaths": 2, "untraded": 1}
-    assert [d["traded"] for d in out["worst_deaths"]] == [False, True]
+    assert out["sides"]["CT"] == {"deaths": 2, "untraded": 0, "unknown": 1}
+    assert out["sides"]["T"] == {"deaths": 1, "untraded": 1, "unknown": 0}
+    assert [d["traded"] for d in out["worst_deaths"]] == [None, True]
+
+
+def test_unknown_ids_are_null_not_counted_as_untraded():
+    """A redaction rewrites ids to pseudonyms: nothing may be guessed (review R140)."""
+    replay = _replay()
+    replay["meta"]["players"][1]["steam_id"] = "pseudo-teammate"
+    death = _p1(_build(replay=replay, kills=_kills(killer_death_tick=None)))
+    assert death["teammates_alive"] is None and death["nearest_teammate"] is None
+    assert death["nearest_distance"] is None
+    summary = death_mod.summarise([death], player="P1", window_s=5.0)
+    assert summary["deaths"] == 1 and summary["untraded"] == 0
+    assert summary["unknown"] == 1 and summary["untraded_pct"] is None
+    assert summary["worst_deaths"][0]["traded"] is None
+
+
+def test_unknown_trader_means_traded_is_unknown():
+    kills = _kills()
+    kills.loc[kills["victim_id"] == "s3", "attacker_id"] = "pseudo-trader"
+    death = _p1(_build(kills=kills))
+    assert death["killer_death_in"] == 4.0        # the killer did die, 4 s later
+    assert death["killer_traded_by_teammate"] is None
+    assert death_mod.traded_state(death, 5.0) is None
 
 
 needs_bundles = pytest.mark.skipif(not BUNDLES.is_dir() or not GOLDEN.is_dir(),

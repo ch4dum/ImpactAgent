@@ -9,6 +9,7 @@ from iaserver.coach import tools
 from iaserver.coach.data import MatchData
 
 THAI = re.compile(r"[\u0E00-\u0E7F]")
+LATIN = re.compile(r"[A-Za-z]")
 
 PERSONA = """You are {name}, a serious, no-nonsense coach for a tactical 5v5 shooter (the game of this demo). You review ONE match with the user.
 
@@ -39,7 +40,13 @@ def language_note(message: str) -> str:
     Thai earlier messages). This line names the language of the actual message and sits after the
     match data, where it carries the most weight (eval 2026-11-21).
     """
-    language = "Thai" if THAI.search(message or "") else "English"
+    if THAI.search(message or ""):
+        language = "Thai"
+    elif LATIN.search(message or ""):
+        language = "English"
+    else:                       # another script: do not force English on it
+        return ("The user's latest message is not in Thai or English. Write the whole answer in "
+                "the language of that message and do not mix languages.")
     return (f"The user's latest message is in {language}. Write the whole answer in {language}, "
             "even when player names or the data are in another language. Do not mix languages.")
 

@@ -55,6 +55,46 @@ def test_extension_and_magic_bytes(tmp_path):
         check_magic(bad, ".dem")
 
 
+def test_read_replay_matches_the_local_bundle(store, bundle_dir, settings):
+    """R141: the API's replay path (glob + filename over httpfs) returns the bundle's frames."""
+    from iaserver.pipeline.replay import read_replay
+
+    manifest = json.loads((bundle_dir / "manifest.json").read_text(encoding="utf-8"))
+    layer = manifest["layers"].get("replay")
+    if not layer:
+        pytest.skip("bundle has no replay layer")
+    sha = manifest["dem_sha256"]
+    store.upload_bundle(bundle_dir, sha)
+    reader = ParquetReader(store, settings)
+    try:
+        remote = reader.read_replay(sha, layer["prefix"])
+    finally:
+        reader.close()
+    local = read_replay(bundle_dir)
+    assert set(remote["rounds"]) == set(local["rounds"])
+    assert remote["meta"]["scale_xyz"] == local["meta"]["scale_xyz"]
+    for rn, frame in local["rounds"].items():
+        got = remote["rounds"][rn]
+        assert "filename" not in got.columns           # the glob helper column is dropped
+        assert list(got.columns) == list(frame.columns)
+        assert got["tick"].tolist() == frame["tick"].tolist()
+        assert got["player"].tolist() == frame["player"].tolist()
+        assert got["x"].tolist() == frame["x"].tolist()
+
+
+def test_read_replay_validates_the_path_and_wraps_errors(store, settings):
+    reader = ParquetReader(store, settings)
+    try:
+        with pytest.raises(ValueError):
+            reader.read_replay("not-a-sha", "replay/r2")
+        with pytest.raises(ValueError):
+            reader.read_replay("a" * 64, "events/p2")
+        with pytest.raises(ParquetError):          # missing objects become ParquetError
+            reader.read_replay("b" * 64, "replay/r2")
+    finally:
+        reader.close()
+
+
 def test_upload_and_download_bundle_roundtrip(store, bundle_dir, tmp_path):
     manifest = json.loads((bundle_dir / "manifest.json").read_text(encoding="utf-8"))
     dem_sha = manifest["dem_sha256"]

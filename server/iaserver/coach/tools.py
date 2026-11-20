@@ -136,6 +136,8 @@ def death_context(data: MatchData, player: str, trade_window_s: float = 5.0) -> 
     p = data.player(player)
     if p is None:
         return {"error": f"unknown player {player!r}", "players": data.labels()}
+    if p.get("redacted"):       # their ids were rewritten; do not report a wrong count of 0
+        return {"error": "the per-death detail is not available for a hidden player"}
     try:
         window = max(0.5, min(float(trade_window_s), 15.0))
     except (TypeError, ValueError):
