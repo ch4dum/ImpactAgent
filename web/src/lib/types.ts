@@ -117,3 +117,6 @@ export type WpResponse = {
 export type RatingPart = { part: string; category: string; sum: number; count: number };
 
 export type RatingBreakdown = { steam_id: string; parts: RatingPart[]; total: number };
+
+
+export type ChatHistoryItem = { role: "user" | "assistant"; text: string };

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
 import { useAuth } from "@/components/auth-provider";
+import { CoachPanel } from "@/components/coach/coach-panel";
 import { PlayerPanel } from "@/components/match/player-panel";
 import { RoundTimeline } from "@/components/match/round-timeline";
 import { Scoreboard } from "@/components/match/scoreboard";
@@ -196,6 +197,8 @@ export function MatchView({ matchId }: Props) {
           </section>
         </aside>
       </div>
+
+      <CoachPanel matchId={match.match_id} />
     </div>
   );
 }
