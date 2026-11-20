@@ -26,7 +26,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "server"))
 
-DEV_STEAM_ID = "76561190000000099"      # settings.dev_steam_id (override with --steam-id)
 DEV_NAME = "Dev Player"
 DEFAULT_DEMO = ROOT / "scripts" / "demos" / "003852158461294936246_0991785667.dem.bz2"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -44,28 +43,39 @@ def _local_only(conninfo: str) -> str:
 def ensure_dev_profile(db, steam_id: str, *, admin: bool) -> str:
     row = db.execute("select user_id from profiles where steam_id = %s", (steam_id,)).fetchone()
     if row is not None:
-        db.execute("update profiles set last_login_at = now(), is_admin = %s where user_id = %s",
+        # --admin can grant the flag but never silently take it away from an existing profile
+        db.execute("update profiles set last_login_at = now(), "
+                   "is_admin = profiles.is_admin or %s where user_id = %s",
                    (admin, row["user_id"]))
         return str(row["user_id"])
-    user_id = str(uuid.uuid4())
-    db.execute(
-        """insert into auth.users (id, instance_id, aud, role, email, encrypted_password,
-                                   email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
-                                   is_sso_user, is_anonymous, created_at, updated_at)
-           values (%s, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
-                   %s, '', now(), '{}'::jsonb, '{}'::jsonb, false, false, now(), now())""",
-        (user_id, f"dev-{steam_id}@example.invalid"),
-    )
+    email = f"dev-{steam_id}@example.invalid"
+    # a previous seed may have left the auth user without a profile (the old test deleted the
+    # profile directly); reuse that id instead of failing on the unique email
+    orphan = db.execute("select id from auth.users where email = %s", (email,)).fetchone()
+    user_id = str(orphan["id"]) if orphan is not None else str(uuid.uuid4())
+    if orphan is None:
+        db.execute(
+            """insert into auth.users (id, instance_id, aud, role, email, encrypted_password,
+                                       email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+                                       is_sso_user, is_anonymous, created_at, updated_at)
+               values (%s, '00000000-0000-0000-0000-000000000000', 'authenticated',
+                       'authenticated', %s, '', now(), '{}'::jsonb, '{}'::jsonb, false, false,
+                       now(), now())""",
+            (user_id, email),
+        )
     db.execute(
         """insert into profiles (user_id, steam_id, persona_name, is_admin, last_login_at)
-           values (%s, %s, %s, %s, now())""",
+           values (%s, %s, %s, %s, now())
+           on conflict (user_id) do update
+               set steam_id = excluded.steam_id, last_login_at = now(),
+                   is_admin = profiles.is_admin or excluded.is_admin""",
         (user_id, steam_id, DEV_NAME, admin),
     )
     print(f"created dev profile {DEV_NAME} ({steam_id})")
     return user_id
 
 
-def main(demo: Path, *, steam_id: str, admin: bool) -> int:
+def main(demo: Path, *, steam_id: str | None = None, admin: bool = False) -> int:
     import psycopg
     from psycopg.rows import dict_row
 
@@ -78,6 +88,7 @@ def main(demo: Path, *, steam_id: str, admin: bool) -> int:
         print(f"demo not found: {demo}")
         return 2
     settings = get_settings()
+    steam_id = steam_id or settings.dev_steam_id
     _local_only(settings.database_url_api.get_secret_value())
     _local_only(settings.database_url_worker.get_secret_value())
     if not settings.r2_account_id:
@@ -156,9 +167,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--demo", default=str(DEFAULT_DEMO))
-    parser.add_argument("--steam-id", default=None, help="dev steam id (default: settings.dev_steam_id)")
+    parser.add_argument("--steam-id", default=None,
+                        help="dev steam id; must equal the API settings.dev_steam_id "
+                             "(default: that setting)")
     parser.add_argument("--admin", action="store_true", help="make the dev profile an admin")
     args = parser.parse_args()
-    settings = get_settings()
-    raise SystemExit(main(Path(args.demo), steam_id=args.steam_id or settings.dev_steam_id,
-                          admin=args.admin))
+    raise SystemExit(main(Path(args.demo), steam_id=args.steam_id, admin=args.admin))

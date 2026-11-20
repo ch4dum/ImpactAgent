@@ -53,8 +53,10 @@ def test_finish_job_scoreboard_matches_compute_match_metrics(pg, bundle_dir):
     dem_sha = payload["match"]["dem_sha256"]
     user = dbutil.make_user(pg, STEAM_A)
     dbutil.drop_match(pg, dem_sha)
+    # pass the user explicitly: `make_job` otherwise falls back to "the only profile in the
+    # database", which a seeded dev profile (scripts/seed_dev.py) breaks (Part C)
     job_id = dbutil.make_job(pg, upload_key=f"incoming/{uuid.uuid4()}/upload.dem",
-                             declared_sha256=f"declared-{uuid.uuid4().hex}")
+                             declared_sha256=f"declared-{uuid.uuid4().hex}", user_id=user)
     try:
         result = _finish_as_worker(pg, job_id, payload)
         assert result["status"] == "done"

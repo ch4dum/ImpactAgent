@@ -85,7 +85,10 @@ def test_development_refuses_a_non_loopback_peer(app_env, pg):
 
 
 def test_development_needs_the_seeded_profile(app_env, pg):
-    pg.execute("delete from profiles where steam_id = %s", (TEST_DEV_STEAM,))
+    # a crashed earlier run could have left a profile (and its auth user) behind
+    row = pg.execute("select user_id from profiles where steam_id = %s", (TEST_DEV_STEAM,)).fetchone()
+    if row is not None:
+        dbutil.drop_user(pg, str(row["user_id"]))
     response = _client(app_env).post("/auth/dev-login", headers=DEV_HEADERS)
     assert response.status_code == 409
     assert "seed_dev" in response.json()["detail"]
