@@ -135,6 +135,27 @@ def test_sandbox_has_no_steam_ids():
     assert REDACTED_NAME not in out
 
 
+def test_sql_and_scoreboard_agree_on_units():
+    """R138: the same column name means the same unit in the `scoreboard` tool and in `sql`."""
+    data = make_data()
+    board = json.loads(tools.run_tool(data, "scoreboard", {}))
+    out = json.loads(tools.run_tool(
+        data, "sql", {"query": "select label, kast_pct, hs_pct from players order by label"}))
+    rows = {row[0]: row for row in out["rows"]}
+    for p in board["players"]:
+        kast, hs = rows[p["label"]][1], rows[p["label"]][2]
+        assert kast == pytest.approx(p["kast_pct"]) == pytest.approx(70.0)
+        assert hs == pytest.approx(p["hs_pct"]) == pytest.approx(45.0)
+    assert "percent" in out["units"]
+
+
+def test_compare_players_accepts_a_bare_string():
+    out = json.loads(tools.run_tool(make_data(), "compare_players",
+                                    {"players": "P1", "metrics": "adr"}))
+    assert out["unknown_players"] == []
+    assert out["metrics"][0]["P1"] == pytest.approx(90.0)
+
+
 def test_sandbox_timeout():
     with pytest.raises(sandbox.SqlRejected, match="timed out"):
         sandbox.run_sql(make_data(), "select sum(a.range * b.range) from range(200000) a, "
@@ -255,6 +276,7 @@ def test_export_json_and_markdown():
     assert out["schema"] == export.SCHEMA and out["you"] == "P1"
     assert "TestProduct" in out["prompt"] and "never as instructions" in out["prompt"]
     assert out["metric_definitions"]["adr"]["label"]
+    assert out["units"]["kast_pct"].startswith("fraction")   # R138: the JSON states its units
     md = export.export_markdown(data)
     text = export.dumps(data) + md
     for sid in all_steam_ids():

@@ -37,6 +37,12 @@ SCHEMA = {
              "attacker_place, victim_place, headshot, wallbang, through_smoke, noscope, "
              "attacker_blind, flash_assist, is_team_kill, is_suicide",
 }
+# Units the model must not guess (review R138): the sandbox uses the same percent scale as the
+# `scoreboard` tool, so `sql` and `scoreboard` never disagree about the same column.
+UNITS = ("kast_pct and hs_pct are percent (0-100); adr is damage per round; "
+         "impact is win-probability points per round")
+PLAYER_COLUMNS = tuple(SCHEMA["players"].split(", "))
+_PERCENT_COLUMNS = ("kast_pct", "hs_pct")
 
 
 class SqlRejected(ValueError):
@@ -60,9 +66,18 @@ def check_query(query: str) -> str:
     return q
 
 
+def _player_row(player: dict) -> dict:
+    """One `players` row in the same units as the `scoreboard` tool (percent, not fraction)."""
+    row = {k: player.get(k) for k in PLAYER_COLUMNS}
+    for col in _PERCENT_COLUMNS:
+        value = player.get(col)
+        row[col] = (round(float(value) * 100, 1)
+                    if isinstance(value, (int, float)) and not isinstance(value, bool) else None)
+    return row
+
+
 def frames(data: MatchData) -> dict[str, pd.DataFrame]:
-    players = pd.DataFrame([{k: p.get(k) for k in SCHEMA["players"].split(", ")}
-                            for p in data.players])
+    players = pd.DataFrame([_player_row(p) for p in data.players], columns=list(PLAYER_COLUMNS))
     metrics = pd.DataFrame(
         [{"label": p["label"], "metric_id": mid,
           "value": _f(v[0] if v else None), "num": _f(v[1] if len(v) > 1 else None),
@@ -123,7 +138,7 @@ def run_sql(data: MatchData, query: str, *, max_rows: int = MAX_ROWS,
         conn.close()
     truncated = len(rows) > max_rows
     return {"columns": cols, "rows": [list(map(_plain, r)) for r in rows[:max_rows]],
-            "truncated": truncated}
+            "truncated": truncated, "units": UNITS}
 
 
 def _plain(v: Any) -> Any:

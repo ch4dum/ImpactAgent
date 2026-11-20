@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from typing import Literal
 
@@ -18,6 +19,7 @@ from iaserver.coach.data import MatchData
 from iaserver.coach.llm import ProviderError, get_provider
 
 router = APIRouter(tags=["coach"])
+logger = logging.getLogger(__name__)
 
 
 class HistoryItem(BaseModel):
@@ -77,8 +79,15 @@ def chat(match_id: str, body: ChatIn, request: Request, user: dict = Depends(ses
                  "resets_at": exc.resets_at.isoformat() if exc.resets_at else None},
                 status_code=429)
         db.commit()
-        data = MatchData.load(db, request.app.state.reader, match,
-                              you_steam_id=user.get("steam_id"))
+        try:
+            data = MatchData.load(db, request.app.state.reader, match,
+                                  you_steam_id=user.get("steam_id"))
+        except Exception:  # noqa: BLE001 - the quota row must not stay `running` for 24 h
+            logger.exception("coach: MatchData.load failed after reserving usage %s", usage_id)
+            service.finish(db, usage_id,
+                           service.ChatOutcome(status="failed", error_code="internal_error"), 0)
+            db.commit()
+            raise HTTPException(status_code=500, detail="coach error") from None
     limits = service.ChatLimits(max_output_tokens=s.coach_max_output_tokens,
                                 timeout=s.coach_timeout_seconds,
                                 max_tool_rounds=s.coach_max_tool_rounds,
@@ -94,6 +103,7 @@ def chat(match_id: str, body: ChatIn, request: Request, user: dict = Depends(ses
                                                       outcome=outcome):
                 yield _sse(event, payload)
         except Exception:  # noqa: BLE001 - never leak internals to the client
+            logger.exception("coach: stream failed for usage %s", usage_id)
             outcome.status, outcome.error_code = "failed", "internal_error"
             yield _sse("error", {"code": "internal_error", "message": "coach error"})
         finally:

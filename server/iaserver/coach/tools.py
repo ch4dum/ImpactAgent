@@ -76,6 +76,11 @@ def player_metrics(data: MatchData, player: str, category: str | None = None) ->
 
 
 def compare_players(data: MatchData, players: list[str], metrics: list[str]) -> dict:
+    # the model sometimes sends one label as a bare string instead of a one-item list
+    if isinstance(players, str):
+        players = [players]
+    if isinstance(metrics, str):
+        metrics = [metrics]
     chosen = [data.player(x) for x in players[:10]]
     unknown = [x for x, p in zip(players, chosen) if p is None]
     rows = []
@@ -125,7 +130,7 @@ def sql(data: MatchData, query: str) -> dict:
     try:
         return sandbox.run_sql(data, query)
     except sandbox.SqlRejected as exc:
-        return {"error": str(exc), "schema": sandbox.SCHEMA}
+        return {"error": str(exc), "schema": sandbox.SCHEMA, "units": sandbox.UNITS}
 
 
 TOOLS: dict[str, tuple[Callable[..., dict], ToolSpec]] = {
@@ -162,7 +167,7 @@ TOOLS: dict[str, tuple[Callable[..., dict], ToolSpec]] = {
     "sql": (sql, ToolSpec(
         "sql", "Read-only DuckDB SQL over this match only. Tables: "
         + "; ".join(f"{t}({c})" for t, c in sandbox.SCHEMA.items())
-        + f". One SELECT, max {sandbox.MAX_ROWS} rows.",
+        + f". Units: {sandbox.UNITS}. One SELECT, max {sandbox.MAX_ROWS} rows.",
         {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]})),
 }
 
