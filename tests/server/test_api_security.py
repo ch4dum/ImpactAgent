@@ -15,7 +15,7 @@ from iaserver.core.settings import Settings
 from . import dbutil
 from .fakestore import FakeStore
 from .apibase import ADMIN_STEAM, CSRF, ORIGIN, STEAM, StubReader, login as _login, \
-    seed_match as _seed_match, user_row as _user
+    seed_match as _seed_match, steam_query as _steam_query, steam_state, user_row as _user
 
 pytestmark = pytest.mark.integration
 
@@ -47,13 +47,17 @@ def _mock_steam(monkeypatch, pg, steam_id=STEAM, found: str | None = None):
     monkeypatch.setattr(supabase_admin, "create_user", fake_create)
 
 
-def _callback(client, state="nonce-123", return_to=None):
+def _callback(client, state: str | None = None, return_to: str | None = None,
+              next_url: str | None = None):
+    # every callback needs the single-use nonce the login route stored for this client; the test
+    # client is plain http, so re-set the state cookie without the Secure flag
+    state = state or steam_state(client)
     client.cookies.set("ia_openid_state", state)
-    params = {"state": state,
-              "openid.return_to": return_to or
-              f"http://localhost:8000/auth/steam/callback?state={state}",
-              "openid.claimed_id": f"https://steamcommunity.com/openid/id/{STEAM}"}
-    return client.get("/auth/steam/callback", params=params, follow_redirects=False)
+    if next_url is not None:
+        client.cookies.set("ia_openid_next", next_url)
+    return client.get("/auth/steam/callback",
+                      params=_steam_query(state, return_to=return_to),
+                      follow_redirects=False)
 
 
 def test_create_app_refuses_a_weak_session_secret(settings, pg, bundle_dir):
@@ -101,10 +105,9 @@ def test_callback_rejects_state_and_return_to_mismatch(settings, pg, bundle_dir,
                 "openid.return_to": "http://localhost:8000/auth/steam/callback?state=wrong"})
             assert bad_state.status_code == 400
 
-            client.cookies.set("ia_openid_state", "nonce-1")
-            mismatch = client.get("/auth/steam/callback", params={
-                "state": "nonce-1",
-                "openid.return_to": "http://localhost:8000/auth/steam/callback?state=other"})
+            state = steam_state(client)
+            mismatch = client.get("/auth/steam/callback", params=_steam_query(
+                state, return_to="http://localhost:8000/auth/steam/callback?state=other"))
             assert mismatch.status_code == 400
     finally:
         pool.close()
@@ -115,13 +118,11 @@ def test_open_redirect_is_replaced_by_the_default_origin(settings, pg, bundle_di
     _mock_steam(monkeypatch, pg)
     try:
         with TestClient(app) as client:
-            client.cookies.set("ia_openid_next", "https://evil.example/steal")
-            resp = _callback(client)
+            resp = _callback(client, next_url="https://evil.example/steal")
             assert resp.status_code in (302, 307)
             assert resp.headers["location"].startswith(ORIGIN)
 
-            client.cookies.set("ia_openid_next", f"{ORIGIN}/matches/1")
-            ok = _callback(client, state="nonce-2")
+            ok = _callback(client, next_url=f"{ORIGIN}/matches/1")
             assert ok.headers["location"] == f"{ORIGIN}/matches/1"
     finally:
         pool.close()

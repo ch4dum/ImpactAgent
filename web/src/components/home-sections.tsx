@@ -1,6 +1,8 @@
 import Image from "next/image";
 import Link from "next/link";
 
+import { SteamSignIn } from "@/components/steam-sign-in";
+
 type Section = {
   id: string;
   title: string;
@@ -114,7 +116,8 @@ export function HomeSections() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <Link href="/upload" className="btn-primary">
+            <SteamSignIn />
+            <Link href="/upload" className="btn-line">
               Upload a demo
             </Link>
             <Link href="#sample" className="btn-line">

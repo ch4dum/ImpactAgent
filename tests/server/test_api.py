@@ -16,7 +16,7 @@ from iaserver.api import steam, supabase_admin
 
 from . import dbutil
 from .apibase import ADMIN_STEAM, CSRF, ORIGIN, STEAM, login as _login, \
-    seed_match as _seed_match, user_row as _user
+    seed_match as _seed_match, steam_query, steam_state, user_row as _user
 
 pytestmark = pytest.mark.integration
 
@@ -220,13 +220,10 @@ def test_steam_login_uses_a_mocked_openid_check(app_env, pg, monkeypatch):
     pg.execute("delete from profiles where steam_id = %s", (STEAM,))
 
     client = app_env.client
-    state = "nonce-123"
-    client.cookies.set("ia_openid_state", state)
+    state = steam_state(client)
     # §8: return_to must be exactly the URL the server would have sent
-    params = {"state": state,
-              "openid.return_to": f"http://localhost:8000/auth/steam/callback?state={state}",
-              "openid.claimed_id": f"https://steamcommunity.com/openid/id/{STEAM}"}
-    resp = client.get("/auth/steam/callback", params=params, follow_redirects=False)
+    resp = client.get("/auth/steam/callback", params=steam_query(state),
+                      follow_redirects=False)
     assert resp.status_code in (302, 307), resp.text
     token = resp.cookies.get("ia_session") or client.cookies.get("ia_session")
     assert token

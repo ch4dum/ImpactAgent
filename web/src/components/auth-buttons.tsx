@@ -77,7 +77,8 @@ export function AuthButtons({ showDev = true }: { showDev?: boolean }) {
         </button>
       )}
       <button type="button" onClick={steamLogin} className="btn-line !px-3.5 !py-1.5 text-[13px]">
-        Sign in
+        <span className="hidden sm:inline">Sign in with Steam</span>
+        <span className="sm:hidden">Sign in</span>
       </button>
       {error && (
         <span className="absolute right-0 top-10 z-50 max-w-56 rounded border border-bad/40 bg-paper px-3 py-2 text-[12px] text-bad">

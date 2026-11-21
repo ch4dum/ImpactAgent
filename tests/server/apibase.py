@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import urllib.parse
 import uuid
 
 import pandas as pd
@@ -36,6 +37,31 @@ class StubReader:
 
     def close(self):
         pass
+
+
+def steam_state(client) -> str:
+    """Start the Steam flow: the API stores the one-time nonce and sets the state cookie."""
+    response = client.get("/auth/steam/login", follow_redirects=False)
+    location = response.headers["location"]
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(location).query)
+    return_to = query["openid.return_to"][0]
+    return urllib.parse.parse_qs(urllib.parse.urlsplit(return_to).query)["state"][0]
+
+
+def steam_query(state: str, *, claimed_id: str | None = None,
+                return_to: str | None = None) -> dict[str, str]:
+    """The OpenID 2.0 id_res fields Steam posts back to the callback."""
+    claimed = claimed_id or f"https://steamcommunity.com/openid/id/{STEAM}"
+    return {
+        "state": state,
+        "openid.ns": "http://specs.openid.net/auth/2.0",
+        "openid.mode": "id_res",
+        "openid.op_endpoint": "https://steamcommunity.com/openid/login",
+        "openid.return_to": return_to or
+        f"http://localhost:8000/auth/steam/callback?state={state}",
+        "openid.claimed_id": claimed,
+        "openid.identity": claimed,
+    }
 
 
 def login(target, user: dict) -> None:

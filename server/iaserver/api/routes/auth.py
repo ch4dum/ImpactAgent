@@ -61,14 +61,26 @@ def _safe_next(next_url: str | None, settings: Settings) -> str:
 
 
 @router.get("/auth/steam/login")
-def steam_login(request: Request, next: str = Query(default="")) -> RedirectResponse:
+def steam_login(request: Request, next: str = Query(default=""),
+                db=Depends(get_db)) -> RedirectResponse:
     settings: Settings = request.app.state.settings
     nonce = secrets.token_urlsafe(24)
+    # The nonce is single-use on the server too (docs/design/auth-steam.md): the cookie binds it
+    # to this browser, the row stops a replayed callback even with the same cookie.
+    db.execute("delete from steam_login_nonces where expires_at < now()")
+    db.execute(
+        "insert into steam_login_nonces (nonce, expires_at) "
+        "values (%s, now() + interval '10 minutes')", (nonce,))
     url = steam.login_url(_expected_return_to(settings, nonce), settings.steam_realm)
     response = RedirectResponse(url)
-    for name, value in ((NONCE_COOKIE, nonce), (NEXT_COOKIE, next or "")):
-        response.set_cookie(name, value, max_age=NONCE_TTL, httponly=True,
+    response.set_cookie(NONCE_COOKIE, nonce, max_age=NONCE_TTL, httponly=True,
+                        secure=settings.cookie_secure, samesite="lax", path="/")
+    # Only carry a next target when there is one: an empty cookie would shadow a valid one.
+    if next:
+        response.set_cookie(NEXT_COOKIE, next, max_age=NONCE_TTL, httponly=True,
                             secure=settings.cookie_secure, samesite="lax", path="/")
+    else:
+        response.delete_cookie(NEXT_COOKIE, path="/")
     return response
 
 
@@ -80,13 +92,23 @@ def steam_callback(request: Request, db=Depends(get_db)) -> RedirectResponse:
     expected = request.cookies.get(NONCE_COOKIE, "")
     if not state or not expected or not secrets.compare_digest(state, expected):
         raise HTTPException(status_code=400, detail="openid state mismatch")
-    # §8: the return_to must be exactly the one this server sent.
+    # Consume the nonce before doing anything else: a second callback with the same state fails
+    # even when the attacker kept the cookie. A rejected return_to / Steam check burns it, so the
+    # user simply starts the login again.
+    used = db.execute(
+        "delete from steam_login_nonces where nonce = %s and expires_at > now() "
+        "returning nonce", (expected,)).fetchone()
+    if used is None:
+        raise HTTPException(status_code=400, detail="openid state expired or already used")
+    # §8: the return_to must be exactly the one this server sent (and lies under STEAM_REALM).
     if not secrets.compare_digest(query.get("openid.return_to", ""),
                                   _expected_return_to(settings, expected)):
         raise HTTPException(status_code=400, detail="openid return_to mismatch")
 
-    steam_id = steam.verify_openid(query)
-    summary = steam.player_summary(steam_id, settings.steam_api_key.get_secret_value())
+    transport = getattr(request.app.state, "steam_transport", None)
+    steam_id = steam.verify_openid(query, transport=transport)
+    summary = steam.player_summary(steam_id, settings.steam_api_key.get_secret_value(),
+                                   transport=transport)
 
     # §8: find the auth user first, create only when it does not exist (review R69).
     row = db.execute("select user_id from profiles where steam_id = %s", (steam_id,)).fetchone()

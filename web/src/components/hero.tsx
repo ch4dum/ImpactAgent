@@ -1,11 +1,11 @@
 import Link from "next/link";
 
 import { LandingSample } from "@/components/landing-sample";
+import { SteamSignIn } from "@/components/steam-sign-in";
 
 /**
- * Public landing hero (next-phase §A): one short sentence, one primary action and, right below,
- * a real match that opens without an account. The primary button becomes "Sign in with Steam"
- * once the flow lands; Upload stays available as the secondary action.
+ * Public landing hero (next-phase §A): one short sentence, the Steam sign-in as the primary
+ * action, and a real match that opens without an account right below it.
  */
 export function Hero() {
   return (
@@ -16,14 +16,12 @@ export function Hero() {
 
       <div className="mt-7 flex flex-col gap-6 border-b border-line pb-8 sm:flex-row sm:items-end sm:justify-between">
         <p className="max-w-[46ch] text-[18px] leading-relaxed text-muted sm:text-[19px]">
-          Upload one demo. See the three things that decided your match, then ask why.
+          Sign in with Steam, upload one demo, and see the three things that decided your match.
         </p>
         <div className="flex shrink-0 flex-wrap items-center gap-3">
-          <Link href="/upload" className="btn-primary">
+          <SteamSignIn />
+          <Link href="/upload" className="btn-line">
             Upload a demo
-          </Link>
-          <Link href="#how" className="btn-line">
-            See what you get
           </Link>
         </div>
       </div>

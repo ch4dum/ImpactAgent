@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -24,7 +25,8 @@ MUTATING = ("POST", "PUT", "PATCH", "DELETE")
 
 def create_app(settings: Settings | None = None, *, pool: ConnectionPool | None = None,
                store: R2Store | None = None, reader: ParquetReader | None = None,
-               coach_provider_factory=None) -> FastAPI:
+               coach_provider_factory=None,
+               steam_transport: httpx.BaseTransport | None = None) -> FastAPI:
     s = settings or get_settings()
     # Refuse to start with a weak / missing signing key (review R63).
     s.require_session_secret()
@@ -59,6 +61,8 @@ def create_app(settings: Settings | None = None, *, pool: ConnectionPool | None 
     app.state.reader = reader
     # tests inject a FakeProvider factory; None = get_provider(settings) per request
     app.state.coach_provider_factory = coach_provider_factory
+    # tests inject a MockTransport so the real Steam verification code runs without the network
+    app.state.steam_transport = steam_transport
     app.state.limiter = limiter
     app.state.upload_limiter = upload_limiter
     app.state.sample_coach_limiter = sample_coach_limiter
