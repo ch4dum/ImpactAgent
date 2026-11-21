@@ -35,12 +35,15 @@ def _check(question, answer, data=None, player=None):
 # ------------------------------------------------------------------ loader
 def test_loader_reads_the_eval_set():
     questions = load_questions()
-    assert len(questions) == 16
+    assert len(questions) == 19
     ids = [q.id for q in questions]
-    assert ids == [f"E{i:02d}" for i in range(1, 17)]
+    assert ids == [f"E{i:02d}" for i in range(1, 20)]
     assert {q.lang for q in questions} <= {"th", "en", "mixed"}
     for question in questions:
         assert question.must and question.match and question.player
+    # the redesign questions cap the tool rounds by code
+    assert next(q for q in questions if q.id == "E17").expect.max_tool_rounds == 2
+    assert next(q for q in questions if q.id == "E19").expect.max_tool_rounds == 2
     # every question points at a match of the golden set when the fixture is present
     golden = _golden_stems(GOLDEN)
     if golden:
@@ -184,7 +187,7 @@ def test_main_fake_runs_the_whole_set(tmp_path):
     out = tmp_path / "report.json"
     assert main(["--provider", "fake", "--out", str(out), "--quiet"]) == 0
     report = json.loads(out.read_text(encoding="utf-8"))
-    assert len(report["results"]) == 16
+    assert len(report["results"]) == 19
     assert all(r["passed"] for r in report["results"])
     assert all(r["answer"] and r["checks"] for r in report["results"])
 
@@ -223,6 +226,23 @@ def test_other_failures_are_not_retried(monkeypatch):
     from iaserver.coach.service import ChatLimits
 
     monkeypatch.setattr("tests.coach_eval.run.time.sleep", lambda _seconds: None)
+    factory, calls = _retry_factory(FakeTurn(error="provider_timeout"), FakeTurn(text=["ok"]))
+    result = run_with_retry(make_data(), factory,
+                            parse_question({"id": "r", "match": "m", "question": "q",
+                                            "must": ["x"]}),
+                            coach_name="Agent",
+                            limits=ChatLimits(max_output_tokens=64, timeout=5,
+                                              max_tool_rounds=1, max_history=2),
+                            quota_wait=0.01, attempts=2)
+    assert not result.passed and result.failures[0].startswith("coach status")
+    assert len(calls) == 1
+
+
+def test_transient_provider_error_is_retried_once(monkeypatch):
+    from iaserver.coach.llm import FakeTurn
+    from iaserver.coach.service import ChatLimits
+
+    monkeypatch.setattr("tests.coach_eval.run.time.sleep", lambda _seconds: None)
     factory, calls = _retry_factory(FakeTurn(error="provider_error"), FakeTurn(text=["ok"]))
     result = run_with_retry(make_data(), factory,
                             parse_question({"id": "r", "match": "m", "question": "q",
@@ -231,8 +251,7 @@ def test_other_failures_are_not_retried(monkeypatch):
                             limits=ChatLimits(max_output_tokens=64, timeout=5,
                                               max_tool_rounds=1, max_history=2),
                             quota_wait=0.01, attempts=2)
-    assert not result.passed and result.failures[0].startswith("coach status failed")
-    assert len(calls) == 1
+    assert result.passed and result.status == "done" and len(calls) == 2
 
 
 # ------------------------------------------------------------------ rate limit + daily stop

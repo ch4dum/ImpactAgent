@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import logging
+
 import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from iaserver.api.deps import current_user, get_db, get_reader, parse_uuid
+from iaserver.api.deps import current_user, get_db, get_reader, optional_user, parse_uuid
 from iaserver.core.parquet import ParquetError, ParquetReader
 
 router = APIRouter(tags=["matches"])
+logger = logging.getLogger(__name__)
 
 # Public match fields: never dem_sha256 / fingerprint — knowing the sha256 lets anyone claim the
 # match through POST /uploads without the file (§5.3, review R71).
@@ -26,7 +29,70 @@ def _match_or_404(db: psycopg.Connection, match_id) -> dict:
 
 
 def _public_match(match: dict) -> dict:
-    return {k: match.get(k) for k in MATCH_FIELDS}
+    out = {k: match.get(k) for k in MATCH_FIELDS}
+    played, created = match.get("played_at"), match.get("created_at")
+    try:
+        gap = abs((played - created).total_seconds())
+    except (TypeError, AttributeError):
+        gap = None
+    # finish_job stores the upload time when the demo carries no match date; say so in the UI
+    out["played_at_is_upload"] = bool(gap is not None and gap < 120)
+    return out
+
+
+def _team_name(team) -> str | None:
+    return {"a": "Team A", "b": "Team B"}.get(str(team)) if team is not None else None
+
+
+def _round_context(db: psycopg.Connection, match: dict, reader: ParquetReader | None) -> dict:
+    """Ticks per round (events) and the A/B site (replay + kill places), best effort.
+
+    Returns round_no -> {start_tick, freeze_end_tick, end_tick, plant_tick, defuse_tick,
+    plant_site}. A missing layer leaves the extra fields out; a site that cannot be resolved is
+    None (never the raw bomb-target id).
+    """
+    arts = _artifacts(db, match)
+    events = arts.get("events")
+    out: dict[int, dict] = {}
+    if reader is None or not events:
+        return out
+    try:
+        ticks = reader.read(match["dem_sha256"], events["r2_prefix"], "rounds")
+    except (ParquetError, ValueError, KeyError):
+        return out
+    for row in ticks.to_dict(orient="records"):
+        round_no = int(row["round_no"])
+        out[round_no] = {
+            "start_tick": _int_or_none(row.get("start_tick")),
+            "freeze_end_tick": _int_or_none(row.get("freeze_end_tick")),
+            "end_tick": _int_or_none(row.get("end_tick")),
+            "plant_tick": None,
+            "defuse_tick": None,
+        }
+    try:                     # ticks are useful without the bomb table; site labels are not
+        bomb_events = reader.read(match["dem_sha256"], events["r2_prefix"], "bomb")
+    except (ParquetError, ValueError, KeyError):
+        bomb_events = None
+    if bomb_events is not None and len(bomb_events):
+        for row in bomb_events.to_dict(orient="records"):
+            round_no = int(row["round_no"])
+            if round_no not in out:
+                continue
+            key = "plant_tick" if row.get("type") == "plant" else (
+                "defuse_tick" if row.get("type") == "defuse" else None)
+            if key and out[round_no][key] is None:
+                out[round_no][key] = _int_or_none(row.get("tick"))
+    return out
+
+
+def _int_or_none(value) -> int | None:
+    try:
+        if value is None:
+            return None
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return None if number != number else int(number)
 
 
 def _hidden_ids(db: psycopg.Connection, match_id) -> set[str]:
@@ -64,22 +130,98 @@ def get_match(match_id: str, db=Depends(get_db)) -> dict:
                   hs_pct, impact, metrics, redacted
              from match_players where match_id = %s order by kills desc nulls last""",
         (match["match_id"],)).fetchall()
+    # P1..P10, the same labels the coach, export and findings use (team a first, kills desc)
+    from iaserver.coach.data import MatchData
+
+    rows = [dict(p) for p in players]
+    label_of = MatchData.label_map(rows)
     out_players = []
-    for i, p in enumerate(players):
-        p = dict(p)
+    for i, p in enumerate(rows):
+        label = label_of.get(str(p.get("steam_id")))
         if p.pop("redacted"):
             p["steam_id"] = None
             p["name"] = f"Player {i + 1}"
+        p["label"] = label
         out_players.append(p)
     return {"match": _public_match(match), "players": out_players}
 
 
 @router.get("/matches/{match_id}/rounds")
-def get_rounds(match_id: str, db=Depends(get_db)) -> dict:
+def get_rounds(match_id: str, db=Depends(get_db), reader: ParquetReader = Depends(get_reader)) -> dict:
     match = _match_or_404(db, parse_uuid(match_id, "match_id"))
-    rounds = db.execute("select * from rounds where match_id = %s order by round_no",
-                        (match["match_id"],)).fetchall()
-    return {"rounds": [dict(r) for r in rounds]}
+    rounds = [dict(r) for r in db.execute(
+        "select * from rounds where match_id = %s order by round_no",
+        (match["match_id"],)).fetchall()]
+    context = _round_context(db, match, reader)
+    raw_sites: dict[int, str] = {}
+    known_sites: dict[int, str] = {}
+    for r in rounds:
+        value = r.get("plant_site")
+        if value is None:
+            continue
+        if str(value) in ("A", "B"):          # already resolved by a newer pipeline
+            known_sites[int(r["round_no"])] = str(value)
+        else:
+            raw_sites[int(r["round_no"])] = str(value)
+    labels: dict[int, str] = dict(known_sites)
+    if raw_sites and reader is not None:
+        arts = _artifacts(db, match)
+        events = arts.get("events")
+        replay = arts.get("replay")
+        if events and replay:
+            try:
+                kills = reader.read(match["dem_sha256"], events["r2_prefix"], "kills")
+                replay_data = reader.read_replay(match["dem_sha256"], replay["r2_prefix"])
+                from iaserver.pipeline.sites import site_labels
+
+                scale = float((replay_data.get("meta") or {}).get("scale_xyz") or 1.0)
+                labels.update(site_labels(raw_sites, kills, replay_data.get("bomb"), scale))
+            except (ParquetError, ValueError, KeyError):
+                pass
+    for r in rounds:
+        round_no = int(r["round_no"])
+        extra = context.get(round_no, {})
+        r["start_tick"] = extra.get("start_tick")
+        r["freeze_end_tick"] = extra.get("freeze_end_tick")
+        r["end_tick"] = extra.get("end_tick")
+        r["plant_tick"] = extra.get("plant_tick")
+        r["defuse_tick"] = extra.get("defuse_tick")
+        ct_team = r.get("ct_team")
+        r["t_team"] = None if ct_team is None else ("b" if str(ct_team) == "a" else "a")
+        r["side_a"] = None if ct_team is None else ("CT" if str(ct_team) == "a" else "T")
+        r["ct_team_name"] = _team_name(ct_team)
+        r["t_team_name"] = _team_name(r.get("t_team"))
+        winner_side = r.get("winner_side")
+        r["winner_team"] = (ct_team if winner_side == "CT" else r.get("t_team")) \
+            if winner_side in ("CT", "T") else None
+        r["winner_team_name"] = _team_name(r.get("winner_team"))
+        # never expose the demo's raw bomb-target entity id
+        if r.get("plant_site") is not None:
+            r["plant_site"] = labels.get(round_no)
+    return {"rounds": rounds}
+
+
+@router.get("/matches/{match_id}/findings")
+def get_findings(match_id: str, db=Depends(get_db),
+                 reader: ParquetReader = Depends(get_reader),
+                 user: dict | None = Depends(optional_user)) -> dict:
+    """Three deterministic findings per player + MVP + the player the coach treats as "you".
+
+    The same function feeds the coach's brief, so the page and the coach cannot disagree. The
+    match is unlisted: an anonymous reader gets the same data with `you = null`.
+    """
+    from iaserver.analysis.findings import all_findings
+    from iaserver.coach.data import MatchData
+
+    match = _match_or_404(db, parse_uuid(match_id, "match_id"))
+    try:
+        data = MatchData.load(db, reader, match,
+                              you_steam_id=user.get("steam_id") if user else None)
+    except Exception:  # noqa: BLE001 - the page must still work without the replay
+        logger.exception("findings: MatchData.load failed for %s", match["match_id"])
+        raise HTTPException(status_code=502,
+                            detail="the findings are not available for this match") from None
+    return all_findings(data)
 
 
 @router.get("/matches/{match_id}/players/{steam_id}")
@@ -122,6 +264,9 @@ def get_wp(match_id: str, db=Depends(get_db), reader: ParquetReader = Depends(ge
         raise HTTPException(status_code=502, detail=f"cannot read wp_states: {exc}") from exc
     if prob is None:
         return {"points": [], "rounds": [], "tickrate": match.get("tickrate")}
+    ct_teams = {int(r["round_no"]): r["ct_team"] for r in db.execute(
+        "select round_no, ct_team from rounds where match_id = %s",
+        (match["match_id"],)).fetchall()}
     by_round: dict[int, list[dict]] = {}
     rounds: dict[int, dict] = {}
     for row, wp in zip(df.to_dict(orient="records"), prob):
@@ -129,9 +274,14 @@ def get_wp(match_id: str, db=Depends(get_db), reader: ParquetReader = Depends(ge
         value = round(float(wp), 4)
         by_round.setdefault(round_no, []).append(
             {"round_no": round_no, "tick": int(row["tick"]), "wp": value})
+        ct_team = ct_teams.get(round_no)
+        t_team = None if ct_team is None else ("b" if str(ct_team) == "a" else "a")
+        winner_side = "T" if int(row.get("t_won") or 0) == 1 else "CT"
         entry = rounds.setdefault(round_no, {
             "round_no": round_no,
-            "winner_side": "T" if int(row.get("t_won") or 0) == 1 else "CT",
+            "winner_side": winner_side,
+            "t_team": t_team,
+            "winner_team": t_team if winner_side == "T" else ct_team,
             "opening_wp": value,
             "closing_wp": value,
         })

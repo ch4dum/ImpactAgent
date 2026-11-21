@@ -7,9 +7,10 @@
 
 Free tier: provider calls are spaced by `--rpm` (default 15 = the limit of the configured model;
 one question with tool calls costs 2-4 calls). A per-minute 429 is retried once after
-`--retry-quota` seconds; an **429 for the daily quota stops the whole run** (exit 2, the remaining
-questions are reported as "not run") — never retried in a loop. `--max-output-tokens` and
-`--thinking-budget` override the two budgets separately.
+`--retry-quota` seconds; a transient `provider_error` is retried once after 2 s; an **429 for the
+daily quota stops the whole run** (exit 2, the remaining questions are reported as "not run") —
+never retried in a loop. `--max-output-tokens` and `--thinking-budget` override the two budgets
+separately.
 
 Fixtures are the matches of the golden set (`data/golden/<sha>/meta.json`); the match data itself
 is read from `data/bundles/<stem>/` (no DB, no R2). Every `must` / `must_not` criterion is printed
@@ -200,6 +201,14 @@ def run_question(data, provider, question, *, coach_name: str, limits) -> Result
     answer = "".join(parts).strip()
     player = data.player(question.player) if question.player else None
     failures, checks = check_answer(question, answer, data, player)
+    if question.expect.max_tool_rounds:
+        ok = outcome.tool_rounds <= question.expect.max_tool_rounds
+        checks.append({"check": "max_tool_rounds", "ok": ok,
+                       "detail": "" if ok else (f"{outcome.tool_rounds} tool rounds, "
+                                                f"limit {question.expect.max_tool_rounds}")})
+        if not ok:
+            failures.append(f"max_tool_rounds: {outcome.tool_rounds} > "
+                            f"{question.expect.max_tool_rounds}")
     if outcome.status != "done":
         failures.insert(0, f"coach status {outcome.status}"
                            + (f" ({outcome.error_code})" if outcome.error_code else ""))
@@ -263,17 +272,29 @@ def _quota_failed(result: Result) -> bool:
     return False
 
 
+def _transient(result: Result) -> bool:
+    """A 5xx / network provider error: one retry, never a loop (the free tier is flaky)."""
+    return result.status == "failed" and any("(provider_error)" in failure
+                                              for failure in result.failures)
+
+
 def run_with_retry(data, provider_factory, question, *, coach_name, limits, quota_wait: float = 0,
                    attempts: int = 2) -> Result:
-    """Run one question; retry after `quota_wait` seconds when the free tier says 429."""
+    """Run one question; retry a per-minute 429 or one transient provider error."""
     result = None
     for attempt in range(max(1, attempts)):
         result = run_question(data, provider_factory(), question, coach_name=coach_name,
                               limits=limits)
-        if not _quota_failed(result) or attempt == max(1, attempts) - 1 or quota_wait <= 0:
+        if attempt == max(1, attempts) - 1:
             return result
-        print(f"  ... provider_quota on {question.id}; waiting {quota_wait:g}s before retry")
-        time.sleep(quota_wait)
+        if _quota_failed(result) and quota_wait > 0:
+            wait = quota_wait
+        elif _transient(result):
+            wait = 2.0
+        else:
+            return result
+        print(f"  ... retrying {question.id} after {wait:g}s ({result.failures[0]})")
+        time.sleep(wait)
     return result
 
 

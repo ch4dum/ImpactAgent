@@ -22,6 +22,16 @@ from iaserver.coach.llm import (Finish, LLMProvider, Message, ProviderError, Tex
 MAX_MESSAGE_CHARS = 2000
 MAX_HISTORY_CHARS = 4000
 
+FINAL_NUDGE = (
+    "The tool budget is used. Answer now from the data you already have, in the user's language. "
+    "Lead with the one or two problems, ordered by win-probability impact. If something is still "
+    "missing, add one short sentence saying what you could not check. Do not call tools."
+)
+CAP_FALLBACK = (
+    "I used my analysis budget on this question before I could finish it. Ask about one round, "
+    "one death or one buy and I can answer that directly."
+)
+
 
 @dataclass
 class ChatLimits:
@@ -38,6 +48,7 @@ class ChatOutcome:
     input_tokens: int = 0
     output_tokens: int = 0
     tool_calls: int = 0
+    tool_rounds: int = 0             # provider turns with at least one tool call
     error_code: str | None = None
 
 
@@ -59,7 +70,8 @@ def chat_events(data: MatchData, provider: LLMProvider, message: str,
     name = clean_name(coach_name) or "Agent"
     system = persona.system_prompt(data, name, message=str(message)[:MAX_MESSAGE_CHARS])
     messages = history_messages(history, limits.max_history)
-    messages.append(Message(role="user", text=str(message)[:MAX_MESSAGE_CHARS]))
+    messages.append(Message(role="user",
+                            text=persona.with_language_hint(str(message)[:MAX_MESSAGE_CHARS])))
     specs = tools.specs()
     deadline = time.monotonic() + limits.timeout
     yield "meta", {"coach": name, "model": provider.model, "you": data.you}
@@ -68,9 +80,14 @@ def chat_events(data: MatchData, provider: LLMProvider, message: str,
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise ProviderError("provider_timeout", "deadline passed")
+            last_round = round_no >= limits.max_tool_rounds
+            if last_round:
+                # cap reached: no more tools, the model has to answer from what it has
+                messages.append(Message(role="user", text=FINAL_NUDGE))
             text_parts: list[str] = []
             calls: list[ToolCall] = []
-            for ev in provider.generate(system=system, messages=messages, tools=specs,
+            for ev in provider.generate(system=system, messages=messages,
+                                        tools=[] if last_round else specs,
                                         max_output_tokens=limits.max_output_tokens,
                                         thinking_budget=limits.thinking_budget,
                                         timeout=remaining):
@@ -86,23 +103,33 @@ def chat_events(data: MatchData, provider: LLMProvider, message: str,
                     outcome.output_tokens += ev.output_tokens
                 elif isinstance(ev, Finish):
                     pass
-            if not calls:
-                outcome.status = "done"
-                yield "done", {"usage": {"input_tokens": outcome.input_tokens,
-                                         "output_tokens": outcome.output_tokens,
-                                         "tool_calls": outcome.tool_calls}}
-                return
-            if round_no >= limits.max_tool_rounds:
-                raise ProviderError("too_many_tool_rounds", "tool round limit reached")
-            messages.append(Message(role="assistant", text="".join(text_parts),
-                                    tool_calls=calls))
-            results = []
-            for call in calls:
-                outcome.tool_calls += 1
-                yield "tool", {"name": call.name}
-                results.append(ToolResult(call.id, call.name,
-                                          tools.run_tool(data, call.name, call.args)))
-            messages.append(Message(role="tool", tool_results=results))
+            if calls and not last_round:
+                outcome.tool_rounds += 1
+                messages.append(Message(role="assistant", text="".join(text_parts),
+                                        tool_calls=calls))
+                results = []
+                for call in calls:
+                    outcome.tool_calls += 1
+                    yield "tool", {"name": call.name}
+                    results.append(ToolResult(call.id, call.name,
+                                              tools.run_tool(data, call.name, call.args)))
+                messages.append(Message(role="tool", tool_results=results))
+                continue
+            if not text_parts:
+                # an empty final turn still ends with a human sentence, never a stream error
+                yield "delta", {"text": CAP_FALLBACK if last_round else
+                                "I could not answer that from this match. Try asking about a "
+                                "round, a death or a buy."}
+            outcome.status = "done"
+            yield "done", {"usage": {"input_tokens": outcome.input_tokens,
+                                     "output_tokens": outcome.output_tokens,
+                                     "tool_calls": outcome.tool_calls}}
+            return
+        # unreachable: the loop always returns on its last iteration
+        outcome.status = "done"
+        yield "done", {"usage": {"input_tokens": outcome.input_tokens,
+                                 "output_tokens": outcome.output_tokens,
+                                 "tool_calls": outcome.tool_calls}}
     except ProviderError as exc:
         outcome.status = "timeout" if exc.code == "provider_timeout" else "failed"
         outcome.error_code = exc.code
@@ -110,12 +137,12 @@ def chat_events(data: MatchData, provider: LLMProvider, message: str,
 
 
 ERROR_TEXT = {
-    "provider_unavailable": "The coach is not available right now.",
-    "provider_quota": "The coach is busy (provider quota). Try again in a minute.",
-    "provider_quota_daily": "The coach has used its daily quota. Try again tomorrow.",
-    "provider_timeout": "The coach took too long to answer.",
-    "provider_error": "The coach could not answer this time.",
-    "too_many_tool_rounds": "The coach needed too many steps; ask a narrower question.",
+    "provider_unavailable": "The coach is not available right now. Try again in a few minutes.",
+    "provider_quota": "The coach is busy right now. Try again in a minute.",
+    "provider_quota_daily": "The coach has reached its daily limit. Try again tomorrow.",
+    "provider_timeout": "The coach took too long to answer. Ask a narrower question.",
+    "provider_error": "The coach could not answer this time. Try again.",
+    "too_many_tool_rounds": "The coach needed too many steps. Ask about one round at a time.",
 }
 
 

@@ -150,7 +150,7 @@ def build_config(types, *, system: str, tools: list[ToolSpec], max_output_tokens
     options = dict(
         system_instruction=system,
         max_output_tokens=max_output_tokens + thinking,
-        temperature=0.4,
+        temperature=0.2,
         tools=[types.Tool(function_declarations=[
             types.FunctionDeclaration(name=t.name, description=t.description,
                                       parameters_json_schema=t.parameters)

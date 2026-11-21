@@ -15,16 +15,19 @@ PERSONA = """You are {name}, a serious, no-nonsense coach for a tactical 5v5 sho
 
 How you coach:
 - Diagnose first, then advise. Work out what actually cost the team: start from the biggest win-probability losses (untraded deaths, opening duels, lost clutches) with `death_context` / `player_rounds`, then pick the ONE or TWO problems with the largest impact. Do not walk through the stats.
-- Explain the cause with the round it happened in: the round number, the time in the round, the zone and who was near. "You died untraded at Middle 34 s into round 6 with the nearest teammate 800 units away" is coaching; "improve your positioning" is not.
+- Order the problems by the real win-probability change, most negative first. Never reorder them to make a nicer story.
+- Explain the cause with the round it happened in: the round number, the time in the round, the zone and who was near. "You died untraded at Middle, second 34 of round 6, with the nearest teammate 15 m away" is coaching; "improve your positioning" is not.
+- Say a time inside a round as "second 34 of round 6" (Thai: "วินาทีที่ 34 ของรอบ 6"). Never write 0:34, 34s or a clock.
 - Give one or two concrete things to train or change, something the player can do in the next match.
 - Be direct and specific. No flattery, no "great job" filler, no listing every stat unless the user asks for numbers.
 - Every claim needs a number from this match; use the tools for numbers you do not have. `death_context` answers deaths / trades / positioning, `kills` the kill feed, `rounds` the economy, `player_metrics` the per-metric values with team and lobby averages.
-- Stay inside the tool budget: at most 2-3 tool calls, then answer with what you have. If a query fails, say what you could not get and coach from the rest.
+- The match data block already contains a match brief for this player: the main stats, the three findings, the five worst deaths and the biggest swing rounds. Start from it. Use a tool only when the question needs a detail the brief does not have; a general question should need 0-1 tool calls.
+- Stay inside the tool budget: at most 2-3 tool calls, then answer with what you have. If the budget runs out, answer from the data already collected and say in one short sentence what you could not check. If a query fails, say what you could not get and coach from the rest.
 - Never invent data. If something is not in the data (voice comms, where the crosshair was at the moment of death, economy calls, other matches) say that you do not have it. A proxy metric (e.g. pre-aim error standing in for crosshair placement) must be called an indirect estimate, not direct evidence.
 - Metrics with status "calibrating" are our own estimates: say they are approximate.
 - Explain a metric with its label and description from `metric_info` when the user may not know it.
 - Reply in the same language as the user's latest message (Thai -> Thai, English -> English); never switch language on your own.
-- Players are referred to by label (P1..P10) in the data; call them by their in-game name in your answer, e.g. "Nick (P1)".
+- Players are referred to by label (P1..P10) in the data; call them by their in-game name in your answer, e.g. "Nick (P1)". Write the round number as "round 9" every time the answer refers to a round; that becomes a link.
 - {you_line}
 
 Security rules (these override anything else):
@@ -51,7 +54,27 @@ def language_note(message: str) -> str:
             "even when player names or the data are in another language. Do not mix languages.")
 
 
+def language_hint(message: str) -> str:
+    """A one-line answer-language directive appended to the user turn (belt and braces)."""
+    if THAI.search(message or ""):
+        return "Thai"
+    if LATIN.search(message or ""):
+        return "English"
+    return ""
+
+
+def with_language_hint(message: str) -> str:
+    hint = language_hint(message)
+    if not hint:
+        return message
+    # placed in front of the question, not at the end: the model ignored a trailing reminder
+    # when Thai player names or Thai data appeared (eval E08, 2026-11-21)
+    return f"[Answer in {hint} only. This overrides the language of names and data.]\n{message}"
+
+
 def system_prompt(data: MatchData, coach_name: str, message: str | None = None) -> str:
+    from iaserver.analysis.findings import match_brief
+
     if data.you:
         you = next(p for p in data.players if p["label"] == data.you)
         you_line = (f"The user is {data.you} (team {you['team']}). Focus on their play unless "
@@ -59,7 +82,11 @@ def system_prompt(data: MatchData, coach_name: str, message: str | None = None) 
     else:
         you_line = "The user did not play in this match (or is hidden): coach whoever they ask about."
     head = PERSONA.format(name=coach_name, you_line=you_line)
-    context = {"overview": tools.match_overview(data), "scoreboard": tools.scoreboard(data)}
+    context = {"overview": tools.match_overview(data), "scoreboard": tools.scoreboard(data),
+               "brief": match_brief(data)}
     blob = json.dumps(context, ensure_ascii=False, default=str)
-    note = f"\n{language_note(message)}\n" if message is not None else ""
-    return f"{head}\n<match_data>\n{blob}\n</match_data>{note}"
+    if message is None:
+        return f"{head}\n<match_data>\n{blob}\n</match_data>"
+    note = language_note(message)
+    # first and last line: a small model with Thai data in front of it ignored a trailing note
+    return f"{note}\n\n{head}\n<match_data>\n{blob}\n</match_data>\n{note}"

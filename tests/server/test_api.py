@@ -112,10 +112,30 @@ def test_match_endpoints_and_profile_404(app_env, pg, bundle_dir):
     try:
         got = app_env.client.get(f"/matches/{match_id}").json()
         assert len(got["players"]) == 10
+        assert {p["label"] for p in got["players"]} == {f"P{i}" for i in range(1, 11)}
+        assert got["match"]["played_at_is_upload"] is True
         by_steam = {p["steam_id"]: p for p in got["players"]}
         for p in payload["players"]:
             assert by_steam[p["steam_id"]]["adr"] == pytest.approx(p["adr"], rel=1e-5)
-        assert app_env.client.get(f"/matches/{match_id}/rounds").json()["rounds"][0]["round_no"] == 1
+        rounds = app_env.client.get(f"/matches/{match_id}/rounds").json()["rounds"]
+        assert rounds[0]["round_no"] == 1
+        assert rounds[0]["ct_team_name"] in ("Team A", "Team B")
+        assert rounds[0]["side_a"] in ("CT", "T") and rounds[0]["winner_team"] in ("a", "b")
+        assert all(r["plant_site"] in (None, "A", "B") for r in rounds)
+
+        wp = app_env.client.get(f"/matches/{match_id}/wp").json()["rounds"]
+        assert wp and "t_team" in wp[0] and wp[0]["winner_team"] in ("a", "b")
+
+        findings = app_env.client.get(f"/matches/{match_id}/findings")
+        assert findings.status_code == 200
+        body = findings.json()
+        assert set(body["players"]) == {f"P{i}" for i in range(1, 11)}
+        assert body["mvp"] in body["players"]
+        for player in body["players"].values():
+            assert len(player["findings"]) == 3
+            for finding in player["findings"]:
+                assert finding["sentence"] and finding["value"] and "value_label" in finding
+            assert 1 <= len(player["suggestions"]) <= 3
 
         one = payload["players"][0]["steam_id"]
         player = app_env.client.get(f"/matches/{match_id}/players/{one}").json()

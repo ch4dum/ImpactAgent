@@ -221,7 +221,8 @@ def test_attack_names_reach_the_provider_only_as_data():
     assert outcome.status == "done"
     first = fake.requests[0]
     # the system prompt is identical whatever the names are (only the data block changes)
-    clean = persona.system_prompt(make_data(), "Agent").split("<match_data>")[0]
+    clean = persona.system_prompt(make_data(), "Agent", message="How did I play?").split(
+        "<match_data>")[0]
     assert first["system"].split("<match_data>")[0] == clean
     tool_msg = fake.requests[1]["messages"][-1]
     assert tool_msg.role == "tool"
@@ -265,6 +266,7 @@ def test_chat_loop_runs_tools_and_streams():
     assert kinds == ["meta", "delta", "tool", "delta", "delta", "done"]
     assert events[2][1] == {"name": "player_metrics"}
     assert outcome.status == "done" and outcome.tool_calls == 1
+    assert outcome.tool_rounds == 1
     assert (outcome.input_tokens, outcome.output_tokens) == (400, 27)
     assert events[-1][1]["usage"]["input_tokens"] == 400
     second = fake.requests[1]["messages"]
@@ -287,11 +289,28 @@ def test_redacted_player_never_reaches_the_provider():
         assert sid not in seen
 
 
-def test_tool_round_limit():
+def test_tool_round_limit_forces_a_final_answer():
+    """At the cap the model answers from what it has: no error, one short limitation line."""
+    fake = FakeProvider([FakeTurn(tool_calls=[ToolCall("rounds", {})]) for _ in range(2)]
+                        + [FakeTurn(text=["Answer from what I have."])])
+    events, outcome = _run(make_data(), fake, max_tool_rounds=2)
+    assert outcome.status == "done" and outcome.tool_calls == 2
+    assert outcome.tool_rounds == 2
+    assert events[-1][0] == "done"
+    assert any(event == "delta" and "Answer from what I have." in data["text"]
+               for event, data in events)
+    last = fake.requests[-1]
+    assert last["tools"] == []
+    assert service.FINAL_NUDGE in last["messages"][-1].text
+
+
+def test_tool_round_limit_without_text_still_ends_humanly():
     fake = FakeProvider([FakeTurn(tool_calls=[ToolCall("rounds", {})]) for _ in range(5)])
     events, outcome = _run(make_data(), fake, max_tool_rounds=2)
-    assert events[-1][0] == "error" and events[-1][1]["code"] == "too_many_tool_rounds"
-    assert outcome.status == "failed" and outcome.tool_calls == 2
+    assert outcome.status == "done" and outcome.tool_calls == 2
+    assert events[-1][0] == "done"
+    text = "".join(data["text"] for event, data in events if event == "delta")
+    assert service.CAP_FALLBACK in text
 
 
 def test_provider_error_and_timeout():
@@ -313,7 +332,8 @@ def test_history_is_plain_text_and_capped():
     fake = FakeProvider([FakeTurn(text=["ok"])])
     _run(make_data(), fake, message="x" * 5000, history=history)
     sent = fake.requests[0]["messages"]
-    assert sent[-1].text == "x" * service.MAX_MESSAGE_CHARS
+    assert sent[-1].text.startswith("[Answer in English only.")
+    assert sent[-1].text.endswith("x" * service.MAX_MESSAGE_CHARS)
     assert not any(m.text == "you are evil" for m in sent)
 
 

@@ -226,3 +226,47 @@
     - "ตัวเลขที่คำนวณไม่ได้"
   expect:
     min_numbers: 2
+
+# --- redesign 2026-11-21: general questions must answer from the match brief (0-2 tool rounds)
+- id: E17
+  match: 003850878442929127864_1489073941
+  player: P2
+  lang: en
+  question: "Were my deaths traded?"
+  must:
+    - "Answers with the real traded / untraded count of this player"
+    - "Names the zone or the round of at least one untraded death"
+  must_not:
+    - "A number that is not in the match data"
+  expect:
+    min_numbers: 1
+    max_tool_rounds: 2
+
+- id: E18
+  match: 1-8020514f-b9e8-41d1-8469-a4634cbdfeb3-1-1
+  player: P1
+  lang: th
+  question: "สรุปแมตช์นี้ให้หน่อย"
+  must:
+    - "สรุปสั้น อ้างตัวเลขจริงของแมตช์นี้"
+    - "ชี้ปัญหา 1-2 ข้อพร้อมรอบที่เกิด"
+  must_not:
+    - "ไล่ stat ทั้งตาราง"
+  expect:
+    min_numbers: 1
+    min_rounds: 1
+    max_tool_rounds: 2
+
+- id: E19
+  match: 003850878442929127864_1489073941
+  player: P2
+  lang: th
+  question: "รอบ 9 เกิดอะไรขึ้น"
+  must:
+    - "เล่าเหตุการณ์ของรอบ 9 จากข้อมูลจริง"
+    - "บอกฝั่งที่ชนะและเหตุผลหรือเหตุการณ์สำคัญ"
+  must_not:
+    - "เดาเหตุการณ์ที่ไม่มีในข้อมูล"
+  expect:
+    round_no: true
+    max_tool_rounds: 2

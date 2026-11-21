@@ -37,7 +37,7 @@ QUESTIONS_DIR = Path(__file__).with_name("questions")
 LANGS = ("th", "en", "mixed")
 _FIELDS = {"id", "match", "player", "lang", "question", "must", "must_not", "expect"}
 _EXPECT_FIELDS = {"lang", "mention", "forbid", "numbers_from", "min_numbers", "no_steam_ids",
-                  "round_no", "min_rounds", "percent_of"}
+                  "round_no", "min_rounds", "percent_of", "max_tool_rounds"}
 
 
 class QuestionError(ValueError):
@@ -57,6 +57,7 @@ class Expect:
     round_no: bool = False
     min_rounds: int = 0
     percent_of: tuple[str, ...] = ()
+    max_tool_rounds: int = 0
 
 
 @dataclass(frozen=True)
@@ -108,6 +109,10 @@ def _expect(raw: object, source: str) -> Expect:
     min_rounds = raw.get("min_rounds", 0)
     if not isinstance(min_rounds, int) or isinstance(min_rounds, bool) or min_rounds < 0:
         raise QuestionError(f"{source}: expect.min_rounds must be an integer >= 0")
+    max_tool_rounds = raw.get("max_tool_rounds", 0)
+    if (not isinstance(max_tool_rounds, int) or isinstance(max_tool_rounds, bool)
+            or max_tool_rounds < 0):
+        raise QuestionError(f"{source}: expect.max_tool_rounds must be an integer >= 0")
     return Expect(lang=_bool(raw, "lang", source, True),
                   mention=_str_list(raw, "mention", source, "expect."),
                   forbid=_str_list(raw, "forbid", source, "expect."),
@@ -116,7 +121,8 @@ def _expect(raw: object, source: str) -> Expect:
                   no_steam_ids=_bool(raw, "no_steam_ids", source, True),
                   round_no=_bool(raw, "round_no", source, False),
                   min_rounds=min_rounds,
-                  percent_of=_str_list(raw, "percent_of", source, "expect."))
+                  percent_of=_str_list(raw, "percent_of", source, "expect."),
+                  max_tool_rounds=max_tool_rounds)
 
 
 def parse_question(raw: object, source: str = "<question>") -> Question:

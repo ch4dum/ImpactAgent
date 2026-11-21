@@ -59,6 +59,20 @@ def session_user(request: Request) -> dict:
         return current_user(request, db)
 
 
+def optional_user(request: Request, db: psycopg.Connection = Depends(get_db)) -> dict | None:
+    """The logged-in profile, or None. For unlisted pages that personalize when they can
+    (`GET /matches/{id}/findings`): an anonymous reader is allowed, a bad cookie is ignored."""
+    settings: Settings = request.app.state.settings
+    token = request.cookies.get(settings.cookie_name)
+    user_id = session.read_token(token, settings) if token else None
+    if not user_id:
+        return None
+    row = db.execute(
+        "select user_id, steam_id, persona_name, avatar_url, is_admin from profiles "
+        "where user_id = %s", (user_id,)).fetchone()
+    return None if row is None else dict(row)
+
+
 def admin_user(user: dict = Depends(current_user)) -> dict:
     if not user.get("is_admin"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="admin only")

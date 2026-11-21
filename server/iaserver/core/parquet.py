@@ -160,7 +160,15 @@ class ParquetReader:
             match = REPLAY_ROUND_RE.search(str(name))
             if match:
                 rounds[int(match.group(1))] = part.drop(columns=["filename"])
-        result = {"meta": meta, "rounds": rounds}
+        bomb = None
+        bomb_file = meta.get("bomb_file")
+        if isinstance(bomb_file, str) and bomb_file.endswith(".parquet"):
+            try:                       # the site resolver needs it; the replay itself does not
+                bomb = self._cursor().execute(
+                    f"select * from read_parquet({_lit(self.store.url(f'{key}/{bomb_file}'))})").fetch_df()
+            except (duckdb.Error, OSError, ValueError, R2Error):
+                bomb = None
+        result = {"meta": meta, "rounds": rounds, "bomb": bomb}
         with self._lock:
             self._cache[cache_key] = result
             self._cache.move_to_end(cache_key)

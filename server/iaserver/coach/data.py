@@ -69,6 +69,7 @@ class MatchData:
     you: str | None = None                  # label of the requesting user, if they played
     registry: dict[str, dict] = field(default_factory=dict)
     deaths: list[dict[str, Any]] | None = None   # compact death facts (coach/deaths.py)
+    wp_rounds: list[dict[str, Any]] = field(default_factory=list)  # T-perspective opening/closing
 
     # -------------------------------------------------------------- construction
     @staticmethod
@@ -84,7 +85,9 @@ class MatchData:
               player_rounds: list[dict], kills: pd.DataFrame | None = None,
               round_ticks: pd.DataFrame | None = None, you_steam_id: str | None = None,
               registry: list[dict] | None = None, you_label: str | None = None,
-              deaths: list[dict] | None = None) -> MatchData:
+              deaths: list[dict] | None = None,
+              wp_rounds: list[dict] | None = None,
+              site_labels: dict[int, str] | None = None) -> MatchData:
         # "Player N" follows the scoreboard order of GET /matches/{id} (kills desc), §9.
         by_kills = sorted(range(len(players)),
                           key=lambda i: -(players[i].get("kills") or 0))
@@ -113,6 +116,11 @@ class MatchData:
         for r in out_rounds:
             for k in ("winner_side", "ct_team", "plant_site", "ct_buy_type", "t_buy_type"):
                 r[k] = None if r[k] is None else str(r[k])
+        if site_labels:
+            # the raw bomb-target id is never shown or talked about: A / B, or nothing
+            for r in out_rounds:
+                if r["plant_site"] is not None:
+                    r["plant_site"] = site_labels.get(int(r["round_no"]))
         out_pr = []
         for r in player_rounds:
             label = label_of.get(str(r.get("steam_id")))
@@ -134,7 +142,55 @@ class MatchData:
         return cls(match={k: _iso(_num(match.get(k)) if k != "played_at" else match.get(k))
                           for k in MATCH_KEYS},
                    players=out_players, rounds=out_rounds, player_rounds=out_pr,
-                   kills=out_kills, you=you, registry=reg, deaths=deaths)
+                   kills=out_kills, you=you, registry=reg, deaths=deaths,
+                   wp_rounds=wp_rounds or [])
+
+    @staticmethod
+    def site_labels_from(rounds: list[dict], kills: pd.DataFrame | None,
+                         replay: dict | None) -> dict[int, str]:
+        """Raw `plant_site` ids -> A / B, from the same replay/kill evidence the API uses."""
+        raw = {int(r["round_no"]): str(r["plant_site"])
+               for r in rounds if r.get("plant_site") is not None}
+        if not raw:
+            return {}
+        from iaserver.pipeline.sites import site_labels
+
+        replay = replay or {}
+        scale = float((replay.get("meta") or {}).get("scale_xyz") or 1.0)
+        try:
+            return site_labels(raw, kills, replay.get("bomb"), scale)
+        except (ValueError, KeyError):
+            return {}
+
+    @staticmethod
+    def wp_rounds_from(states: pd.DataFrame | None, rounds: list[dict]) -> list[dict]:
+        """Per round: P(T wins) at the first and last stored state (the coach brief's swings)."""
+        if states is None or not len(states):
+            return []
+        try:
+            from impactagent.ratings.wp_model import predict_wp
+
+            df = states.sort_values(["round_no", "tick"], kind="stable")
+            prob = predict_wp(df)
+        except (ValueError, KeyError):
+            return []
+        t_team = {}
+        for r in rounds:
+            ct = r.get("ct_team")
+            t_team[int(r["round_no"])] = None if ct is None else ("b" if str(ct) == "a" else "a")
+        out: dict[int, dict] = {}
+        for row, wp in zip(df.to_dict(orient="records"), prob):
+            round_no = int(row["round_no"])
+            value = round(float(wp), 4)
+            entry = out.setdefault(round_no, {
+                "round_no": round_no,
+                "t_team": t_team.get(round_no),
+                "opening_wp": value,
+                "closing_wp": value,
+                "t_won": bool(int(row.get("t_won") or 0)),
+            })
+            entry["closing_wp"] = value
+        return [out[k] for k in sorted(out)]
 
     @staticmethod
     def _kills(kills: pd.DataFrame, label_of: dict[str, str], round_ticks: pd.DataFrame | None,
@@ -194,7 +250,11 @@ class MatchData:
                               match.get("tickrate"))
         return cls.build(match, payload["players"], payload["rounds"], payload["player_rounds"],
                          kills=b["events"].get("kills"), round_ticks=b["events"].get("rounds"),
-                         you_steam_id=you_steam_id, you_label=you_label, deaths=deaths)
+                         you_steam_id=you_steam_id, you_label=you_label, deaths=deaths,
+                         wp_rounds=cls.wp_rounds_from(b["derived"].get("wp_states"),
+                                                      payload["rounds"]),
+                         site_labels=cls.site_labels_from(payload["rounds"],
+                                                          b["events"].get("kills"), replay))
 
     @classmethod
     def load(cls, db, reader, match: dict, you_steam_id: str | None = None,
@@ -214,7 +274,7 @@ class MatchData:
         prs = [dict(r) for r in db.execute(
             "select * from player_rounds where match_id = %s", (mid,)).fetchall()]
         arts = _artifacts(db, match)
-        kills = ticks = rating_events = replay = None
+        kills = ticks = rating_events = replay = wp_states = None
         if arts.get("events") and reader is not None:
             try:
                 kills = reader.read(match["dem_sha256"], arts["events"]["r2_prefix"], "kills")
@@ -222,18 +282,28 @@ class MatchData:
             except Exception:  # noqa: BLE001 - the coach works without the kill feed
                 kills = ticks = None
         if reader is not None:
-            try:
-                if arts.get("derived"):
+            if arts.get("derived"):
+                try:
                     rating_events = reader.read(match["dem_sha256"],
                                                 arts["derived"]["r2_prefix"], "rating_events")
-                if arts.get("replay") and hasattr(reader, "read_replay"):
+                except Exception:  # noqa: BLE001 - death detail is optional
+                    rating_events = None
+                try:
+                    wp_states = reader.read(match["dem_sha256"],
+                                            arts["derived"]["r2_prefix"], "wp_states")
+                except Exception:  # noqa: BLE001 - swings are optional
+                    wp_states = None
+            if arts.get("replay") and hasattr(reader, "read_replay"):
+                try:
                     replay = reader.read_replay(match["dem_sha256"], arts["replay"]["r2_prefix"])
-            except Exception:  # noqa: BLE001 - death detail is optional
-                rating_events = replay = None
+                except Exception:  # noqa: BLE001 - death detail is optional
+                    replay = None
         deaths = build_deaths(replay, kills, rating_events, players, ticks,
                               match.get("tickrate"))
         return cls.build(match, players, rounds, prs, kills=kills, round_ticks=ticks,
-                         you_steam_id=you_steam_id, you_label=you_label, deaths=deaths)
+                         you_steam_id=you_steam_id, you_label=you_label, deaths=deaths,
+                         wp_rounds=cls.wp_rounds_from(wp_states, rounds),
+                         site_labels=cls.site_labels_from(rounds, kills, replay))
 
     # -------------------------------------------------------------- helpers
     def player(self, label: str) -> dict | None:
