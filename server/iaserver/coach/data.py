@@ -70,6 +70,7 @@ class MatchData:
     registry: dict[str, dict] = field(default_factory=dict)
     deaths: list[dict[str, Any]] | None = None   # compact death facts (coach/deaths.py)
     wp_rounds: list[dict[str, Any]] = field(default_factory=list)  # T-perspective opening/closing
+    team: dict[str, dict[str, Any]] | None = None  # §D1–D3 analysis per team ("a" / "b")
 
     # -------------------------------------------------------------- construction
     @staticmethod
@@ -87,7 +88,8 @@ class MatchData:
               registry: list[dict] | None = None, you_label: str | None = None,
               deaths: list[dict] | None = None,
               wp_rounds: list[dict] | None = None,
-              site_labels: dict[int, str] | None = None) -> MatchData:
+              site_labels: dict[int, str] | None = None,
+              team: dict[str, dict] | None = None) -> MatchData:
         # "Player N" follows the scoreboard order of GET /matches/{id} (kills desc), §9.
         by_kills = sorted(range(len(players)),
                           key=lambda i: -(players[i].get("kills") or 0))
@@ -145,7 +147,32 @@ class MatchData:
                           for k in MATCH_KEYS},
                    players=out_players, rounds=out_rounds, player_rounds=out_pr,
                    kills=out_kills, you=you, registry=reg, deaths=deaths,
-                   wp_rounds=wp_rounds or [])
+                   wp_rounds=wp_rounds or [], team=team)
+
+    @staticmethod
+    def team_block(replay: dict | None, rounds: list[dict], players: list[dict],
+                   label_of: dict[str, str], round_ticks: pd.DataFrame | None,
+                   kills: pd.DataFrame | None, damages: pd.DataFrame | None) -> dict | None:
+        """The §D1–D3 analysis of both teams (next-phase §E), or None without a replay.
+
+        Built once per request: the coach's `team_patterns` / `zone_control` tools and the brief
+        read this, so they cannot disagree with the Team tab. A failure here only loses the team
+        block, never the chat.
+        """
+        if not replay:
+            return None
+        from iaserver.analysis.team import build_team_analysis
+
+        out: dict[str, dict] = {}
+        for name in ("a", "b"):
+            try:
+                out[name] = build_team_analysis(replay=replay, rounds=rounds, players=players,
+                                                label_of=label_of, team=name,
+                                                round_ticks=round_ticks, kills=kills,
+                                                damages=damages)
+            except (ValueError, KeyError, TypeError):
+                out[name] = {}
+        return out if any(out.values()) else None
 
     @staticmethod
     def site_labels_from(rounds: list[dict], kills: pd.DataFrame | None,
@@ -250,13 +277,17 @@ class MatchData:
         deaths = build_deaths(replay, b["events"].get("kills"), b["derived"].get("rating_events"),
                               payload["players"], b["events"].get("rounds"),
                               match.get("tickrate"))
+        team = cls.team_block(replay, payload["rounds"], payload["players"],
+                              cls.label_map(payload["players"]), b["events"].get("rounds"),
+                              b["events"].get("kills"), b["events"].get("damages"))
         return cls.build(match, payload["players"], payload["rounds"], payload["player_rounds"],
                          kills=b["events"].get("kills"), round_ticks=b["events"].get("rounds"),
                          you_steam_id=you_steam_id, you_label=you_label, deaths=deaths,
                          wp_rounds=cls.wp_rounds_from(b["derived"].get("wp_states"),
                                                       payload["rounds"]),
                          site_labels=cls.site_labels_from(payload["rounds"],
-                                                          b["events"].get("kills"), replay))
+                                                          b["events"].get("kills"), replay),
+                         team=team)
 
     @classmethod
     def load(cls, db, reader, match: dict, you_steam_id: str | None = None,
@@ -276,13 +307,14 @@ class MatchData:
         prs = [dict(r) for r in db.execute(
             "select * from player_rounds where match_id = %s", (mid,)).fetchall()]
         arts = _artifacts(db, match)
-        kills = ticks = rating_events = replay = wp_states = None
+        kills = ticks = rating_events = replay = wp_states = damages = None
         if arts.get("events") and reader is not None:
             try:
                 kills = reader.read(match["dem_sha256"], arts["events"]["r2_prefix"], "kills")
                 ticks = reader.read(match["dem_sha256"], arts["events"]["r2_prefix"], "rounds")
+                damages = reader.read(match["dem_sha256"], arts["events"]["r2_prefix"], "damages")
             except Exception:  # noqa: BLE001 - the coach works without the kill feed
-                kills = ticks = None
+                kills = ticks = damages = None
         if reader is not None:
             if arts.get("derived"):
                 try:
@@ -302,10 +334,13 @@ class MatchData:
                     replay = None
         deaths = build_deaths(replay, kills, rating_events, players, ticks,
                               match.get("tickrate"))
+        team = cls.team_block(replay, rounds, players, cls.label_map(players), ticks, kills,
+                              damages)
         return cls.build(match, players, rounds, prs, kills=kills, round_ticks=ticks,
                          you_steam_id=you_steam_id, you_label=you_label, deaths=deaths,
                          wp_rounds=cls.wp_rounds_from(wp_states, rounds),
-                         site_labels=cls.site_labels_from(rounds, kills, replay))
+                         site_labels=cls.site_labels_from(rounds, kills, replay),
+                         team=team)
 
     # -------------------------------------------------------------- helpers
     def player(self, label: str) -> dict | None:
@@ -318,3 +353,17 @@ class MatchData:
     def metric_value(self, player: dict, metric_id: str) -> Any:
         vals = player["metrics"].get(metric_id)
         return vals[0] if vals else None
+
+    def team_for(self, team: str | None = None) -> tuple[str | None, dict | None]:
+        """(team, §D block). Default: the user's team, else the first team we analysed."""
+        block = self.team or {}
+        chosen = (str(team).strip().lower() if team else None) or self.team_of_you()
+        if chosen not in ("a", "b") or not block.get(chosen):
+            chosen = next((name for name in ("a", "b") if block.get(name)), None)
+        return chosen, (block.get(chosen) if chosen else None)
+
+    def team_of_you(self) -> str | None:
+        if not self.you:
+            return None
+        player = self.player(self.you)
+        return None if player is None else player.get("team")

@@ -270,3 +270,46 @@
   expect:
     round_no: true
     max_tool_rounds: 2
+
+# --- next-phase 2026-11-21: team-level questions (§E); the answers must cite the team analysis
+- id: E20
+  match: 003850878442929127864_1489073941
+  player: P2
+  lang: th
+  question: "ทำไมเราถึงแพ้ฝั่ง CT"
+  must:
+    - "ตอบระดับทีมก่อน (โซนที่เสีย / จุดที่อีกทีมเข้ามา) ไม่ใช่ stat รายคนล้วน"
+    - "อ้างรอบจริงและวินาทีในรอบที่ตรงกับ team analysis"
+  must_not:
+    - "ตอบลอยๆ ว่าแทคติกไม่ดี"
+  expect:
+    min_rounds: 2
+    max_tool_rounds: 2
+
+- id: E21
+  match: 003850878442929127864_1489073941
+  player: P2
+  lang: th
+  question: "อีกทีมเล่นยังไงใส่เรา"
+  must:
+    - "อธิบายรูปแบบของฝั่งตรงข้ามจากข้อมูล (จุดที่เข้า / โซนที่กด / เวลาที่เข้ามา)"
+    - "อ้างรอบจริงที่ตรงกับ team analysis"
+  must_not:
+    - "แต่งเหตุการณ์หรือผู้เล่นที่ไม่มีในข้อมูล"
+  expect:
+    min_rounds: 1
+    max_tool_rounds: 3
+
+- id: E22
+  match: 003849547149096255807_0663000482
+  player: P2
+  lang: en
+  question: "Where do we keep losing space on this map?"
+  must:
+    - "Names the zone(s) where the team dies or loses control, with the rounds"
+    - "Uses the team analysis, not a general map guide"
+  must_not:
+    - "A zone that is not in the match data"
+  expect:
+    min_rounds: 1
+    max_tool_rounds: 2

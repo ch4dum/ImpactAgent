@@ -77,10 +77,54 @@ def make_deaths() -> list[dict]:
     ]
 
 
-def make_data(you: str | None = None, redact: bool = True) -> MatchData:
+def make_team(you_team: str = "a") -> dict:
+    """A compact §D block for both teams (the shape `build_team_analysis` returns)."""
+
+    def block(team: str) -> dict:
+        return {
+            "team": team, "team_name": f"Team {team.upper()}", "opponent": "b" if team == "a" else "a",
+            "sides": {"CT": 10, "T": 10}, "rounds_played": 20,
+            "items": [
+                {"id": "zone_deaths", "kind": "control",
+                 "sentence": "9 of our 20 deaths happened at Mid, around second 29.",
+                 "value": "9", "value_label": "deaths at Mid", "zone": "Mid",
+                 "rounds": [{"round_no": 3, "second": 41, "zone": "Mid"},
+                            {"round_no": 7, "second": 22, "zone": "Mid"}]},
+                {"id": "zone_lost", "kind": "control",
+                 "sentence": "We lost control of Mid in 5 of 20 rounds, around second 30, mostly on CT.",
+                 "value": "5", "value_label": "rounds lost Mid", "side": "CT", "zone": "Mid",
+                 "rounds": [{"round_no": 3, "second": 30, "zone": "Mid"}]},
+                {"id": "enemy_entry", "kind": "entry",
+                 "sentence": "The opponent entered A first in 4 of 20 rounds, around second 18.",
+                 "value": "4", "value_label": "rounds opened at A", "zone": "A",
+                 "rounds": [{"round_no": 4, "second": 18, "zone": "A"}]},
+                {"id": "commitment", "kind": "rotation",
+                 "sentence": "After first contact they had three players committed in 8 s (median over 10 rounds); we took 14 s.",
+                 "value": "8 s vs 14 s", "value_label": "their commit vs ours",
+                 "rounds": [{"round_no": 3, "second": 41, "zone": "Mid"}]},
+            ],
+            "zones": [{"name": "Mid", "x": 0.0, "y": 0.0, "count": 10},
+                      {"name": "A", "x": 500.0, "y": 300.0, "count": 6}],
+            "zone_losses": [{"round_no": 3, "zone": "Mid", "second": 30, "side": "CT"}],
+            "entries": [{"round_no": 4, "zone": "A", "second": 18, "x": 500.0, "y": 300.0,
+                         "side": "CT", "enemy_attacked": True}],
+            "deaths": [{"round_no": 3, "second": 41, "zone": "Mid", "x": 1.0, "y": 2.0},
+                       {"round_no": 7, "second": 22, "zone": "Mid", "x": 3.0, "y": 4.0},
+                       {"round_no": 9, "second": 12, "zone": "A", "x": 5.0, "y": 6.0}],
+            "commit": {"ours_s": 14.0, "theirs_s": 8.0, "rounds": 10, "round_numbers": [3, 7]},
+            "per_round": [{"round_no": 3, "side": "CT", "lost_zones": [{"zone": "Mid", "second": 30}]}],
+            "units": {"commit_units": 700, "commit_metres": 13, "bucket_s": 5,
+                      "zone_max_units": 1400, "zone_max_metres": 27},
+            "you": team == you_team, "your_team": you_team,
+        }
+
+    return {"a": block("a"), "b": block("b")}
+
+
+def make_data(you: str | None = None, redact: bool = True, team: dict | None = None) -> MatchData:
     match, players, rounds, prs, kills, ticks = make_rows(redact)
     return MatchData.build(match, players, rounds, prs, kills=kills, round_ticks=ticks,
-                           you_steam_id=you, deaths=make_deaths())
+                           you_steam_id=you, deaths=make_deaths(), team=team)
 
 
 def all_steam_ids() -> list[str]:

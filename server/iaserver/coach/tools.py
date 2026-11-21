@@ -147,6 +147,75 @@ def death_context(data: MatchData, player: str, trade_window_s: float = 5.0) -> 
     return summary
 
 
+def _team_block(data: MatchData, team: str | None) -> tuple[str | None, dict | None]:
+    """The analysed team (the user's, else the first one we have) and its §D block."""
+    return data.team_for(team)
+
+
+def team_patterns(data: MatchData, team: str | None = None) -> dict:
+    """§D1–D3: zone control losses, where the opponent enters, commitment after contact."""
+    chosen, block = _team_block(data, team)
+    if block is None:
+        return {"error": "the team analysis (replay) is not stored for this match"}
+    return {
+        "team": chosen, "you": chosen is not None and chosen == data.team_of_you(),
+        "sides": block.get("sides"), "rounds_played": block.get("rounds_played"),
+        "commit": block.get("commit"),
+        "items": block.get("items"),
+        "note": "each item lists the rounds and the second inside the round; cite them and the "
+                "page opens the replay there. A zone belongs to the team with more players in "
+                "it; a control loss has to last at least 5 s. Commitment = the seconds until "
+                "three players are 13 m from where they stood at the first contact.",
+    }
+
+
+def zone_control(data: MatchData, team: str | None = None) -> dict:
+    """The per-zone detail behind team_patterns: deaths, control losses and entries."""
+    chosen, block = _team_block(data, team)
+    if block is None:
+        return {"error": "the team analysis (replay) is not stored for this match"}
+    deaths: dict[str, int] = {}
+    for death in block.get("deaths") or []:
+        zone = death.get("zone")
+        if zone:
+            deaths[zone] = deaths.get(zone, 0) + 1
+    return {
+        "team": chosen,
+        "zones": block.get("zones"),
+        "deaths_by_zone": sorted(({"zone": z, "deaths": n} for z, n in deaths.items()),
+                                 key=lambda row: -row["deaths"]),
+        "zone_losses": (block.get("zone_losses") or [])[:24],
+        "entries": (block.get("entries") or [])[:24],
+        "units": block.get("units"),
+        "note": "distances are in game units unless labelled metres; a position more than 27 m "
+                "from every callout is not assigned to a zone.",
+    }
+
+
+def replay_link(data: MatchData, round_no: int, second: float | None = None) -> dict:
+    """The in-page link of a moment: `?tab=replay&round=N&t=SS` (the page adds the match id)."""
+    try:
+        number = int(round_no)
+    except (TypeError, ValueError):
+        return {"error": "round_no must be an integer"}
+    played = int(data.match.get("rounds_played") or 0)
+    if number < 1 or (played and number > played):
+        return {"error": f"round {number} is outside 1..{played}"}
+    seconds = None
+    if second is not None:
+        try:
+            seconds = max(0, int(float(second)))
+        except (TypeError, ValueError):
+            return {"error": "second must be a number"}
+    url = f"?tab=replay&round={number}" + (f"&t={seconds}" if seconds is not None else "")
+    return {
+        "round": number, "second": seconds, "url": url,
+        "cite": f"round {number}" + (f", second {seconds}" if seconds is not None else ""),
+        "note": "the answer's 'round N' becomes a link; use this url when you quote a moment in "
+                "the replay (the page already knows the match id).",
+    }
+
+
 def sql(data: MatchData, query: str) -> dict:
     try:
         return sandbox.run_sql(data, query)
@@ -200,6 +269,25 @@ TOOLS: dict[str, tuple[Callable[..., dict], ToolSpec]] = {
         + "; ".join(f"{t}({c})" for t, c in sandbox.SCHEMA.items())
         + f". Units: {sandbox.UNITS}. One SELECT, max {sandbox.MAX_ROWS} rows.",
         {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]})),
+    "team_patterns": (team_patterns, ToolSpec(
+        "team_patterns",
+        "Team-level patterns from the replay (§D1-D3): zone control losses, where the opponent "
+        "entered first, and the commitment time of both teams after the first contact. Each item "
+        "carries the rounds and the second inside the round. Optional team 'a' or 'b' (default: "
+        "the user's team).",
+        {"type": "object", "properties": {"team": {"type": "string", "enum": ["a", "b"]}}})),
+    "zone_control": (zone_control, ToolSpec(
+        "zone_control",
+        "Per-zone detail: our deaths per zone, every control loss (round, second, side) and every "
+        "first contact (round, second, zone, whether the opponent was the attacker). Optional team.",
+        {"type": "object", "properties": {"team": {"type": "string", "enum": ["a", "b"]}}})),
+    "replay_link": (replay_link, ToolSpec(
+        "replay_link",
+        "The in-page 2D replay link of a moment (?tab=replay&round=N&t=SS). Use it when you quote "
+        "a specific second of a round.",
+        {"type": "object", "properties": {"round_no": {"type": "integer"},
+                                          "second": {"type": "number"}},
+         "required": ["round_no"]})),
 }
 
 

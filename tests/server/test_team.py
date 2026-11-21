@@ -66,12 +66,15 @@ def test_first_contact_uses_the_attacker_position_when_the_enemy_pushes():
          "victim_x": 0.0, "victim_y": 0.0, "victim_place": "Middle"},
     ])
     contact = _first_contact(1, None, damages, freeze_end=0, tickrate=64, our_side="CT",
-                             zones={})
+                             zones={"Middle": {"x": -50.0, "y": 0.0, "count": 6}})
     assert contact is not None
     assert contact["tick"] == 900                  # the earliest enemy-to-enemy damage
     assert contact["zone"] == "Middle"             # the attacker's place: they came from mid
     assert contact["x"] == -50.0                   # the attacker's position, not the victim's
     assert contact["enemy_attacked"] is True
+    # a place name we could not confirm in the zone map falls back to the nearest callout
+    other = _first_contact(1, None, damages, freeze_end=0, tickrate=64, our_side="CT", zones={})
+    assert other is not None and other["zone"] is None
 
 
 def test_commit_seconds_needs_three_players_to_move():
@@ -100,7 +103,8 @@ def test_team_endpoint_analyses_the_losing_team_by_default(app_env, pg, bundle_d
         assert response.status_code == 200
         body = response.json()
         # the seeded user is not a player and has no uploader relation: the loser is analysed
-        assert body["team"] in ("a", "b")
+        winner = payload["match"]["winner"]
+        assert body["team"] == ("b" if winner == "a" else "a")
         assert body["you"] is False and body["your_team"] is None
         assert body["zones"] and all({"name", "x", "y"} <= set(zone) for zone in body["zones"])
         assert body["deaths"]
@@ -134,6 +138,44 @@ def test_team_endpoint_needs_a_replay(app_env, pg, bundle_dir):
         assert "replay" in response.json()["detail"]
     finally:
         pg.execute("delete from matches where match_id = %s", (match_id,))
+
+
+@pytest.mark.integration
+def test_match_data_carries_the_team_analysis_for_the_coach(bundle_dir):
+    """The coach's §E tools read the same analysis the Team tab shows (one build per request)."""
+    from iaserver.coach import tools
+    from iaserver.coach.data import MatchData
+
+    data = MatchData.from_bundle(bundle_dir)
+    assert data.team and set(data.team) == {"a", "b"}
+    patterns = tools.team_patterns(data)
+    assert patterns["team"] in ("a", "b")
+    assert patterns["items"] and patterns["items"][0]["rounds"]
+    zones = tools.zone_control(data)
+    assert zones["zones"] and zones["deaths_by_zone"]
+    link = tools.replay_link(data, patterns["items"][0]["rounds"][0]["round_no"], 12)
+    assert link["url"].startswith("?tab=replay&round=")
+
+
+@pytest.mark.integration
+def test_team_endpoint_falls_back_to_the_uploader(app_env, pg, bundle_dir):
+    from . import dbutil
+    from .apibase import STEAM, seed_match, user_row
+
+    payload, match_id = seed_match(pg, bundle_dir)
+    player = next(p for p in payload["players"] if p["team"] == "a")
+    pg.execute("update match_players set steam_id = %s where match_id = %s and steam_id = %s",
+               (STEAM, match_id, player["steam_id"]))
+    user = user_row(pg, STEAM)
+    pg.execute("insert into user_matches (user_id, match_id, relation) values (%s, %s, 'uploader')",
+               (user["user_id"], match_id))
+    try:
+        body = app_env.client.get(f"/matches/{match_id}/team").json()
+        assert body["team"] == "a"                # the uploader's team, not the loser
+        assert body["you"] is False and body["your_team"] is None
+    finally:
+        pg.execute("delete from matches where match_id = %s", (match_id,))
+        dbutil.drop_user(pg, user["user_id"])
 
 
 @pytest.mark.integration

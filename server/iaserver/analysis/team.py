@@ -175,7 +175,11 @@ def _first_contact(round_no: int, kills: pd.DataFrame | None, damages: pd.DataFr
         place = row.get("victim_place")
         if x is None or y is None:
             return None
-    zone = str(place) if place is not None and not pd.isna(place) else zone_at(zones, x, y)
+    zone = str(place) if place is not None and not pd.isna(place) else None
+    if zone not in zones:
+        # the event's place name may be a callout we could not confirm (fewer than two points);
+        # fall back to the same nearest-centroid rule the positions use
+        zone = zone_at(zones, x, y)
     return {"tick": int(row["tick"]), "second": round((int(row["tick"]) - freeze_end) / tickrate, 1),
             "zone": zone, "x": x, "y": y, "enemy_attacked": enemy_attacked}
 
@@ -251,18 +255,23 @@ def build_team_analysis(*, replay: dict, rounds: list[dict], players: list[dict]
             starts[int(r["round_no"])] = float(r["freeze_end_tick"])
     side_of = {}
     for r in rounds:
-        side_of[int(r["round_no"])] = "CT" if str(r.get("ct_team")) == team else "T"
+        ct_team = r.get("ct_team")
+        # no guessed side: an unknown ct_team would flip "enemy attacked" and the side split
+        side_of[int(r["round_no"])] = None if ct_team is None else (
+            "CT" if str(ct_team) == team else "T")
 
     zone_losses: list[dict] = []
     entries: list[dict] = []
-    commit_mine: list[float] = []
-    commit_theirs: list[float] = []
+    commit_pairs: list[tuple[float, float]] = []
+    commit_rounds: list[int] = []
+    seconds_by_round: dict[int, float] = {}
+    zone_by_round: dict[int, str | None] = {}
     per_round: list[dict] = []
     for r in rounds:
         round_no = int(r["round_no"])
         frame = frames.get(round_no)
         start = starts.get(round_no)
-        if frame is None or start is None:
+        if frame is None or start is None or side_of.get(round_no) is None:
             continue
         tracks = _tracks(frame, meta, label_of, team_of, zones)
         timeline, losses = _control(tracks, start, tickrate, team)
@@ -278,10 +287,11 @@ def build_team_analysis(*, replay: dict, rounds: list[dict], players: list[dict]
                             "enemy_attacked": contact["enemy_attacked"]})
             mine = _commit_seconds(tracks, contact["tick"], team)
             theirs = _commit_seconds(tracks, contact["tick"], opponent)
-            if mine is not None:
-                commit_mine.append(mine / tickrate)
-            if theirs is not None:
-                commit_theirs.append(theirs / tickrate)
+            if mine is not None and theirs is not None:
+                commit_pairs.append((mine / tickrate, theirs / tickrate))
+                commit_rounds.append(round_no)
+                seconds_by_round[round_no] = contact["second"]
+                zone_by_round[round_no] = contact["zone"]
         per_round.append({"round_no": round_no, "side": side_of.get(round_no),
                           "lost_zones": [{"zone": z, "second": s} for z, s in losses.items()]})
 
@@ -344,16 +354,18 @@ def build_team_analysis(*, replay: dict, rounds: list[dict], players: list[dict]
                        for entry in sorted(rows, key=lambda x: x["round_no"])],
         })
     # §D3 commitment after first contact
-    if commit_mine and commit_theirs:
-        ours, theirs = median(commit_mine), median(commit_theirs)
+    if commit_pairs:
+        ours = median(pair[0] for pair in commit_pairs)
+        theirs = median(pair[1] for pair in commit_pairs)
         items.append({
             "id": "commitment", "kind": "rotation",
             "sentence": (f"After first contact they had three players committed in {theirs:.0f} s "
-                         f"(median over {min(len(commit_mine), len(commit_theirs))} rounds); we "
+                         f"(median over {len(commit_pairs)} rounds); we "
                          f"took {ours:.0f} s."),
             "value": f"{theirs:.0f} s vs {ours:.0f} s", "value_label": "their commit vs ours",
-            "rounds": [{"round_no": e["round_no"], "second": e["second"], "zone": e["zone"]}
-                       for e in entries[:6]],
+            "rounds": [{"round_no": round_no, "second": seconds_by_round.get(round_no),
+                        "zone": zone_by_round.get(round_no)}
+                       for round_no in commit_rounds[:6]],
         })
 
     zones_out = [{"name": name, **zone} for name, zone in sorted(zones.items(),
@@ -370,9 +382,9 @@ def build_team_analysis(*, replay: dict, rounds: list[dict], players: list[dict]
         "zone_losses": sorted(zone_losses, key=lambda x: (x["round_no"], x["second"])),
         "entries": sorted(entries, key=lambda x: (x["round_no"], x["second"])),
         "deaths": deaths,
-        "commit": {"ours_s": round(median(commit_mine), 1) if commit_mine else None,
-                   "theirs_s": round(median(commit_theirs), 1) if commit_theirs else None,
-                   "rounds": min(len(commit_mine), len(commit_theirs))},
+        "commit": {"ours_s": round(median(pair[0] for pair in commit_pairs), 1) if commit_pairs else None,
+                   "theirs_s": round(median(pair[1] for pair in commit_pairs), 1) if commit_pairs else None,
+                   "rounds": len(commit_pairs), "round_numbers": commit_rounds},
         "per_round": per_round,
         "units": {"commit_units": COMMIT_UNITS, "commit_metres": round(COMMIT_UNITS * UNIT_M),
                   "bucket_s": BUCKET_S, "zone_max_units": ZONE_MAX_UNITS,

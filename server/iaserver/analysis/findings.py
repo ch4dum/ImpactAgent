@@ -376,6 +376,16 @@ def match_brief(data: MatchData, label: str | None = None) -> dict:
     rating = _metric(player, "hltv_rating")
     impact = _f(player.get("impact"))
     team = player.get("team")
+    team_name, team_block = data.team_for()
+    team_brief = None
+    if team_block:
+        team_brief = {
+            "team": team_name,
+            "you": team_name == data.you,
+            "sides": team_block.get("sides"),
+            "commit": team_block.get("commit"),
+            "items": team_block.get("items"),
+        }
     return {
         "player": {"label": label, "name": player["name"], "team": team,
                    "you": label == data.you},
@@ -390,6 +400,7 @@ def match_brief(data: MatchData, label: str | None = None) -> dict:
                           "kills": sides[s]["kills"], "deaths": sides[s]["deaths"]}
                       for s in ("CT", "T")},
         },
+        "team": team_brief,
         "findings": player_findings(data, label).get("findings", []),
         "worst_deaths": worst,
         "swing_rounds": _swing_rounds(data, team),
