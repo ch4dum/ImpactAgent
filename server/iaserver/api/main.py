@@ -10,7 +10,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from psycopg_pool import ConnectionPool
 
-from iaserver.api.ratelimit import RateLimiter, client_ip
+from iaserver.api.ratelimit import DailyLimiter, RateLimiter, client_ip
 from iaserver.api.routes import (admin, auth, coach, maps, matches, meta, players, privacy,
                                  uploads)
 from iaserver.core.db import api_pool
@@ -30,6 +30,8 @@ def create_app(settings: Settings | None = None, *, pool: ConnectionPool | None 
     s.require_session_secret()
     limiter = RateLimiter(s.rate_limit_per_minute)
     upload_limiter = RateLimiter(s.rate_limit_uploads_per_minute)
+    # Anonymous coach on the public sample match: per-IP per-day, no DB row (next-phase §A).
+    sample_coach_limiter = DailyLimiter(s.sample_coach_messages_per_day)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -59,6 +61,7 @@ def create_app(settings: Settings | None = None, *, pool: ConnectionPool | None 
     app.state.coach_provider_factory = coach_provider_factory
     app.state.limiter = limiter
     app.state.upload_limiter = upload_limiter
+    app.state.sample_coach_limiter = sample_coach_limiter
 
     @app.middleware("http")
     async def guard(request: Request, call_next):

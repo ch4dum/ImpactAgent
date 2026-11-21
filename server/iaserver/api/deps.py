@@ -73,6 +73,13 @@ def optional_user(request: Request, db: psycopg.Connection = Depends(get_db)) ->
     return None if row is None else dict(row)
 
 
+def optional_session_user(request: Request) -> dict | None:
+    """`optional_user` that gives its pool connection back before a streaming handler returns
+    (the anonymous sample coach uses the same stream as the signed-in one)."""
+    with request.app.state.pool.connection() as db:
+        return optional_user(request, db)
+
+
 def admin_user(user: dict = Depends(current_user)) -> dict:
     if not user.get("is_admin"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="admin only")

@@ -95,6 +95,13 @@ class Settings(BaseSettings):
     # The profile the simulated login signs in (seeded by `scripts/seed_dev.py`).
     dev_steam_id: str = "76561190000000099"
 
+    # --- Public sample match (landing, next-phase §A) ----------------------------------------
+    # One match id that GET /sample publishes and that anonymous visitors may read, including
+    # the 2D replay and a small anonymous coach budget. Empty = no public sample.
+    sample_match_id: str = ""
+    # Anonymous coach messages per client IP per day, only on the sample match (no DB row).
+    sample_coach_messages_per_day: int = 3
+
     # --- AI coach (docs/design/coach.md §0, §6) --------------------------------------------
     gemini_api_key: SecretStr = SecretStr("")
     coach_provider: str = "gemini"          # gemini | fake (tests)

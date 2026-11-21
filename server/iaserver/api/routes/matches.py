@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 
 import psycopg
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from impactagent.metrics.aim_score import aim_score_value
 from iaserver.analysis.replay_view import label_map
@@ -144,9 +144,9 @@ def _artifacts(db: psycopg.Connection, match: dict) -> dict[str, dict]:
     return chosen
 
 
-@router.get("/matches/{match_id}")
-def get_match(match_id: str, db=Depends(get_db)) -> dict:
-    match = _match_or_404(db, parse_uuid(match_id, "match_id"))
+def _match_payload(db: psycopg.Connection, match: dict, *,
+                   include_steam_ids: bool = True) -> dict:
+    """The scoreboard payload. `include_steam_ids=False` is for the public sample endpoint."""
     players = db.execute(
         """select steam_id, name, team, rounds_played, kills, deaths, assists, adr, kast_pct,
                   hs_pct, impact, metrics, redacted
@@ -163,11 +163,35 @@ def get_match(match_id: str, db=Depends(get_db)) -> dict:
         if p.pop("redacted"):
             p["steam_id"] = None
             p["name"] = f"Player {i + 1}"
+        elif not include_steam_ids:
+            p["steam_id"] = None
         p["label"] = label
         # §F: our own 0-100 aim score for this match (None when there is too little evidence)
         p["aim_score"] = aim_score_value((p.get("metrics") or {}).get("all") or {})
         out_players.append(p)
     return {"match": _public_match(match), "players": out_players}
+
+
+@router.get("/matches/{match_id}")
+def get_match(match_id: str, db=Depends(get_db)) -> dict:
+    match = _match_or_404(db, parse_uuid(match_id, "match_id"))
+    return _match_payload(db, match)
+
+
+@router.get("/sample")
+def get_sample(request: Request, db=Depends(get_db)) -> dict:
+    """The landing page's public sample match (next-phase §A): scoreboard, no steam ids.
+
+    The id comes from `SAMPLE_MATCH_ID`; the match stays unlisted, so this is the only way the
+    landing points at it. The replay/team/findings/coach endpoints are already readable by link.
+    """
+    sample_id = (request.app.state.settings.sample_match_id or "").strip()
+    if not sample_id:
+        raise HTTPException(status_code=404, detail="no sample match is configured")
+    match = _match_or_404(db, parse_uuid(sample_id, "sample_match_id"))
+    payload = _match_payload(db, match, include_steam_ids=False)
+    payload["match"]["match_id"] = str(match["match_id"])
+    return payload
 
 
 def _rounds_payload(db: psycopg.Connection, match: dict, reader: ParquetReader | None) -> list[dict]:

@@ -12,7 +12,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from iaserver.api.deps import current_user, get_db, get_reader, parse_uuid, session_user
+from iaserver.api.deps import current_user, get_db, get_reader, optional_session_user, parse_uuid
+from iaserver.api.ratelimit import client_ip
 from iaserver.api.routes.matches import _match_or_404
 from iaserver.coach import export, service
 from iaserver.coach.data import MatchData
@@ -53,44 +54,66 @@ def _provider(request: Request):
     return factory() if factory else get_provider(request.app.state.settings)
 
 
+def _is_sample_match(match_id, settings) -> bool:
+    """The configured public sample (next-phase §A) — the only match anonymous chat may read."""
+    wanted = (settings.sample_match_id or "").strip()
+    return bool(wanted) and str(match_id) == str(wanted)
+
+
 @router.post("/matches/{match_id}/chat")
-def chat(match_id: str, body: ChatIn, request: Request, user: dict = Depends(session_user)):
+def chat(match_id: str, body: ChatIn, request: Request,
+         user: dict | None = Depends(optional_session_user)):
     s = request.app.state.settings
     pool = request.app.state.pool
     mid = parse_uuid(match_id, "match_id")
+    anonymous = user is None
     with pool.connection() as db:
         match = _match_or_404(db, mid)
-        if not _can_chat(db, user, match["match_id"]):
-            raise HTTPException(status_code=403,
-                                detail="chat is for players of this match or its uploader")
         try:
             provider = _provider(request)
         except ProviderError as exc:
             return JSONResponse({"detail": service.ERROR_TEXT.get(exc.code, "coach error"),
                                  "code": exc.code}, status_code=503)
-        try:
-            usage_id = service.reserve(db, user["user_id"], match["match_id"],
-                                       limit=s.coach_messages_per_day, provider=provider.name,
-                                       model=provider.model)
-        except service.QuotaExceeded as exc:
-            return JSONResponse(
-                {"detail": "daily coach limit reached", "code": "quota_exceeded",
-                 "used": exc.used, "limit": exc.limit,
-                 "resets_at": exc.resets_at.isoformat() if exc.resets_at else None},
-                status_code=429)
-        db.commit()
+        if anonymous:
+            # The landing's sample match is readable without an account. The coach budget is
+            # per IP per day and leaves no `coach_usage` row (there is no user to key it on).
+            if not _is_sample_match(match["match_id"], s):
+                raise HTTPException(status_code=401, detail="not logged in")
+            allowed, used = request.app.state.sample_coach_limiter.allow(client_ip(request, s))
+            if not allowed:
+                return JSONResponse(
+                    {"detail": "daily sample coach limit reached", "code": "quota_exceeded",
+                     "used": used, "limit": s.sample_coach_messages_per_day},
+                    status_code=429)
+            usage_id: int | None = None
+        else:
+            if not _can_chat(db, user, match["match_id"]):
+                raise HTTPException(status_code=403,
+                                    detail="chat is for players of this match or its uploader")
+            try:
+                usage_id = service.reserve(db, user["user_id"], match["match_id"],
+                                           limit=s.coach_messages_per_day, provider=provider.name,
+                                           model=provider.model)
+            except service.QuotaExceeded as exc:
+                return JSONResponse(
+                    {"detail": "daily coach limit reached", "code": "quota_exceeded",
+                     "used": exc.used, "limit": exc.limit,
+                     "resets_at": exc.resets_at.isoformat() if exc.resets_at else None},
+                    status_code=429)
+            db.commit()
         try:
             data = MatchData.load(db, request.app.state.reader, match,
-                                  you_steam_id=user.get("steam_id"))
+                                  you_steam_id=user.get("steam_id") if user else None)
         except Exception:  # noqa: BLE001 - the quota row must not stay `running` for 24 h
             logger.exception("coach: MatchData.load failed after reserving usage %s", usage_id)
             # A failed query leaves the connection's transaction aborted, and `finish` opens a
             # savepoint: roll back first or the update below raises InFailedSqlTransaction
             # (review R139).
             db.rollback()
-            service.finish(db, usage_id,
-                           service.ChatOutcome(status="failed", error_code="internal_error"), 0)
-            db.commit()
+            if usage_id is not None:
+                service.finish(db, usage_id,
+                               service.ChatOutcome(status="failed", error_code="internal_error"), 0)
+                db.commit()
             raise HTTPException(status_code=500, detail="coach error") from None
     limits = service.ChatLimits(max_output_tokens=s.coach_max_output_tokens,
                                 thinking_budget=s.coach_thinking_budget,
@@ -114,9 +137,10 @@ def chat(match_id: str, body: ChatIn, request: Request, user: dict = Depends(ses
         finally:
             if outcome.status == "running":       # client went away mid-stream
                 outcome.status, outcome.error_code = "failed", "aborted"
-            with pool.connection() as db2:
-                service.finish(db2, usage_id, outcome,
-                               int((time.monotonic() - started) * 1000))
+            if usage_id is not None:
+                with pool.connection() as db2:
+                    service.finish(db2, usage_id, outcome,
+                                   int((time.monotonic() - started) * 1000))
 
     return StreamingResponse(stream(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

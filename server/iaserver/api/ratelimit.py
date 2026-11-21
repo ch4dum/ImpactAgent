@@ -78,3 +78,42 @@ class RateLimiter:
     def reset(self) -> None:
         with self._lock:
             self._hits.clear()
+
+
+class DailyLimiter:
+    """A per-key 24 h counter for the anonymous sample coach.
+
+    In-process like `RateLimiter`: one beta box means one counter, and a restart only gives the
+    demo back a few messages. Keys are pruned once their day has passed, so a stream of IPs
+    cannot grow the dict forever. The signed-in coach keeps its `coach_usage` rows instead.
+    """
+
+    MAX_KEYS = 4096
+    WINDOW_S = 86400.0
+
+    def __init__(self, per_day: int):
+        self.per_day = max(0, int(per_day))
+        self._hits: dict[str, deque[float]] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, key: str, now: float | None = None) -> tuple[bool, int]:
+        """-> (allowed, used). `used` is the count after the call when allowed, else the count."""
+        if self.per_day <= 0:
+            return False, 0
+        now = time.monotonic() if now is None else now
+        window = now - self.WINDOW_S
+        with self._lock:
+            hits = self._hits.setdefault(key, deque())
+            while hits and hits[0] < window:
+                hits.popleft()
+            if len(hits) >= self.per_day:
+                return False, len(hits)
+            hits.append(now)
+            if len(self._hits) > self.MAX_KEYS:
+                for old in [k for k, v in self._hits.items() if not v or v[-1] < window]:
+                    del self._hits[old]
+            return True, len(hits)
+
+    def reset(self) -> None:
+        with self._lock:
+            self._hits.clear()

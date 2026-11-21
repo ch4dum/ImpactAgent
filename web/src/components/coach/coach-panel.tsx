@@ -38,6 +38,7 @@ export function CoachPanel({ matchId, roundsPlayed, suggestions, open, onOpen, o
   const [busy, setBusy] = useState(false);
   const [usage, setUsage] = useState<CoachUsage | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [anonymousSample, setAnonymousSample] = useState(false);
   const abort = useRef<AbortController | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
 
@@ -48,16 +49,37 @@ export function CoachPanel({ matchId, roundsPlayed, suggestions, open, onOpen, o
       .catch(() => setUsage(null));
   }, [me]);
 
+  // The landing's sample match is open to anonymous readers (next-phase §A). Ask the API which
+  // match that is instead of hardcoding an id: no sample configured -> the sign-in note stays.
+  useEffect(() => {
+    if (me) {
+      setAnonymousSample(false);
+      return;
+    }
+    let cancelled = false;
+    api<{ match: { match_id: string } }>("/sample")
+      .then((body) => {
+        if (!cancelled) setAnonymousSample(body.match.match_id === matchId);
+      })
+      .catch(() => {
+        if (!cancelled) setAnonymousSample(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [me, matchId]);
+
   useEffect(() => {
     const node = scroller.current;
     if (node) node.scrollTop = node.scrollHeight;
   }, [turns, busy]);
 
   const refreshUsage = useCallback(() => {
+    if (!me) return;
     api<CoachUsage>("/me/coach/usage")
       .then(setUsage)
       .catch(() => undefined);
-  }, []);
+  }, [me]);
 
   const send = useCallback(
     async (text: string) => {
@@ -135,7 +157,7 @@ export function CoachPanel({ matchId, roundsPlayed, suggestions, open, onOpen, o
     <div className="px-1 py-8">
       <div className="h-16 animate-pulse bg-white/[0.03]" />
     </div>
-  ) : !me ? (
+  ) : !me && !anonymousSample ? (
     <div className="py-6">
       <p className="text-[13px] leading-relaxed text-muted">
         Sign in to ask about this match. The coach answers the uploader, a player in the match, or
@@ -153,6 +175,11 @@ export function CoachPanel({ matchId, roundsPlayed, suggestions, open, onOpen, o
             <p className="text-[13px] leading-relaxed text-muted">
               Ask about a round, a death or a buy. Start here:
             </p>
+            {!me ? (
+              <p className="mt-1 text-[11px] leading-relaxed text-dim">
+                Public sample match: a few questions per day work without signing in.
+              </p>
+            ) : null}
             <div className="mt-2">
               {suggestions.map((suggestion) => (
                 <button
