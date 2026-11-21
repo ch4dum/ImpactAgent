@@ -26,7 +26,7 @@ def test_meta_endpoints(app_env):
     version = app_env.client.get("/version").json()
     assert version["pipeline_version"].startswith("p2-")
     registry = app_env.client.get("/registry").json()["metrics"]
-    assert len(registry) == 56
+    assert len(registry) == 57
     assert {"id", "label", "unit", "direction"} <= set(registry[0])
 
 

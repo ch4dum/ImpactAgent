@@ -22,6 +22,7 @@ from impactagent.constants import (
     TRADE_WINDOW_SECONDS,
 )
 from impactagent.metrics import numden
+from impactagent.metrics.aim_score import aim_score_value
 from impactagent.metrics.aim import aim_metrics
 from impactagent.metrics.rws import rws_metrics
 from impactagent.parse.demo import ParsedDemo
@@ -430,7 +431,12 @@ def match_tables(p: ParsedDemo, events: pd.DataFrame | None = None) -> dict[str,
     # Impact gets the post_match-filtered p plus all kills for its clutch categories.
     impact = impact_metrics(replace(p, kills=all_kills), events)
     names = p.players.set_index("steam_id")[["name", "team"]]
-    metrics = names.join(gen).join(util).join(trades).join(clutch).join(aim).join(rws).join(impact)
+    metrics = names.join(gen).join(util).join(trades).join(clutch).join(aim).join(rws).join(impact).copy()
+    # Aim 0-100 (§F): a composite of the aim columns above, written like every other metric so the
+    # registry, metric_values and the scoreboard read one value (docs/design/aim-score.md).
+    metrics["aim_score"] = pd.Series(
+        [aim_score_value(row) for row in metrics.to_dict("records")],
+        index=metrics.index, dtype="float64")
     metrics, metric_numden = numden.split(metrics)
     return {"metrics": metrics, "player_rounds": pr, "clutches": clutches, "numden": metric_numden}
 

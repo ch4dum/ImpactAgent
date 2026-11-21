@@ -798,3 +798,18 @@
   ref: docs/metrics/leetify-metrics-spec.md#14-crosshair-placement-preaim-
   note: our own definition; Leetify's is not reproduced yet (deviation per match in spec §1 / §3, 'นิยามของเรา')
   status: calibrating
+
+- id: aim_score
+  label: Aim Score
+  category: aim
+  unit: score
+  format: "0"
+  direction: higher_better
+  aggregation: mean
+  cross_match: recompute
+  source: weighted 0-100 over the aim metrics (docs/design/aim-score.md); null below MIN_SHOTS / MIN_COMPONENTS
+  scopes: [all]
+  coach_hint: 0-100 aim score for this match; compare within the match and across the recent matches that have one.
+  ref: docs/design/aim-score.md
+  note: our own composite metric; the per-match value is the weighted mean of the component points, and across matches it is recomputed per match and averaged (docs/design/aim-score.md#cross-match-profile)
+  status: custom
