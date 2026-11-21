@@ -25,12 +25,17 @@ const TABS = [
 type TabId = (typeof TABS)[number]["id"];
 
 /** Which registry metrics belong to each sub-tab (the registry has no trades/opening category). */
-function metricIds(tab: TabId, registry: RegistryMetric[]): string[] {
+export function metricIds(tab: TabId, registry: RegistryMetric[]): string[] {
   const byCategory = (category: string) =>
     registry.filter((metric) => metric.category === category).map((metric) => metric.id);
-  if (tab === "trades") return byCategory("general").filter((id) => id.includes("trade"));
-  if (tab === "opening") return byCategory("general").filter((id) => id.startsWith("opening"));
-  if (tab === "clutch") return byCategory("general").filter((id) => id.startsWith("clutch"));
+  const all = registry.map((metric) => metric.id);
+  if (tab === "trades") {
+    // trade metrics live under `positioning` in registry.yaml; `opening_traded_pct` is opening
+    return all.filter((id) => (id.startsWith("trade") || id.startsWith("traded"))
+      && !id.startsWith("opening"));
+  }
+  if (tab === "opening") return all.filter((id) => id.startsWith("opening"));
+  if (tab === "clutch") return all.filter((id) => id.startsWith("clutch"));
   return byCategory(tab);
 }
 
@@ -47,7 +52,7 @@ function tone(value: number | null, min: number, max: number, higher: boolean): 
 export function DetailsView({ rows, registry, winner, onSelect }: Props) {
   const [tab, setTab] = useState<TabId>("general");
   const byId = useMemo(() => new Map(registry.map((metric) => [metric.id, metric])), [registry]);
-  const ids = useMemo(() => metricIds(tab, registry).slice(0, 8), [tab, registry]);
+  const ids = useMemo(() => metricIds(tab, registry), [tab, registry]);
 
   const columns = ids.map((id) => {
     const meta = byId.get(id);
@@ -103,9 +108,13 @@ export function DetailsView({ rows, registry, winner, onSelect }: Props) {
                   <th colSpan={columns.length + 1} className="border-t border-line-strong py-2 text-left">
                     <span className="flex items-baseline gap-2">
                       <span className="text-[12px] font-semibold text-ink">{teamName(team)}</span>
-                      <span className={`text-[10px] ${winner === team ? "text-good" : "text-bad"}`}>
-                        {winner === team ? "WIN" : "LOSS"}
-                      </span>
+                      {winner === "a" || winner === "b" ? (
+                        <span className={`text-[10px] ${winner === team ? "text-good" : "text-bad"}`}>
+                          {winner === team ? "WIN" : "LOSS"}
+                        </span>
+                      ) : (
+                        <span className="text-[10px] text-dim">DRAW</span>
+                      )}
                     </span>
                   </th>
                 </tr>
@@ -123,7 +132,7 @@ export function DetailsView({ rows, registry, winner, onSelect }: Props) {
                           {value !== null && column.best === row.key ? (
                             <span className="ml-0.5 text-[9px]" style={{ color: "#ffd166" }}>★</span>
                           ) : null}
-                          {column.meta?.status === "calibrating" ? (
+                          {value !== null && column.meta?.status === "calibrating" ? (
                             <span className="ml-0.5 text-[8px] text-dim">~</span>
                           ) : null}
                         </td>

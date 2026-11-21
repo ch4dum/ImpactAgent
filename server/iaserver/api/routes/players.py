@@ -6,6 +6,7 @@ import base64
 import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from impactagent.metrics.aim_score import aim_score_value
 from impactagent.metrics.registry import load_registry
 
 from iaserver.api.deps import get_db
@@ -77,14 +78,11 @@ def player_matches(steam_id: str, db=Depends(get_db),
               from match_players mp join matches m on m.match_id = mp.match_id
              where {where} order by mp.played_at desc, mp.match_id desc limit %s""",
         params).fetchall()
-    from impactagent.metrics.aim_score import aim_score
-
     out = []
     for row in rows:
         entry = dict(row)
         metrics = entry.pop("metrics", None) or {}
-        score = aim_score((metrics.get("all") or {}))
-        entry["aim_score"] = None if score is None else score["score"]
+        entry["aim_score"] = aim_score_value((metrics.get("all") or {}))
         out.append(entry)
     next_cursor = None
     if len(out) == limit:   # played_at is NOT NULL, so every page can continue
@@ -102,8 +100,6 @@ def player_metrics(steam_id: str, db=Depends(get_db), ids: str | None = None,
     _profile_or_404(db, steam_id)
     wanted = [i.strip() for i in (ids or "").split(",") if i.strip()]
     rules = _cross_match()
-    from impactagent.metrics.aim_score import aim_score
-
     rows = db.execute(
         """select mp.metrics from match_players mp
             where mp.steam_id = %s and not mp.redacted
@@ -113,9 +109,9 @@ def player_metrics(steam_id: str, db=Depends(get_db), ids: str | None = None,
     aim_scores: list[float] = []
     for row in rows:
         metrics = (row["metrics"] or {}).get("all", {})
-        score = aim_score(metrics)
+        score = aim_score_value(metrics)
         if score is not None:
-            aim_scores.append(score["score"])
+            aim_scores.append(score)
         for metric_id, triple in metrics.items():
             if wanted and metric_id not in wanted:
                 continue
@@ -151,31 +147,34 @@ def player_metrics(steam_id: str, db=Depends(get_db), ids: str | None = None,
 @router.get("/players/{steam_id}/teammates")
 def player_teammates(steam_id: str, db=Depends(get_db),
                      last_n: int = Query(default=30, ge=1, le=100)) -> dict:
-    """The players who shared the last_n matches with this profile (redacted rows are dropped).
+    """The teammates this profile shared its last_n matches with (§A, backend.md §7).
 
-    Names only: this is the same information the match pages already show, aggregated for the
-    profile's Teammates tab (§A). No profile of another player is exposed.
+    Only the same side counts: a player on the other team is not a teammate even though they were
+    in the match. Privacy (§9): names and the shared-match record only — no steam_id, no
+    cross-match stats of another person; this is exactly what the match pages already show.
     """
     _profile_or_404(db, steam_id)
     rows = db.execute(
         """with mine as (
-               select match_id from match_players
+               select match_id, team from match_players
                 where steam_id = %s and not redacted
                 order by played_at desc limit %s
            )
-           select mp.steam_id, mp.name, count(*) as matches,
-                  sum(case when m.winner = mp.team then 1 else 0 end) as wins,
-                  sum(mp.kills) as kills, sum(mp.deaths) as deaths
-             from match_players mp join matches m on m.match_id = mp.match_id
-            where mp.match_id in (select match_id from mine)
-              and mp.steam_id <> %s and not mp.redacted
-            group by mp.steam_id, mp.name
+           select mp.name, count(*) as matches,
+                  sum(case when m.winner = mp.team then 1 else 0 end) as wins
+             from match_players mp
+             join mine on mine.match_id = mp.match_id and mine.team = mp.team
+             join matches m on m.match_id = mp.match_id
+            where mp.steam_id <> %s and not mp.redacted
+            group by mp.name
             order by matches desc, wins desc, mp.name
             limit 12""", (steam_id, last_n, steam_id)).fetchall()
     out = []
     for row in rows:
         entry = dict(row)
         entry["win_pct"] = round(100.0 * int(entry["wins"]) / int(entry["matches"]), 1)
-        entry["kd"] = round(int(entry["kills"]) / int(entry["deaths"]), 2) if entry["deaths"] else None
         out.append(entry)
-    return {"teammates": out, "matches": last_n}
+    shared = db.execute(
+        "select count(*) as n from (select match_id from match_players where steam_id = %s "
+        "and not redacted order by played_at desc limit %s) mine", (steam_id, last_n)).fetchone()
+    return {"teammates": out, "matches": int(shared["n"]) if shared else 0}

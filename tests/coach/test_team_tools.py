@@ -63,7 +63,22 @@ def test_brief_and_persona_carry_the_team_level():
     brief = match_brief(data)
     assert brief["team"]["team"] == "a"
     assert brief["team"]["items"][0]["id"] == "zone_deaths"
+    # the brief's `you` compares the team, not the P-label (review R162)
+    assert brief["team"]["you"] is True
+    other = match_brief(make_data(you="76561198000000004", team=make_team(you_team="b")))
+    assert other["team"]["you"] is False
     prompt = persona.system_prompt(data, "Agent")
     assert "team level first" in prompt.lower()
     assert "team_patterns" in prompt and "replay_link" in prompt
     assert "zone_deaths" in prompt          # the brief itself is in the context block
+
+
+def test_label_map_with_adds_the_pseudonym_of_a_redacted_row():
+    """The coach's team analysis must see a redacted player after the bundle was rewritten (R163)."""
+    from iaserver.coach.data import MatchData
+
+    rows = [{"steam_id": "111", "name": "Alpha", "team": "a", "kills": 9, "redacted": False},
+            {"steam_id": "222", "name": "Beta", "team": "b", "kills": 3, "redacted": True}]
+    mapping = MatchData.label_map_with(rows, {"222": "redacted-abc"})
+    assert mapping["111"] == "P1" and mapping["222"] == "P2"
+    assert mapping["redacted-abc"] == "P2"

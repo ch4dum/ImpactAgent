@@ -381,7 +381,7 @@ def match_brief(data: MatchData, label: str | None = None) -> dict:
     if team_block:
         team_brief = {
             "team": team_name,
-            "you": team_name == data.you,
+            "you": team_name is not None and team_name == data.team_of_you(),
             "sides": team_block.get("sides"),
             "commit": team_block.get("commit"),
             "items": team_block.get("items"),

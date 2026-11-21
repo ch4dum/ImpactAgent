@@ -40,19 +40,31 @@ def test_match_and_lists_carry_the_aim_score(app_env, pg, bundle_dir):
         pg.execute("delete from auth.users where id = %s", (user_id,))
 
 
-def test_profile_teammates_group_the_other_nine(app_env, pg, bundle_dir):
+def test_profile_teammates_group_the_same_side_only(app_env, pg, bundle_dir):
     from tests.server.apibase import seed_match
 
     payload, match_id = seed_match(pg, bundle_dir)
     steam_id = str(payload["players"][0]["steam_id"])
+    side = next(p["team"] for p in payload["players"] if str(p["steam_id"]) == steam_id)
     user_id = _user_for_player(pg, steam_id)
     try:
         body = app_env.client.get(f"/players/{steam_id}/teammates?last_n=30").json()
         mates = body["teammates"]
-        assert len(mates) == len(payload["players"]) - 1
-        assert steam_id not in {mate["steam_id"] for mate in mates}
+        expected = len([p for p in payload["players"] if p["team"] == side]) - 1
+        assert len(mates) == expected == 4          # the other side never counts as a teammate
+        names = {str(p["name"]) for p in payload["players"] if p["team"] == side}
+        assert {mate["name"] for mate in mates} <= names
         assert all(mate["matches"] == 1 and 0 <= mate["win_pct"] <= 100 for mate in mates)
-        # a profile that does not exist is still a 404 (privacy §9)
+        # privacy §9: no steam id and no cross-match stats of another person
+        assert all("steam_id" not in mate and "kd" not in mate and "kills" not in mate
+                   for mate in mates)
+        assert body["matches"] == 1
+        # a redacted teammate is not counted
+        pg.execute("update match_players set redacted = true where match_id = %s and steam_id = %s",
+                   (match_id, next(p["steam_id"] for p in payload["players"]
+                                   if p["team"] == side and str(p["steam_id"]) != steam_id)))
+        assert len(app_env.client.get(f"/players/{steam_id}/teammates").json()["teammates"]) == 3
+        # a profile that does not exist is still a 404
         assert app_env.client.get("/players/76561190000009999/teammates").status_code == 404
     finally:
         pg.execute("delete from matches where match_id = %s", (match_id,))

@@ -9,14 +9,10 @@ import { teamName } from "@/lib/format";
 import type { PlayerMatch } from "@/lib/types";
 
 type Teammate = {
-  steam_id: string;
   name: string;
   matches: number;
   wins: number;
   win_pct: number;
-  kills: number;
-  deaths: number;
-  kd: number | null;
 };
 
 type CrossMetrics = {
@@ -177,7 +173,7 @@ export function ProfileView({ steamId }: Props) {
               <Figure label="Impact / round" value={impact === null ? "–" : `${impact > 0 ? "+" : ""}${num(impact, 2)}`} hint="win probability points" />
               <Figure label="KAST" value={pct(kast)} hint="kill, assist, survive or trade" />
               <Figure label="ADR" value={num(adr, 0)} hint="damage per round" />
-              <Figure label="K/D" value={num(kd, 2)} hint={`${totals?.kills ?? 0} kills · ${totals?.deaths ?? 0} deaths`} />
+              <Figure label="K/D (career)" value={num(kd, 2)} hint={`${totals?.kills ?? 0} kills · ${totals?.deaths ?? 0} deaths`} />
               <Figure label="Win rate" value={pct(winRate)} hint={`${wins}/${history.length} matches`} />
             </dl>
             <p className="mt-6 text-[11px] leading-relaxed text-dim">
@@ -244,11 +240,11 @@ export function ProfileView({ steamId }: Props) {
         ) : (
           <ul className="mt-4 divide-y divide-line">
             {teammates.map((mate) => (
-              <li key={mate.steam_id} className="flex items-baseline justify-between gap-4 py-2.5 text-[13px]">
+              <li key={mate.name} className="flex items-baseline justify-between gap-4 py-2.5 text-[13px]">
                 <span className="truncate text-ink">{mate.name}</span>
                 <span className="num shrink-0 text-[11px] text-dim">
                   {mate.matches} matches · <span className={mate.win_pct >= 50 ? "text-good" : "text-muted"}>{mate.win_pct.toFixed(0)}%</span>
-                  {" · "}K/D {mate.kd === null ? "–" : mate.kd.toFixed(2)}
+
                 </span>
               </li>
             ))}

@@ -52,6 +52,12 @@ def _points(value: float, low: float, high: float, higher_is_better: bool) -> fl
     return max(0.0, min(100.0, ratio * 100.0))
 
 
+def aim_score_value(metrics: dict[str, Any]) -> float | None:
+    """The bare 0–100 score for one player's `metrics.all`, or None (shared by all call sites)."""
+    result = aim_score(metrics)
+    return None if result is None else result["score"]
+
+
 def aim_score(metrics: dict[str, Any], *, min_shots: int = MIN_SHOTS,
               min_components: int = MIN_COMPONENTS) -> dict | None:
     """-> {"score", "parts": [{id, value, points, weight, unit}], "components"} or None.

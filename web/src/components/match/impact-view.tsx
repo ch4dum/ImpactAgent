@@ -32,11 +32,14 @@ function pp(fraction: number | null | undefined, digits = 1): string {
 export function ImpactView({ matchId, rows, rounds, roundsPlayed, onReplay }: Props) {
   const [selected, setSelected] = useState<string | null>(null);
   const [data, setData] = useState<RatingBreakdown | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // which player's request failed: `null` = no failure, so changing the player retries
+  const [errorFor, setErrorFor] = useState<string | null>(null);
+  const [nonce, setNonce] = useState(0);
 
+  const pickable = useMemo(() => rows.filter((row) => row.player.steam_id), [rows]);
   const activeRow = useMemo(
-    () => rows.find((row) => row.key === selected) ?? rows.find((row) => row.player.steam_id) ?? rows[0] ?? null,
-    [rows, selected],
+    () => pickable.find((row) => row.key === selected) ?? pickable[0] ?? null,
+    [pickable, selected],
   );
   const steamId = activeRow?.player.steam_id ?? null;
 
@@ -45,30 +48,46 @@ export function ImpactView({ matchId, rows, rounds, roundsPlayed, onReplay }: Pr
     let cancelled = false;
     api<RatingBreakdown>(`/matches/${matchId}/rating-breakdown?steam_id=${steamId}&by_round=true`)
       .then((body) => {
-        if (!cancelled) setData(body);
+        if (cancelled) return;
+        setData(body);
+        setErrorFor(null);
       })
       .catch(() => {
-        if (!cancelled) setError("This player's impact is not stored for this match (or they are hidden).");
+        if (!cancelled) setErrorFor(steamId);
       });
     return () => {
       cancelled = true;
     };
-  }, [matchId, steamId]);
+  }, [matchId, steamId, nonce]);
 
   if (!activeRow) {
     return <p className="border-t border-line py-6 text-[13px] text-muted">No players in this match.</p>;
   }
-  if (error) {
+  if (errorFor === steamId) {
     return (
-      <div>
-        <p className="border-t border-line py-6 text-[13px] text-muted">{error}</p>
-        <button type="button" className="btn-line text-[12px]" onClick={() => setSelected(null)}>
-          Try the first player
-        </button>
+      <div className="border-t border-line py-6">
+        <p className="text-[13px] text-muted">
+          This player&apos;s impact is not stored for this match (or they are hidden).
+        </p>
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <label className="flex items-center gap-2 text-[12px] text-dim">
+            Player
+            <select value={activeRow.key} onChange={(event) => setSelected(event.target.value)}
+              className="h-8 border border-line bg-transparent px-2 text-[12px] text-ink outline-none">
+              {pickable.map((row) => (
+                <option key={row.key} value={row.key} className="bg-paper">{row.player.name}</option>
+              ))}
+            </select>
+          </label>
+          <button type="button" className="btn-line !px-3 !py-1.5 text-[12px]"
+            onClick={() => setNonce((value) => value + 1)}>
+            Try again
+          </button>
+        </div>
       </div>
     );
   }
-  // the panel is keyed by the player's id: a request for another player must not show stale bars
+  // a request for another player must not show stale bars
   if (!data || data.steam_id !== steamId) {
     return <div className="mt-4 h-64 animate-pulse bg-white/[0.03]" />;
   }
@@ -83,6 +102,12 @@ export function ImpactView({ matchId, rows, rounds, roundsPlayed, onReplay }: Pr
   const categories = [...byCategory.entries()].sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
   const maxCategory = Math.max(0.0001, ...categories.map(([, sum]) => Math.abs(sum)));
   const roundRows = data.rounds ?? [];
+  // every round gets a slot, so the axis has no holes where there was no credit event
+  const bars = Array.from({ length: Math.max(roundsPlayed, roundRows.length) }, (_, index) => {
+    const roundNo = index + 1;
+    return roundRows.find((row) => row.round_no === roundNo)
+      ?? { round_no: roundNo, total: 0, parts: [] };
+  });
   const maxRound = Math.max(0.0001, ...roundRows.map((row) => Math.abs(row.total)));
   const sideOf = (roundNo: number): "CT" | "T" | null => {
     const round = rounds.find((item) => item.round_no === roundNo);
@@ -104,7 +129,7 @@ export function ImpactView({ matchId, rows, rounds, roundsPlayed, onReplay }: Pr
           <select value={activeRow.key}
             onChange={(event) => setSelected(event.target.value)}
             className="h-8 border border-line bg-transparent px-2 text-[12px] text-ink outline-none">
-            {rows.map((row) => (
+            {pickable.map((row) => (
               <option key={row.key} value={row.key} className="bg-paper">
                 {row.player.name}
               </option>
@@ -157,7 +182,7 @@ export function ImpactView({ matchId, rows, rounds, roundsPlayed, onReplay }: Pr
         ) : (
           <>
             <div className="mt-2 flex h-32 items-center gap-1 overflow-x-auto">
-              {roundRows.map((row) => {
+              {bars.map((row) => {
                 const side = sideOf(row.round_no);
                 const height = Math.max(3, (Math.abs(row.total) / maxRound) * 100);
                 const positive = row.total >= 0;

@@ -16,6 +16,7 @@ from typing import Any
 
 import pandas as pd
 
+from impactagent.metrics.aim_score import aim_score_value
 from iaserver.api.registry import registry_public
 
 NAME_MAX = 32
@@ -74,6 +75,31 @@ class MatchData:
 
     # -------------------------------------------------------------- construction
     @staticmethod
+    def _pseudonyms(db, players: list[dict]) -> dict[str, str]:
+        """Redacted steam id -> the hash the worker wrote into the bundle (review R163).
+
+        Same source as `GET /matches/{id}/replay`: `redacted_pseudonyms` (the API never holds the
+        salt). Without the table (an older database) the team analysis just sees the real ids.
+        """
+        hidden = [str(p["steam_id"]) for p in players if p.get("redacted") and p.get("steam_id")]
+        if not hidden:
+            return {}
+        try:
+            rows = db.execute(
+                "select steam_id, pseudonym from redacted_pseudonyms where steam_id = any(%s)",
+                (hidden,)).fetchall()
+        except Exception:  # noqa: BLE001 - team analysis is optional, the chat must still work
+            return {}
+        return {str(r["steam_id"]): str(r["pseudonym"]) for r in rows}
+
+    @staticmethod
+    def label_map_with(players: list[dict], pseudonyms: dict[str, str]) -> dict[str, str]:
+        """`label_map` plus the pseudonym of every redacted player (analysis/replay_view)."""
+        from iaserver.analysis.replay_view import label_map
+
+        return label_map(players, pseudonyms)
+
+    @staticmethod
     def label_map(players: list[dict]) -> dict[str, str]:
         """steam_id -> label: team a then team b, each by kills desc (stable and readable)."""
         order = sorted(range(len(players)),
@@ -98,21 +124,19 @@ class MatchData:
                        key=lambda i: (str(players[i].get("team") or "z"),
                                       -(players[i].get("kills") or 0)))
         label_of = cls.label_map(players)
-        from impactagent.metrics.aim_score import aim_score
-
         out_players = []
         for n, i in enumerate(order):
             p = players[i]
             label = f"P{n + 1}"
             redacted = bool(p.get("redacted"))
             metrics = (p.get("metrics") or {}).get("all", {})
-            score = aim_score(metrics)
+            score = aim_score_value(metrics)
             out_players.append({
                 "label": label,
                 "name": anon[i] if redacted else clean_name(p.get("name")),
                 "team": p.get("team"),
                 **{k: _num(p.get(k)) for k in SCORE_KEYS},
-                "aim_score": None if score is None else score["score"],
+                "aim_score": score,
                 "metrics": {mid: [_num(x) for x in (vals if isinstance(vals, list) else [vals])]
                             for mid, vals in metrics.items()},
                 "redacted": redacted,
@@ -338,8 +362,9 @@ class MatchData:
                     replay = None
         deaths = build_deaths(replay, kills, rating_events, players, ticks,
                               match.get("tickrate"))
-        team = cls.team_block(replay, rounds, players, cls.label_map(players), ticks, kills,
-                              damages)
+        team = cls.team_block(replay, rounds, players,
+                              cls.label_map_with(players, cls._pseudonyms(db, players)),
+                              ticks, kills, damages)
         return cls.build(match, players, rounds, prs, kills=kills, round_ticks=ticks,
                          you_steam_id=you_steam_id, you_label=you_label, deaths=deaths,
                          wp_rounds=cls.wp_rounds_from(wp_states, rounds),

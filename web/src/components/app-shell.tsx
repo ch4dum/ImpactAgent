@@ -101,8 +101,13 @@ function TopBar({ me }: { me: Me }) {
       <Link href="/" className="display mr-1 text-[15px] font-semibold text-ink lg:hidden">
         {PRODUCT_NAME}
       </Link>
-      <SearchBox steamId={me.steam_id} />
-      <Link href="/upload" className="btn-primary !px-3 !py-2 text-[12px]">
+      <div className="mr-auto hidden w-full max-w-[420px] sm:block">
+        <SearchBox steamId={me.steam_id} />
+      </div>
+      <Link href="/matches" aria-label="Search matches" className="flex h-9 items-center px-1 text-muted sm:hidden">
+        <Search size={17} />
+      </Link>
+      <Link href="/upload" className="ml-auto btn-primary !px-3 !py-2 text-[12px] sm:ml-0">
         <Upload size={13} /> <span className="hidden sm:inline">Upload</span>
       </Link>
       <AccountMenu me={me} />
