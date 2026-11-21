@@ -34,7 +34,7 @@ export function readQuery(name: string): string | null {
   return new URLSearchParams(window.location.search).get(name);
 }
 
-export function writeQuery(patch: Record<string, string | null>): void {
+export function writeQuery(patch: Record<string, string | null>, options: { push?: boolean } = {}): void {
   if (typeof window === "undefined") return;
   const url = new URL(window.location.href);
   let changed = false;
@@ -50,12 +50,16 @@ export function writeQuery(patch: Record<string, string | null>): void {
     }
   }
   if (!changed) return;
-  window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+  const next = `${url.pathname}${url.search}${url.hash}`;
+  // a tab or round change is a place you may want to go back to; a seek (t) is not
+  if (options.push) window.history.pushState(null, "", next);
+  else window.history.replaceState(null, "", next);
   emit();
 }
 
-export function useQueryParam(name: string): [string | null, (value: string | null) => void] {
+export function useQueryParam(name: string, options: { push?: boolean } = {}): [string | null, (value: string | null) => void] {
   const value = useSyncExternalStore(subscribe, () => readQuery(name), () => null);
-  const set = useCallback((next: string | null) => writeQuery({ [name]: next }), [name]);
+  const push = Boolean(options.push);
+  const set = useCallback((next: string | null) => writeQuery({ [name]: next }, { push }), [name, push]);
   return [value, set];
 }

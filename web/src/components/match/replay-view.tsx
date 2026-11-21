@@ -63,7 +63,7 @@ function sampleIndex(ticks: number[], tick: number): number {
  * without an effect that writes state.
  */
 export function ReplayView({ matchId, rounds, yourTeam, tickrate }: Props) {
-  const [roundParam, setRoundParam] = useQueryParam("round");
+  const [roundParam, setRoundParam] = useQueryParam("round", { push: true });
   const [timeParam, setTimeParam] = useQueryParam("t");
   const [data, setData] = useState<ReplayResponse | null>(null);
   const [error, setError] = useState<string | null>(null);

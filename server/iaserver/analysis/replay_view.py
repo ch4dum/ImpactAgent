@@ -26,9 +26,34 @@ import pandas as pd
 FLAG = {"ducking": 1, "scoped": 2, "defusing": 4, "blind": 8, "has_bomb": 16}
 SMOKE_RADIUS = 144.0            # game units, the radius the visibility model uses (impactagent)
 FIRE_MAX_S = 8.0                # a molotov burns at most this long; the damage ticks say where
+FIRE_NEAR_UNITS = 250.0         # damage inside this distance of a detonation belongs to that fire
 
 FIRE_WEAPONS = {"molotov", "incgrenade", "inferno", "molotovgrenade"}
 POP_KINDS = {"flash": "flash", "he": "he"}
+
+
+def label_map(players: list[dict], salt: str | None = None) -> dict[str, str]:
+    """Every id the bundle may hold -> the P1..P10 label of the scoreboard.
+
+    A redact job rewrites the bundle's ids to `pseudonym(steam_id, salt)`
+    (`pipeline/redact.py`), so the replay / kill tables are keyed by that pseudonym while
+    `match_players` still keeps the real id (the row is only flagged `redacted`). Both ids map to
+    the same label here, otherwise a redacted player would silently disappear from the replay
+    after the job ran (review R160). An empty salt simply skips the pseudonyms.
+    """
+    from iaserver.coach.data import MatchData
+    from iaserver.pipeline.redact import pseudonym
+
+    base = MatchData.label_map(players)
+    out = {str(key): value for key, value in base.items() if value}
+    if salt:
+        for row in players:
+            if not row.get("redacted") or not row.get("steam_id"):
+                continue
+            label = base.get(str(row["steam_id"]))
+            if label:
+                out[pseudonym(str(row["steam_id"]), salt)] = label
+    return out
 
 
 def _num(value: Any) -> float | None:
@@ -55,11 +80,8 @@ def _frames(frame: pd.DataFrame, meta: dict, label_of: dict[str, str], players: 
     position, so the client can draw the cross where they fell)."""
     ticks = sorted(int(t) for t in frame["tick"].unique())
     by_index: dict[int, dict] = {}
-    for index, row in enumerate(meta.get("players") or []):
-        by_index[int(row["index"])] = {
-            "label": label_of.get(str(row.get("steam_id"))),
-            "name": row.get("name"),
-        }
+    for row in meta.get("players") or []:
+        by_index[int(row["index"])] = {"label": label_of.get(str(row.get("steam_id")))}
     order = sorted(by_index)
     rank = {pi: i for i, pi in enumerate(order)}
     columns = {key: [[] for _ in order] for key in ("x", "y", "yaw", "hp", "armor", "weapon")}
@@ -183,13 +205,18 @@ def _fires(detonations: pd.DataFrame | None, damages: pd.DataFrame | None, round
             continue
         start = int(det["tick"])
         last = start + int(FIRE_MAX_S * tickrate)
-        inside = [d for d in dmg if start <= int(d["tick"]) <= last]
+        dx, dy = float(det["x"]), float(det["y"])
+        # only damage that is near this detonation: two mollies can burn at the same time
+        inside = [d for d in dmg if start <= int(d["tick"]) <= last
+                  and _num(d.get("victim_x")) is not None
+                  and math.hypot(float(d["victim_x"]) - dx,
+                                 float(d["victim_y"]) - dy) <= FIRE_NEAR_UNITS]
         points = sorted({(round(float(d["victim_x"]), 1), round(float(d["victim_y"]), 1))
-                         for d in inside if _num(d.get("victim_x")) is not None})
+                         for d in inside})
         out.append({
             "start": start,
             "end": max([int(d["tick"]) for d in inside] + [start]),
-            "points": [[x, y] for x, y in points[:40]] or [[round(float(det["x"]), 1), round(float(det["y"]), 1)]],
+            "points": [[x, y] for x, y in points[:40]] or [[round(dx, 1), round(dy, 1)]],
         })
     return out
 

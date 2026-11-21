@@ -76,7 +76,7 @@ export function MatchView({ matchId }: Props) {
   const [coachOpen, setCoachOpen] = useState(false);
   const [roundsByPlayer, setRoundsByPlayer] = useState<Record<string, PlayerRound[]>>({});
   const detailRef = useRef<HTMLDivElement>(null);
-  const [tabParam, setTabParam] = useQueryParam("tab");
+  const [tabParam, setTabParam] = useQueryParam("tab", { push: true });
   const tab: TabId = tabParam === "replay" ? "replay" : "overview";
 
   useEffect(() => {
@@ -212,7 +212,8 @@ export function MatchView({ matchId }: Props) {
     setCoachOpen(false);
     setTabParam("replay");
     writeQuery({ tab: "replay", round: String(roundNo),
-                 t: seconds === undefined ? null : String(Math.max(0, Math.round(seconds))), });
+                 t: seconds === undefined ? null : String(Math.max(0, Math.round(seconds))), },
+               { push: true });
     if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
   };
   const askRound = (question: string) => {

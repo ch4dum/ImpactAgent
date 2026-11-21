@@ -7,7 +7,7 @@ import logging
 import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from iaserver.api.deps import current_user, get_db, get_reader, optional_user, parse_uuid
+from iaserver.api.deps import current_user, get_db, get_reader, get_settings, optional_user, parse_uuid
 from iaserver.core.parquet import ParquetError, ParquetReader
 
 router = APIRouter(tags=["matches"])
@@ -226,14 +226,14 @@ def _event_tables(reader: ParquetReader | None, match: dict, arts: dict) -> dict
 
 @router.get("/matches/{match_id}/replay/{round_no}")
 def get_replay_round(match_id: str, round_no: int, db=Depends(get_db),
-                     reader: ParquetReader = Depends(get_reader)) -> dict:
+                     reader: ParquetReader = Depends(get_reader),
+                     settings=Depends(get_settings)) -> dict:
     """One round of the 8 Hz replay for the 2D player (§C): positions, bomb, kills, utility.
 
     One request per round; no steam id (redacted players are just a dot without a name).
     """
     from iaserver.analysis.radar import map_plan
-    from iaserver.analysis.replay_view import build_round
-    from iaserver.coach.data import MatchData
+    from iaserver.analysis.replay_view import build_round, label_map
 
     match = _match_or_404(db, parse_uuid(match_id, "match_id"))
     if round_no < 1:
@@ -255,10 +255,10 @@ def get_replay_round(match_id: str, round_no: int, db=Depends(get_db),
         raise HTTPException(status_code=404, detail=f"round {round_no} is not in this match")
 
     rows = [dict(p) for p in db.execute(
-        """select steam_id, name, team, redacted from match_players
+        """select steam_id, name, team, kills, redacted from match_players
             where match_id = %s order by kills desc nulls last""",
         (match["match_id"],)).fetchall()]
-    label_of = MatchData.label_map(rows)
+    label_of = label_map(rows, settings.redaction_salt.get_secret_value())
     players = []
     for i, p in enumerate(rows):
         redacted = bool(p.get("redacted"))
