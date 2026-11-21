@@ -366,7 +366,8 @@ def get_team(match_id: str, team: str | None = Query(default=None, pattern="^[ab
     chosen = team or _team_for(db, match, rows, user)
     result = build_team_analysis(replay=data, rounds=rounds, players=rows, label_of=label_of,
                                  team=chosen, round_ticks=None, kills=events.get("kills"),
-                                 damages=events.get("damages"))
+                                 damages=events.get("damages"),
+                                 detonations=events.get("detonations"))
     your_team = _player_team(db, match, user)
     result["you"] = bool(your_team and your_team == chosen)
     result["your_team"] = your_team

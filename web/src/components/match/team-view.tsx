@@ -6,7 +6,7 @@ import { api, ApiError } from "@/lib/api";
 import { API_URL } from "@/lib/env";
 import { teamName } from "@/lib/format";
 import { toPixels } from "@/lib/replay";
-import type { MapPlan, TeamItem, TeamResponse } from "@/lib/types";
+import type { MapPlan, TeamItem, TeamPatterns, TeamResponse } from "@/lib/types";
 
 const BAD = "rgba(255, 122, 122, 0.9)";
 const CT = "#6f9cff";
@@ -256,6 +256,33 @@ export function TeamView({ matchId, map, onReplay }: Props) {
         </div>
       </div>
 
+      <section className="mt-8 border-t border-line pt-6">
+        <h3 className="text-[16px] text-ink">Their patterns and ours</h3>
+        <p className="mt-1 max-w-[72ch] text-[12px] leading-relaxed text-muted">
+          How predictable each side is: which site the T side hits and with how many players, the
+          utility landing spots they repeat, and the CT position a player held at second 15.
+        </p>
+        <div className="mt-5 grid gap-x-10 gap-y-8 lg:grid-cols-2">
+          <PatternColumn
+            title={data.you ? "Your team" : teamName(data.team)}
+            patterns={data.patterns.ours}
+            onReplay={onReplay}
+          />
+          <PatternColumn
+            title={teamName(data.opponent)}
+            patterns={data.patterns.theirs}
+            onReplay={onReplay}
+          />
+        </div>
+        <p className="mt-4 text-[10px] leading-relaxed text-dim">
+          A site hit = {data.units.site_hit_players ?? 3} alive players within{" "}
+          {data.units.site_hit_metres ?? 13} m of the site (or the plant) · a repeated spot = the
+          same landing / standing position within {data.units.pattern_cluster_metres ?? 6} m in{" "}
+          {data.units.pattern_min_rounds ?? 3}+ rounds · CT holds are sampled at second{" "}
+          {data.units.ct_hold_second ?? 15}. Every round chip opens the replay at that moment.
+        </p>
+      </section>
+
       <div className="mt-8">
         <h3 className="border-b border-line pb-2 text-[13px] text-ink">Rounds</h3>
         <div className="mt-2 flex flex-wrap gap-1">
@@ -275,6 +302,103 @@ export function TeamView({ matchId, map, onReplay }: Props) {
             </button>
           ))}
         </div>
+      </div>
+    </div>
+  );
+}
+
+function PatternRounds({ refs, onReplay }: {
+  refs: { round_no: number; second: number | null }[];
+  onReplay: (roundNo: number, seconds?: number) => void;
+}) {
+  return (
+    <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+      {refs.slice(0, 4).map((ref) => (
+        <button key={`${ref.round_no}-${ref.second}`} type="button"
+          onClick={() => onReplay(ref.round_no, ref.second ?? undefined)}
+          className="text-signal underline-offset-2 hover:underline">
+          r{ref.round_no}
+          {ref.second !== null ? ` · ${Math.round(ref.second)}s` : ""}
+        </button>
+      ))}
+      {refs.length > 4 ? <span className="text-dim">+{refs.length - 4}</span> : null}
+    </span>
+  );
+}
+
+function PatternColumn({ title, patterns, onReplay }: {
+  title: string;
+  patterns: TeamPatterns;
+  onReplay: (roundNo: number, seconds?: number) => void;
+}) {
+  return (
+    <div>
+      <h4 className="border-b border-line pb-2 text-[13px] text-ink">
+        {title}
+        <span className="ml-2 text-[11px] text-dim">{patterns.t_rounds} T rounds</span>
+      </h4>
+
+      <div className="mt-3">
+        <p className="text-[11px] text-dim">T site hits</p>
+        {patterns.t_sites.length ? (
+          <ul className="mt-1.5 space-y-2">
+            {patterns.t_sites.map((site) => (
+              <li key={site.site} className="text-[12px] text-muted">
+                <span className="text-ink">Site {site.site}</span>
+                {" · "}{site.rounds} of {patterns.t_rounds} T rounds
+                {site.second !== null ? ` · around ${Math.round(site.second)} s` : ""}
+                {site.players !== null ? ` · ${site.players} players` : ""}
+                <span className="mt-0.5 block">
+                  <PatternRounds refs={site.refs} onReplay={onReplay} />
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-1 text-[12px] text-dim">No site hit could be measured from the replay.</p>
+        )}
+      </div>
+
+      <div className="mt-4">
+        <p className="text-[11px] text-dim">Repeated utility spots</p>
+        {patterns.utility.length ? (
+          <ul className="mt-1.5 space-y-2">
+            {patterns.utility.slice(0, 4).map((spot) => (
+              <li key={`${spot.type}-${spot.x}-${spot.y}`} className="text-[12px] text-muted">
+                <span className="text-ink capitalize">{spot.type}</span>
+                {spot.zone ? ` at ${spot.zone}` : ""}
+                {" · "}{spot.rounds} rounds
+                <span className="mt-0.5 block">
+                  <PatternRounds refs={spot.refs} onReplay={onReplay} />
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-1 text-[12px] text-dim">No utility spot repeated in 3 or more rounds.</p>
+        )}
+      </div>
+
+      <div className="mt-4">
+        <p className="text-[11px] text-dim">CT hold spots at second 15</p>
+        {patterns.ct_holds.length ? (
+          <ul className="mt-1.5 space-y-2">
+            {patterns.ct_holds.slice(0, 4).map((hold) => (
+              <li key={`${hold.label}-${hold.x}-${hold.y}`} className="text-[12px] text-muted">
+                <span className="text-ink">{hold.label}</span>
+                {` at ${hold.zone}`}
+                {" · "}{hold.rounds} CT rounds
+                <span className="mt-0.5 block">
+                  <PatternRounds refs={hold.refs} onReplay={onReplay} />
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-1 text-[12px] text-dim">
+            No player held the same named spot in 3 or more CT rounds.
+          </p>
+        )}
       </div>
     </div>
   );

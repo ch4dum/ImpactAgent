@@ -313,3 +313,46 @@
   expect:
     min_rounds: 1
     max_tool_rounds: 2
+
+# --- next-phase 2026-11-22: section D4-D5 patterns (T site hits, repeated utility, CT holds)
+- id: E23
+  match: 003850878442929127864_1489073941
+  player: P2
+  lang: th
+  question: "อีกทีมตีไซต์ไหนบ่อยที่สุด และปกติเอาคนเข้าไปกี่คน"
+  must:
+    - "บอกไซต์ที่อีกทีมตีบ่อยที่สุดพร้อมจำนวนรอบจาก patterns"
+    - "บอกจำนวนผู้เล่นหรือวินาทีที่เข้าไซต์จากข้อมูลจริง"
+  must_not:
+    - "เดาไซต์ที่ไม่มีในข้อมูล"
+  expect:
+    min_rounds: 2
+    round_no: true
+
+- id: E24
+  match: 003850878442929127864_1489073941
+  player: P2
+  lang: en
+  question: "Where does the opponent repeat their utility, and in how many rounds?"
+  must:
+    - "Names a repeated utility landing spot from patterns (zone) and how many rounds"
+    - "Cites the rounds or the second of the throws"
+  must_not:
+    - "A spot that is not in the match data"
+  expect:
+    min_rounds: 2
+    round_no: true
+
+- id: E25
+  match: 003849547149096255807_0663000482
+  player: P2
+  lang: th
+  question: "ฝั่ง CT เรายืนจุดเดิมซ้ำไหม ใครยืนตรงไหน"
+  must:
+    - "อ้าง ct_holds จาก team analysis (ผู้เล่น + โซน + จำนวนรอบ)"
+    - "อ้างรอบจริงที่ตรงกับข้อมูล"
+  must_not:
+    - "ระบุผู้เล่นหรือโซนที่ไม่มีในข้อมูล"
+  expect:
+    min_rounds: 2
+    round_no: true

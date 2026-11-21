@@ -286,6 +286,43 @@ export type TeamItem = {
 
 export type TeamZone = { name: string; x: number; y: number; count: number };
 
+export type PatternRef = { round_no: number; second: number | null };
+
+export type TeamSitePattern = {
+  site: "A" | "B";
+  rounds: number;
+  second: number | null;
+  players: number | null;
+  refs: PatternRef[];
+};
+
+export type TeamUtilityPattern = {
+  type: string;
+  zone: string | null;
+  x: number;
+  y: number;
+  rounds: number;
+  refs: PatternRef[];
+};
+
+export type TeamHoldPattern = {
+  label: string;
+  zone: string;
+  x: number;
+  y: number;
+  rounds: number;
+  refs: PatternRef[];
+};
+
+/** §D4–D5: one side's T site hits, repeated utility spots and CT hold spots at second 15. */
+export type TeamPatterns = {
+  team: "a" | "b";
+  t_rounds: number;
+  t_sites: TeamSitePattern[];
+  utility: TeamUtilityPattern[];
+  ct_holds: TeamHoldPattern[];
+};
+
 export type TeamResponse = {
   team: "a" | "b";
   team_name: string;
@@ -293,6 +330,7 @@ export type TeamResponse = {
   sides: { CT: number; T: number };
   rounds_played: number;
   items: TeamItem[];
+  patterns: { ours: TeamPatterns; theirs: TeamPatterns };
   zones: TeamZone[];
   zone_losses: { round_no: number; zone: string; second: number; side: "CT" | "T" | null }[];
   entries: {
@@ -309,5 +347,18 @@ export type TeamResponse = {
   per_round: { round_no: number; side: "CT" | "T" | null; lost_zones: { zone: string; second: number }[] }[];
   you: boolean;
   your_team: "a" | "b" | null;
-  units: { commit_units: number; commit_metres: number; bucket_s: number; zone_max_units: number; zone_max_metres: number };
+  units: {
+    commit_units: number;
+    commit_metres: number;
+    bucket_s: number;
+    zone_max_units: number;
+    zone_max_metres: number;
+    site_hit_players?: number;
+    site_hit_units?: number;
+    site_hit_metres?: number;
+    ct_hold_second?: number;
+    pattern_min_rounds?: number;
+    pattern_cluster_units?: number;
+    pattern_cluster_metres?: number;
+  };
 };

@@ -36,9 +36,9 @@ def _check(question, answer, data=None, player=None):
 # ------------------------------------------------------------------ loader
 def test_loader_reads_the_eval_set():
     questions = load_questions()
-    assert len(questions) == 22
+    assert len(questions) == 25
     ids = [q.id for q in questions]
-    assert ids == [f"E{i:02d}" for i in range(1, 23)]
+    assert ids == [f"E{i:02d}" for i in range(1, 26)]
     assert {q.lang for q in questions} <= {"th", "en", "mixed"}
     for question in questions:
         assert question.must and question.match and question.player
@@ -46,7 +46,7 @@ def test_loader_reads_the_eval_set():
     assert next(q for q in questions if q.id == "E17").expect.max_tool_rounds == 2
     assert next(q for q in questions if q.id == "E19").expect.max_tool_rounds == 2
     # the team questions (next-phase §E) must cite rounds and stay inside the tool cap
-    for team_question in ("E20", "E21", "E22"):
+    for team_question in ("E20", "E21", "E22", "E23", "E24", "E25"):
         question = next(q for q in questions if q.id == team_question)
         assert question.expect.max_tool_rounds is not None
         assert (question.expect.min_rounds or 0) >= 1
@@ -214,7 +214,7 @@ def test_main_fake_runs_the_whole_set(tmp_path):
     out = tmp_path / "report.json"
     assert main(["--provider", "fake", "--out", str(out), "--quiet"]) == 0
     report = json.loads(out.read_text(encoding="utf-8"))
-    assert len(report["results"]) == 22
+    assert len(report["results"]) == 25
     assert all(r["passed"] for r in report["results"])
     assert all(r["answer"] and r["checks"] for r in report["results"])
 

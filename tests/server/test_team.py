@@ -12,8 +12,8 @@ import pandas as pd
 import pytest
 
 from iaserver.analysis.team import (
-    COMMIT_UNITS, _commit_seconds, _control, _first_contact, _zones_from_events, zone_at,
-    zone_owners,
+    COMMIT_UNITS, _commit_seconds, _control, _first_contact, _hold_summary, _site_hit,
+    _utility_summary, _zones_from_events, zone_at, zone_owners,
 )
 
 
@@ -78,6 +78,38 @@ def test_zone_owners_leave_a_tie_out_and_ignore_pre_freeze():
     assert out == [{"second": 0, "owners": {}}]
 
 
+def test_a_site_hit_needs_three_players_near_the_site_centroid():
+    zones = {"BombsiteA": {"x": 0.0, "y": 0.0, "count": 6},
+             "BombsiteB": {"x": 5000.0, "y": 5000.0, "count": 6}}
+    rows = {0: [("a", "BombsiteA", 0.0, 0.0), ("a", "BombsiteA", 200.0, 0.0),
+                ("a", "PalaceAlley", 400.0, 0.0), ("b", "BombsiteB", 5000.0, 5000.0)]}
+    hit = _site_hit(tracks(rows), freeze_end=0, tickrate=64, side_team="a", zones=zones)
+    assert hit == {"site": "A", "second": 0, "players": 3}
+    # two players only: no hit (the plant fallback is applied by the caller, not here)
+    rows[0] = [("a", "BombsiteA", 0.0, 0.0), ("a", "BombsiteA", 200.0, 0.0)]
+    assert _site_hit(tracks(rows), 0, 64, "a", zones) is None
+
+
+def test_repeated_utility_is_one_spot_per_type_in_three_rounds():
+    points = [{"type": "smoke", "x": 100.0, "y": 100.0, "round_no": r, "second": 10.0}
+              for r in (1, 2, 3)]
+    points.append({"type": "smoke", "x": 140.0, "y": 120.0, "round_no": 4, "second": 11.0})
+    points.append({"type": "molotov", "x": 900.0, "y": 900.0, "round_no": 1, "second": 5.0})
+    out = _utility_summary(points, {"Middle": {"x": 100.0, "y": 100.0, "count": 4}})
+    assert [row["type"] for row in out] == ["smoke"]          # the molotov is only one round
+    assert out[0]["rounds"] == 4 and out[0]["zone"] == "Middle"
+    assert [ref["round_no"] for ref in out[0]["refs"]] == [1, 2, 3, 4]
+
+
+def test_a_ct_hold_needs_the_same_player_in_the_same_spot_three_rounds():
+    points = [{"round_no": r, "label": "P1", "zone": "Middle", "x": 0.0, "y": 0.0}
+              for r in (1, 2, 3)]
+    points.append({"round_no": 4, "label": "P2", "zone": "Middle", "x": 0.0, "y": 0.0})
+    out = _hold_summary(points, {"Middle": {"x": 0.0, "y": 0.0, "count": 4}})
+    assert [(row["label"], row["rounds"]) for row in out] == [("P1", 3)]
+    assert out[0]["zone"] == "Middle" and out[0]["refs"][0]["second"] == 15
+
+
 def test_first_contact_uses_the_attacker_position_when_the_enemy_pushes():
     damages = pd.DataFrame([
         {"round_no": 1, "tick": 1000, "attacker_side": "CT", "victim_side": "T",
@@ -140,6 +172,24 @@ def test_team_endpoint_analyses_the_losing_team_by_default(app_env, pg, bundle_d
                 assert round_ref["second"] is None or round_ref["second"] >= 0
         for loss in body["zone_losses"]:
             assert loss["zone"] and loss["second"] >= 0
+        # §D4-D5: their patterns and ours
+        assert set(body["patterns"]) == {"ours", "theirs"}
+        for key in ("ours", "theirs"):
+            block = body["patterns"][key]
+            assert {"t_rounds", "t_sites", "utility", "ct_holds"} <= set(block)
+            assert 0 <= block["t_rounds"] <= payload["match"]["rounds_played"]
+            for row in block["t_sites"]:
+                assert row["site"] in ("A", "B") and row["rounds"] >= 1
+                assert all(1 <= ref["round_no"] <= payload["match"]["rounds_played"]
+                           for ref in row["refs"])
+            for row in block["utility"]:
+                assert row["rounds"] >= body["units"]["pattern_min_rounds"]
+                assert all(1 <= ref["round_no"] <= payload["match"]["rounds_played"]
+                           for ref in row["refs"])
+            for row in block["ct_holds"]:
+                assert row["rounds"] >= body["units"]["pattern_min_rounds"] and row["zone"]
+                assert all(ref["second"] == body["units"]["ct_hold_second"]
+                           for ref in row["refs"])
         text = response.text
         for player in payload["players"]:
             assert str(player["steam_id"]) not in text
@@ -197,6 +247,10 @@ def test_match_data_carries_the_team_analysis_for_the_coach(bundle_dir):
     patterns = tools.team_patterns(data)
     assert patterns["team"] in ("a", "b")
     assert patterns["items"] and patterns["items"][0]["rounds"]
+    assert patterns["patterns"] and set(patterns["patterns"]) == {"ours", "theirs"}
+    assert patterns["patterns"]["ours"]["t_rounds"] >= 1
+    assert any(patterns["patterns"][key]["t_sites"] or patterns["patterns"][key]["utility"]
+               or patterns["patterns"][key]["ct_holds"] for key in ("ours", "theirs"))
     zones = tools.zone_control(data)
     assert zones["zones"] and zones["deaths_by_zone"]
     link = tools.replay_link(data, patterns["items"][0]["rounds"][0]["round_no"], 12)

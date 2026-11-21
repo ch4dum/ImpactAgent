@@ -30,6 +30,15 @@ COMMIT_UNITS = 700.0       # a player counts as committed when 13 m from where t
 MIN_COMMIT_PLAYERS = 3
 UNIT_M = 0.01905
 
+# §D4-D5 (their patterns / ours)
+SITE_HIT_PLAYERS = 3       # a T round is a hit on a site when 3 players are in its callout
+SITE_HIT_UNITS = 700.0     # ...or within 13 m of the site centroid (executes spread over the site)
+CT_HOLD_SECOND = 15.0      # the hold spot is sampled at second 15 after freeze end
+PATTERN_MIN_ROUNDS = 3     # a "repeated" spot needs this many distinct rounds
+PATTERN_CLUSTER_UNITS = 300.0   # ~6 m: the same corner, not merely the same zone
+UTILITY_TYPES = {"smoke", "molotov", "he"}   # flashes are too noisy for a "same spot" claim
+PATTERN_LIMIT = 6          # top spots per team
+
 
 def _num(value: Any) -> float | None:
     try:
@@ -276,10 +285,166 @@ def _deaths_by_zone(kills: pd.DataFrame | None, team_of: dict[str, str], label_o
     return out
 
 
+def _site_name(zone: str) -> str:
+    return "A" if zone.endswith("A") else "B"
+
+
+def _site_hit(tracks: dict[int, dict], freeze_end: float, tickrate: float,
+              side_team: str, zones: dict[str, dict]) -> dict | None:
+    """A T round lands on a site when 3+ alive players are within 13 m of the site centroid."""
+    sites = {name: zones[name] for name in ("BombsiteA", "BombsiteB") if name in zones}
+    if not sites:
+        return None
+    last_sample: dict[int, int] = {}
+    for tick in sorted(tracks):
+        second = (tick - freeze_end) / tickrate
+        if second < 0:
+            continue
+        last_sample[int(second // BUCKET_S) * int(BUCKET_S)] = tick
+    best: tuple[tuple[int, int], str, int, int] | None = None
+    for bucket in sorted(last_sample):
+        frame = tracks[last_sample[bucket]]
+        counts = {name: 0 for name in sites}
+        for _label, (team, _zone, x, y) in frame.items():
+            if team != side_team:
+                continue
+            for name, centroid in sites.items():
+                if math.hypot(centroid["x"] - x, centroid["y"] - y) <= SITE_HIT_UNITS:
+                    counts[name] += 1
+        for name, count in counts.items():
+            if count >= SITE_HIT_PLAYERS:
+                key = (count, -bucket)
+                if best is None or key > best[0]:
+                    best = (key, name, bucket, count)
+    if best is None:
+        return None
+    _key, name, bucket, count = best
+    return {"site": _site_name(name), "second": bucket, "players": count}
+
+
+def _ct_hold_points(tracks: dict[int, dict], freeze_end: float, tickrate: float,
+                    side_team: str) -> list[tuple[str, str, float, float]]:
+    """(label, zone, x, y) of the CT side's players at second 15 (nearest 8 Hz sample)."""
+    target = freeze_end + CT_HOLD_SECOND * tickrate
+    near = [tick for tick in tracks if abs(tick - target) <= tickrate * 2]
+    if not near:
+        return []
+    tick = min(near, key=lambda value: abs(value - target))
+    return [(label, zone, x, y) for label, (team, zone, x, y) in tracks[tick].items()
+            if team == side_team]
+
+
+def _clusters(points: list[dict], threshold: float) -> list[dict]:
+    """Greedy position clusters (mean centre); deterministic for a fixed input order."""
+    out: list[dict] = []
+    ordered = sorted(points, key=lambda p: (p["round_no"], p.get("second") or 0.0, p["x"], p["y"]))
+    for point in ordered:
+        for cluster in out:
+            if math.hypot(cluster["x"] - point["x"], cluster["y"] - point["y"]) <= threshold:
+                n = cluster["n"] + 1
+                cluster["x"] = (cluster["x"] * cluster["n"] + point["x"]) / n
+                cluster["y"] = (cluster["y"] * cluster["n"] + point["y"]) / n
+                cluster["n"] = n
+                cluster["members"].append(point)
+                break
+        else:
+            out.append({"x": point["x"], "y": point["y"], "n": 1, "members": [point]})
+    return out
+
+
+def _site_summary(hits: list[dict]) -> list[dict]:
+    groups: dict[str, list[dict]] = defaultdict(list)
+    for hit in hits:
+        groups[hit["site"]].append(hit)
+    out = []
+    for site, rows in groups.items():
+        seconds = [hit["second"] for hit in rows if hit["second"] is not None]
+        players = [hit["players"] for hit in rows if hit.get("players") is not None]
+        out.append({
+            "site": site, "rounds": len(rows),
+            "second": int(median(seconds)) if seconds else None,
+            "players": int(median(players)) if players else None,
+            "refs": sorted(({"round_no": hit["round_no"], "second": hit["second"]}
+                            for hit in rows), key=lambda ref: (ref["round_no"], ref["second"] or 0)),
+        })
+    return sorted(out, key=lambda row: (-row["rounds"], row["site"]))
+
+
+def _utility_points(detonations: pd.DataFrame | None, *, team_of: dict[str, str],
+                    label_of: dict[str, str], starts: dict[int, float], tickrate: float,
+                    side_team: str) -> list[dict]:
+    """Utility detonations of one team, with their round and second (the landing position)."""
+    if detonations is None or not len(detonations):
+        return []
+    points = []
+    for row in detonations.to_dict(orient="records"):
+        kind = str(row.get("type") or "")
+        if kind not in UTILITY_TYPES:
+            continue
+        label = label_of.get(str(row.get("thrower_id")))
+        if label is None or team_of.get(label) != side_team:
+            continue
+        round_no = int(row.get("round_no") or 0)
+        start = starts.get(round_no)
+        if start is None:
+            continue
+        x, y, tick = _num(row.get("x")), _num(row.get("y")), _num(row.get("tick"))
+        if x is None or y is None or tick is None:
+            continue
+        points.append({"x": x, "y": y, "round_no": round_no, "type": kind,
+                       "second": round((tick - start) / tickrate, 1)})
+    return points
+
+
+def _utility_summary(points: list[dict], zones: dict[str, dict]) -> list[dict]:
+    by_type: dict[str, list[dict]] = defaultdict(list)
+    for point in points:
+        by_type[point["type"]].append(point)
+    out = []
+    for kind, rows in by_type.items():
+        for cluster in _clusters(rows, PATTERN_CLUSTER_UNITS):
+            seconds_by_round: dict[int, list[float]] = defaultdict(list)
+            for member in cluster["members"]:
+                seconds_by_round[member["round_no"]].append(member["second"])
+            if len(seconds_by_round) < PATTERN_MIN_ROUNDS:
+                continue
+            out.append({
+                "type": kind, "zone": zone_at(zones, cluster["x"], cluster["y"]),
+                "x": round(cluster["x"], 1), "y": round(cluster["y"], 1),
+                "rounds": len(seconds_by_round),
+                "refs": [{"round_no": round_no, "second": min(seconds)}
+                         for round_no, seconds in sorted(seconds_by_round.items())],
+            })
+    return sorted(out, key=lambda row: (-row["rounds"], row["type"]))[:PATTERN_LIMIT]
+
+
+def _hold_summary(points: list[dict], zones: dict[str, dict]) -> list[dict]:
+    by_label: dict[str, list[dict]] = defaultdict(list)
+    for point in points:
+        by_label[str(point["label"])].append(point)
+    out = []
+    for label, rows in by_label.items():
+        for cluster in _clusters(rows, PATTERN_CLUSTER_UNITS):
+            rounds = sorted({member["round_no"] for member in cluster["members"]})
+            if len(rounds) < PATTERN_MIN_ROUNDS:
+                continue
+            zone = zone_at(zones, cluster["x"], cluster["y"])
+            if zone is None:
+                continue
+            out.append({
+                "label": label, "zone": zone, "x": round(cluster["x"], 1),
+                "y": round(cluster["y"], 1), "rounds": len(rounds),
+                "refs": [{"round_no": round_no, "second": int(CT_HOLD_SECOND)}
+                         for round_no in rounds],
+            })
+    return sorted(out, key=lambda row: (-row["rounds"], row["label"]))[:PATTERN_LIMIT]
+
+
 def build_team_analysis(*, replay: dict, rounds: list[dict], players: list[dict],
                         label_of: dict[str, str], team: str, round_ticks: pd.DataFrame | None = None,
                         kills: pd.DataFrame | None = None,
-                        damages: pd.DataFrame | None = None) -> dict:
+                        damages: pd.DataFrame | None = None,
+                        detonations: pd.DataFrame | None = None) -> dict:
     """The `/matches/{id}/team` body (see the module docstring)."""
     meta = replay.get("meta") or {}
     frames = replay.get("rounds") or {}
@@ -310,6 +475,9 @@ def build_team_analysis(*, replay: dict, rounds: list[dict], players: list[dict]
     seconds_by_round: dict[int, float] = {}
     zone_by_round: dict[int, str | None] = {}
     per_round: list[dict] = []
+    # §D4-D5: the T hits and the CT hold spots are collected inside the same round loop
+    t_hits: dict[str, list[dict]] = {team: [], opponent: []}
+    hold_points: dict[str, list[dict]] = {team: [], opponent: []}
     for r in rounds:
         round_no = int(r["round_no"])
         frame = frames.get(round_no)
@@ -335,6 +503,25 @@ def build_team_analysis(*, replay: dict, rounds: list[dict], players: list[dict]
                 commit_rounds.append(round_no)
                 seconds_by_round[round_no] = contact["second"]
                 zone_by_round[round_no] = contact["zone"]
+        # §D4: on T, which site the team hit and with how many players; a plant is a hit even
+        # when the 3-player cluster was never sampled. On CT, where each player stood at 15 s.
+        team_side = side_of.get(round_no)
+        for side_team in (team, opponent):
+            side = team_side if side_team == team else ("T" if team_side == "CT" else "CT")
+            if side == "T":
+                hit = _site_hit(tracks, start, tickrate, side_team, zones)
+                if hit is None and r.get("plant_site") in ("A", "B"):
+                    plant_tick = _num(r.get("plant_tick"))
+                    hit = {"site": str(r["plant_site"]), "players": None,
+                           "second": None if plant_tick is None
+                           else round((plant_tick - start) / tickrate, 1)}
+                if hit:
+                    t_hits[side_team].append({"round_no": round_no, **hit})
+            else:
+                for label, zone, x, y in _ct_hold_points(tracks, start, tickrate, side_team):
+                    if zone:
+                        hold_points[side_team].append({"round_no": round_no, "label": label,
+                                                       "zone": zone, "x": x, "y": y})
         per_round.append({"round_no": round_no, "side": side_of.get(round_no),
                           "lost_zones": [{"zone": z, "second": s} for z, s in losses.items()]})
 
@@ -413,6 +600,23 @@ def build_team_analysis(*, replay: dict, rounds: list[dict], players: list[dict]
 
     zones_out = [{"name": name, **zone} for name, zone in sorted(zones.items(),
                                                                 key=lambda kv: -kv[1]["count"])]
+    # §D4-D5: their patterns and ours — T site hits, repeated utility spots, CT hold spots.
+    utility_points = {
+        side: _utility_points(detonations, team_of=team_of, label_of=label_of, starts=starts,
+                              tickrate=tickrate, side_team=side)
+        for side in (team, opponent)
+    }
+    t_rounds = {team: sum(1 for side in side_of.values() if side == "T"),
+                opponent: sum(1 for side in side_of.values() if side == "CT")}
+    patterns = {}
+    for side, key in ((team, "ours"), (opponent, "theirs")):
+        patterns[key] = {
+            "team": side,
+            "t_rounds": t_rounds[side],
+            "t_sites": _site_summary(t_hits[side]),
+            "utility": _utility_summary(utility_points[side], zones),
+            "ct_holds": _hold_summary(hold_points[side], zones),
+        }
     return {
         "team": team,
         "team_name": "Team A" if team == "a" else "Team B",
@@ -421,6 +625,7 @@ def build_team_analysis(*, replay: dict, rounds: list[dict], players: list[dict]
                   "T": sum(1 for side in side_of.values() if side == "T")},
         "rounds_played": len(rounds),
         "items": items,
+        "patterns": patterns,
         "zones": zones_out,
         "zone_losses": sorted(zone_losses, key=lambda x: (x["round_no"], x["second"])),
         "entries": sorted(entries, key=lambda x: (x["round_no"], x["second"])),
@@ -431,5 +636,11 @@ def build_team_analysis(*, replay: dict, rounds: list[dict], players: list[dict]
         "per_round": per_round,
         "units": {"commit_units": COMMIT_UNITS, "commit_metres": round(COMMIT_UNITS * UNIT_M),
                   "bucket_s": BUCKET_S, "zone_max_units": ZONE_MAX_UNITS,
-                  "zone_max_metres": round(ZONE_MAX_UNITS * UNIT_M)},
+                  "zone_max_metres": round(ZONE_MAX_UNITS * UNIT_M),
+                  "site_hit_players": SITE_HIT_PLAYERS, "site_hit_units": SITE_HIT_UNITS,
+                  "site_hit_metres": round(SITE_HIT_UNITS * UNIT_M),
+                  "ct_hold_second": CT_HOLD_SECOND,
+                  "pattern_min_rounds": PATTERN_MIN_ROUNDS,
+                  "pattern_cluster_units": PATTERN_CLUSTER_UNITS,
+                  "pattern_cluster_metres": round(PATTERN_CLUSTER_UNITS * UNIT_M)},
     }

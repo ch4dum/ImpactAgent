@@ -180,8 +180,9 @@ class MatchData:
     @staticmethod
     def team_block(replay: dict | None, rounds: list[dict], players: list[dict],
                    label_of: dict[str, str], round_ticks: pd.DataFrame | None,
-                   kills: pd.DataFrame | None, damages: pd.DataFrame | None) -> dict | None:
-        """The §D1–D3 analysis of both teams (next-phase §E), or None without a replay.
+                   kills: pd.DataFrame | None, damages: pd.DataFrame | None,
+                   detonations: pd.DataFrame | None = None) -> dict | None:
+        """The §D1–D5 analysis of both teams (next-phase §E), or None without a replay.
 
         Built once per request: the coach's `team_patterns` / `zone_control` tools and the brief
         read this, so they cannot disagree with the Team tab. A failure here only loses the team
@@ -197,10 +198,22 @@ class MatchData:
                 out[name] = build_team_analysis(replay=replay, rounds=rounds, players=players,
                                                 label_of=label_of, team=name,
                                                 round_ticks=round_ticks, kills=kills,
-                                                damages=damages)
+                                                damages=damages, detonations=detonations)
             except (ValueError, KeyError, TypeError):
                 out[name] = {}
         return out if any(out.values()) else None
+
+    @staticmethod
+    def _with_sites(rounds: list[dict], site_labels: dict[int, str]) -> list[dict]:
+        """Round rows whose `plant_site` is A / B (the team block's T-site fallback needs it)."""
+        out = []
+        for r in rounds:
+            value = r.get("plant_site")
+            if value is None or value in ("A", "B"):
+                out.append(r)
+            else:
+                out.append({**r, "plant_site": site_labels.get(int(r["round_no"]))})
+        return out
 
     @staticmethod
     def site_labels_from(rounds: list[dict], kills: pd.DataFrame | None,
@@ -305,16 +318,17 @@ class MatchData:
         deaths = build_deaths(replay, b["events"].get("kills"), b["derived"].get("rating_events"),
                               payload["players"], b["events"].get("rounds"),
                               match.get("tickrate"))
-        team = cls.team_block(replay, payload["rounds"], payload["players"],
-                              cls.label_map(payload["players"]), b["events"].get("rounds"),
-                              b["events"].get("kills"), b["events"].get("damages"))
+        site_labels = cls.site_labels_from(payload["rounds"], b["events"].get("kills"), replay)
+        team = cls.team_block(replay, cls._with_sites(payload["rounds"], site_labels),
+                              payload["players"], cls.label_map(payload["players"]),
+                              b["events"].get("rounds"), b["events"].get("kills"),
+                              b["events"].get("damages"), b["events"].get("detonations"))
         return cls.build(match, payload["players"], payload["rounds"], payload["player_rounds"],
                          kills=b["events"].get("kills"), round_ticks=b["events"].get("rounds"),
                          you_steam_id=you_steam_id, you_label=you_label, deaths=deaths,
                          wp_rounds=cls.wp_rounds_from(b["derived"].get("wp_states"),
                                                       payload["rounds"]),
-                         site_labels=cls.site_labels_from(payload["rounds"],
-                                                          b["events"].get("kills"), replay),
+                         site_labels=site_labels,
                          team=team)
 
     @classmethod
@@ -335,14 +349,16 @@ class MatchData:
         prs = [dict(r) for r in db.execute(
             "select * from player_rounds where match_id = %s", (mid,)).fetchall()]
         arts = _artifacts(db, match)
-        kills = ticks = rating_events = replay = wp_states = damages = None
+        kills = ticks = rating_events = replay = wp_states = damages = detonations = None
         if arts.get("events") and reader is not None:
             try:
                 kills = reader.read(match["dem_sha256"], arts["events"]["r2_prefix"], "kills")
                 ticks = reader.read(match["dem_sha256"], arts["events"]["r2_prefix"], "rounds")
                 damages = reader.read(match["dem_sha256"], arts["events"]["r2_prefix"], "damages")
+                detonations = reader.read(match["dem_sha256"], arts["events"]["r2_prefix"],
+                                          "detonations")
             except Exception:  # noqa: BLE001 - the coach works without the kill feed
-                kills = ticks = damages = None
+                kills = ticks = damages = detonations = None
         if reader is not None:
             if arts.get("derived"):
                 try:
@@ -362,13 +378,14 @@ class MatchData:
                     replay = None
         deaths = build_deaths(replay, kills, rating_events, players, ticks,
                               match.get("tickrate"))
-        team = cls.team_block(replay, rounds, players,
+        site_labels = cls.site_labels_from(rounds, kills, replay)
+        team = cls.team_block(replay, cls._with_sites(rounds, site_labels), players,
                               cls.label_map_with(players, cls._pseudonyms(db, players)),
-                              ticks, kills, damages)
+                              ticks, kills, damages, detonations)
         return cls.build(match, players, rounds, prs, kills=kills, round_ticks=ticks,
                          you_steam_id=you_steam_id, you_label=you_label, deaths=deaths,
                          wp_rounds=cls.wp_rounds_from(wp_states, rounds),
-                         site_labels=cls.site_labels_from(rounds, kills, replay),
+                         site_labels=site_labels,
                          team=team)
 
     # -------------------------------------------------------------- helpers

@@ -379,12 +379,19 @@ def match_brief(data: MatchData, label: str | None = None) -> dict:
     team_name, team_block = data.team_for()
     team_brief = None
     if team_block:
+        patterns = team_block.get("patterns") or {}
         team_brief = {
             "team": team_name,
             "you": team_name is not None and team_name == data.team_of_you(),
             "sides": team_block.get("sides"),
             "commit": team_block.get("commit"),
             "items": team_block.get("items"),
+            "patterns": {key: {
+                "t_rounds": (patterns.get(key) or {}).get("t_rounds"),
+                "t_sites": (patterns.get(key) or {}).get("t_sites"),
+                "utility": ((patterns.get(key) or {}).get("utility") or [])[:3],
+                "ct_holds": ((patterns.get(key) or {}).get("ct_holds") or [])[:3],
+            } for key in ("ours", "theirs")},
         }
     return {
         "player": {"label": label, "name": player["name"], "team": team,

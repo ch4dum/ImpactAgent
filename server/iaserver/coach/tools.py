@@ -153,7 +153,7 @@ def _team_block(data: MatchData, team: str | None) -> tuple[str | None, dict | N
 
 
 def team_patterns(data: MatchData, team: str | None = None) -> dict:
-    """§D1–D3: zone control losses, where the opponent enters, commitment after contact."""
+    """§D1–D5: control losses, entries, commitment, plus their patterns and ours."""
     chosen, block = _team_block(data, team)
     if block is None:
         return {"error": "the team analysis (replay) is not stored for this match"}
@@ -162,10 +162,15 @@ def team_patterns(data: MatchData, team: str | None = None) -> dict:
         "sides": block.get("sides"), "rounds_played": block.get("rounds_played"),
         "commit": block.get("commit"),
         "items": block.get("items"),
+        "patterns": block.get("patterns"),
         "note": "each item lists the rounds and the second inside the round; cite them and the "
                 "page opens the replay there. A zone belongs to the team with more players in "
                 "it; a control loss has to last at least 5 s. Commitment = the seconds until "
-                "three players are 13 m from where they stood at the first contact.",
+                "three players are 13 m from where they stood at the first contact. patterns: "
+                "t_sites = the site the T side hit (3+ players in the callout, or the plant) "
+                "with its rounds; utility = the same landing spot (within 6 m) in 3+ rounds; "
+                "ct_holds = the same player within 6 m at second 15 of 3+ CT rounds. 'ours' is "
+                "the analysed team, 'theirs' the opponent.",
     }
 
 
@@ -271,10 +276,12 @@ TOOLS: dict[str, tuple[Callable[..., dict], ToolSpec]] = {
         {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]})),
     "team_patterns": (team_patterns, ToolSpec(
         "team_patterns",
-        "Team-level patterns from the replay (§D1-D3): zone control losses, where the opponent "
-        "entered first, and the commitment time of both teams after the first contact. Each item "
-        "carries the rounds and the second inside the round. Optional team 'a' or 'b' (default: "
-        "the user's team).",
+        "Team-level patterns from the replay (§D1-D5): zone control losses, where the opponent "
+        "entered first, the commitment time of both teams after the first contact, plus the "
+        "patterns block (T site hits and their rounds, repeated utility landing spots, CT hold "
+        "spots at second 15) for the analysed team ('ours') and the opponent ('theirs'). Each "
+        "item carries the rounds and the second inside the round. Optional team 'a' or 'b' "
+        "(default: the user's team).",
         {"type": "object", "properties": {"team": {"type": "string", "enum": ["a", "b"]}}})),
     "zone_control": (zone_control, ToolSpec(
         "zone_control",
