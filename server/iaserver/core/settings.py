@@ -101,6 +101,8 @@ class Settings(BaseSettings):
     sample_match_id: str = ""
     # Anonymous coach messages per client IP per day, only on the sample match (no DB row).
     sample_coach_messages_per_day: int = 3
+    # A hard ceiling across every anonymous IP per day (cost protection on the free tier).
+    sample_coach_messages_per_day_total: int = 60
 
     # --- AI coach (docs/design/coach.md §0, §6) --------------------------------------------
     gemini_api_key: SecretStr = SecretStr("")

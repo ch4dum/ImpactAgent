@@ -7,7 +7,7 @@ import { api, ApiError } from "@/lib/api";
 import { API_URL } from "@/lib/env";
 import {
   clock, firstTick, interpolate, interpolateAngle, lastTick, pixelsPerUnit, sampleAt, secondsAt,
-  secondsFromTick, tickFromSeconds, toPixels, weaponLabel, weaponName, zoneOwnersAt,
+  secondsFromTick, tickFromSeconds, toPixels, weaponLabel, weaponName, zoneOwnersAt, zoneSide,
 } from "@/lib/replay";
 import type { ReplayResponse, Round } from "@/lib/types";
 import { useQueryParam } from "@/lib/use-query";
@@ -272,7 +272,8 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
     const unit = pixelsPerUnit(plan, pixels);
     const tNow = tick;
 
-    // §C zone overlay: which team held each callout in the current 5 s bucket
+    // §C zone overlay: which team held each callout in the current 5 s bucket. The dots are
+    // coloured by side, so the zones are too (the team is a/b, the side swaps at the half).
     if (showZones && payload.zones) {
       const owners = zoneOwnersAt(payload.zones, secondsAt(payload.round, tNow, tickrate));
       const radius = Math.max(14, unit * 520);
@@ -281,7 +282,9 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
       for (const zone of payload.zones.zones) {
         const owner = owners[zone.name];
         if (!owner) continue;
-        const rgb = owner === "a" ? "111, 156, 255" : "255, 154, 77";
+        const side = zoneSide(owner, payload.round.ct_team);
+        if (!side) continue;
+        const rgb = side === "CT" ? "111, 156, 255" : "255, 154, 77";
         const p = at(zone.x, zone.y);
         ctx.fillStyle = `rgba(${rgb}, 0.10)`;
         ctx.beginPath();
@@ -595,10 +598,10 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
         </p>
         {showZones ? (
           <p className="mt-1 max-w-[760px] text-[11px] text-dim">
-            Zone control in 5 s buckets:{" "}
-            <span style={{ color: CT }}>Team A</span> and{" "}
-            <span style={{ color: T }}>Team B</span> — a callout belongs to the team with more alive
-            players in it; a tie is left blank.
+            Zone control in 5 s buckets, shown from the end of each bucket:{" "}
+            <span style={{ color: CT }}>CT</span> and{" "}
+            <span style={{ color: T }}>T</span> in the round&apos;s sides — a callout belongs to
+            the team with more alive players in it; a tie is left blank.
           </p>
         ) : null}
       </div>

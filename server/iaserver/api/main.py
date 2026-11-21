@@ -32,8 +32,9 @@ def create_app(settings: Settings | None = None, *, pool: ConnectionPool | None 
     s.require_session_secret()
     limiter = RateLimiter(s.rate_limit_per_minute)
     upload_limiter = RateLimiter(s.rate_limit_uploads_per_minute)
-    # Anonymous coach on the public sample match: per-IP per-day, no DB row (next-phase §A).
+    # Anonymous coach on the public sample match: per-IP per-day plus a global daily ceiling.
     sample_coach_limiter = DailyLimiter(s.sample_coach_messages_per_day)
+    sample_coach_total = DailyLimiter(s.sample_coach_messages_per_day_total)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -66,6 +67,7 @@ def create_app(settings: Settings | None = None, *, pool: ConnectionPool | None 
     app.state.limiter = limiter
     app.state.upload_limiter = upload_limiter
     app.state.sample_coach_limiter = sample_coach_limiter
+    app.state.sample_coach_total = sample_coach_total
 
     @app.middleware("http")
     async def guard(request: Request, call_next):

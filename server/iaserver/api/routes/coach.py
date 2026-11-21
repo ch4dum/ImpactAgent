@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from iaserver.api.deps import current_user, get_db, get_reader, optional_session_user, parse_uuid
-from iaserver.api.ratelimit import client_ip
+from iaserver.api.ratelimit import client_ip, rate_key
 from iaserver.api.routes.matches import _match_or_404
 from iaserver.coach import export, service
 from iaserver.coach.data import MatchData
@@ -76,10 +76,19 @@ def chat(match_id: str, body: ChatIn, request: Request,
                                  "code": exc.code}, status_code=503)
         if anonymous:
             # The landing's sample match is readable without an account. The coach budget is
-            # per IP per day and leaves no `coach_usage` row (there is no user to key it on).
+            # per IP (IPv6 by /64) per day plus a global daily ceiling, and leaves no
+            # `coach_usage` row (there is no user to key it on).
             if not _is_sample_match(match["match_id"], s):
                 raise HTTPException(status_code=401, detail="not logged in")
-            allowed, used = request.app.state.sample_coach_limiter.allow(client_ip(request, s))
+            total_allowed, _total = request.app.state.sample_coach_total.allow("total")
+            if not total_allowed:
+                return JSONResponse(
+                    {"detail": "the sample coach is busy today", "code": "quota_exceeded",
+                     "used": s.sample_coach_messages_per_day_total,
+                     "limit": s.sample_coach_messages_per_day_total},
+                    status_code=429)
+            allowed, used = request.app.state.sample_coach_limiter.allow(
+                rate_key(client_ip(request, s)))
             if not allowed:
                 return JSONResponse(
                     {"detail": "daily sample coach limit reached", "code": "quota_exceeded",

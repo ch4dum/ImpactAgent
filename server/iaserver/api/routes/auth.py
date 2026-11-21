@@ -100,6 +100,9 @@ def steam_callback(request: Request, db=Depends(get_db)) -> RedirectResponse:
         "returning nonce", (expected,)).fetchone()
     if used is None:
         raise HTTPException(status_code=400, detail="openid state expired or already used")
+    # Commit the consumption before any check that can raise: a 400/401/502 leaves the request
+    # transaction by rollback, which would otherwise bring the nonce back (review R170).
+    db.commit()
     # §8: the return_to must be exactly the one this server sent (and lies under STEAM_REALM).
     if not secrets.compare_digest(query.get("openid.return_to", ""),
                                   _expected_return_to(settings, expected)):

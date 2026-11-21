@@ -43,6 +43,18 @@ def client_ip(request: Request, settings: Settings) -> str:
     return peer
 
 
+def rate_key(ip: str) -> str:
+    """One key per IPv4 address, one per IPv6 /64 (a client can rotate its /128 for free)."""
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if isinstance(addr, ipaddress.IPv6Address):
+        network = ipaddress.ip_network(f"{ip}/64", strict=False)
+        return f"{network.network_address}/64"
+    return str(addr)
+
+
 class RateLimiter:
     """Sliding 60 s window per key; an in-process limiter is enough for the single beta box."""
 

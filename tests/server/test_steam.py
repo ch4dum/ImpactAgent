@@ -201,6 +201,43 @@ def test_a_replayed_callback_fails_even_with_the_cookie(api_settings, pg, bundle
             dbutil.drop_user(pg, user_id)
 
 
+def test_a_rejected_return_to_still_burns_the_nonce(api_settings, pg, bundle_dir):
+    """Review R170: the consumption is committed before the checks that can raise."""
+    app, pool = _app(api_settings, bundle_dir, _transport(valid=True))
+    try:
+        with TestClient(app) as client:
+            state = steam_state(client)
+            bad = client.get("/auth/steam/callback",
+                             params=steam_query(state, return_to=
+                                                "http://localhost:8000/auth/steam/callback?state=other"),
+                             follow_redirects=False)
+            assert bad.status_code == 400
+            client.cookies.set("ia_openid_state", state)
+            again = client.get("/auth/steam/callback", params=steam_query(state),
+                               follow_redirects=False)
+            assert again.status_code == 400
+            assert "already used" in again.json()["detail"]
+    finally:
+        pool.close()
+
+
+def test_a_forged_signature_still_burns_the_nonce(api_settings, pg, bundle_dir):
+    app, pool = _app(api_settings, bundle_dir, _transport(valid=False))
+    try:
+        with TestClient(app) as client:
+            state = steam_state(client)
+            first = client.get("/auth/steam/callback", params=steam_query(state),
+                               follow_redirects=False)
+            assert first.status_code == 401
+            client.cookies.set("ia_openid_state", state)
+            again = client.get("/auth/steam/callback", params=steam_query(state),
+                               follow_redirects=False)
+            assert again.status_code == 400
+            assert "already used" in again.json()["detail"]
+    finally:
+        pool.close()
+
+
 def test_callback_rejects_a_state_that_was_never_issued(api_settings, pg, bundle_dir):
     app, pool = _app(api_settings, bundle_dir, _transport(valid=True))
     try:

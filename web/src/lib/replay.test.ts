@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   clock, firstTick, interpolate, interpolateAngle, lastTick, project, sampleAt,
-  secondsAt, secondsFromTick, tickFromSeconds, toPixels, weaponLabel, zoneOwnersAt,
+  secondsAt, secondsFromTick, tickFromSeconds, toPixels, weaponLabel, zoneOwnersAt, zoneSide,
 } from "./replay";
 import type { MapPlan, ReplayZoneControl } from "./types";
 
@@ -30,18 +30,28 @@ describe("zone overlay", () => {
     ],
   };
 
-  it("uses the last bucket at or before the second", () => {
-    expect(zoneOwnersAt(overlay, 0)).toEqual({ Middle: "a", BombsiteA: "b" });
-    expect(zoneOwnersAt(overlay, 4.9)).toEqual({ Middle: "a", BombsiteA: "b" });
+  it("shows a bucket only after its last sample (no future information)", () => {
+    expect(zoneOwnersAt(overlay, 0)).toEqual({});
+    expect(zoneOwnersAt(overlay, 4.9)).toEqual({});
+    expect(zoneOwnersAt(overlay, 5)).toEqual({ Middle: "a", BombsiteA: "b" });
     expect(zoneOwnersAt(overlay, 9)).toEqual({ Middle: "a", BombsiteA: "b" });
-    expect(zoneOwnersAt(overlay, 10)).toEqual({ Middle: "b" });
-    expect(zoneOwnersAt(overlay, 12.5)).toEqual({ Middle: "b" });
+    expect(zoneOwnersAt(overlay, 10)).toEqual({ Middle: "a", BombsiteA: "b" });
+    expect(zoneOwnersAt(overlay, 14.9)).toEqual({ Middle: "a", BombsiteA: "b" });
+    expect(zoneOwnersAt(overlay, 15)).toEqual({ Middle: "b" });
   });
 
   it("draws nothing before the freeze end or without data", () => {
     expect(zoneOwnersAt(overlay, -0.5)).toEqual({});
     expect(zoneOwnersAt(null, 5)).toEqual({});
     expect(zoneOwnersAt({ ...overlay, buckets: [] }, 5)).toEqual({});
+  });
+
+  it("colours a zone by the side of the owning team in that round", () => {
+    expect(zoneSide("a", "a")).toBe("CT");
+    expect(zoneSide("b", "a")).toBe("T");
+    expect(zoneSide("a", "b")).toBe("T");     // after the half: team a is T and its dots are T
+    expect(zoneSide("b", "b")).toBe("CT");
+    expect(zoneSide("a", null)).toBe(null);
   });
 });
 

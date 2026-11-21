@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 from psycopg.types.json import Jsonb
 
-from iaserver.api.ratelimit import DailyLimiter
+from iaserver.api.ratelimit import DailyLimiter, rate_key
 from iaserver.coach.llm import FakeProvider, FakeTurn
 
 from . import dbutil
@@ -98,6 +98,25 @@ def test_anonymous_coach_works_only_on_the_sample_and_has_a_daily_budget(sample_
         update={"sample_match_id": str(uuid.uuid4())})
     env.app.state.sample_coach_limiter = DailyLimiter(5)
     assert _chat(env, sample_env.match_id).status_code == 401
+
+
+def test_the_anonymous_coach_also_has_a_global_daily_cap(sample_env, pg):
+    env = sample_env.env
+    env.app.state.sample_coach_total = DailyLimiter(1)
+    env.app.state.sample_coach_limiter = DailyLimiter(5)
+    assert _chat(env, sample_env.match_id).status_code == 200
+    # a fresh per-IP budget must not get past the global ceiling
+    env.app.state.sample_coach_limiter = DailyLimiter(5)
+    blocked = _chat(env, sample_env.match_id)
+    assert blocked.status_code == 429
+    assert "busy today" in blocked.json()["detail"]
+
+
+def test_rate_key_groups_ipv6_by_64():
+    assert rate_key("203.0.113.7") == "203.0.113.7"
+    assert rate_key("2001:db8::1") == "2001:db8::/64"
+    assert rate_key("2001:db8::ffff") == "2001:db8::/64"
+    assert rate_key("not-an-ip") == "not-an-ip"
 
 
 def test_the_sample_does_not_open_the_coach_to_a_signed_in_outsider(sample_env, pg):

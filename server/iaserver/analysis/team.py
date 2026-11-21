@@ -335,16 +335,13 @@ def _ct_hold_points(tracks: dict[int, dict], freeze_end: float, tickrate: float,
 
 
 def _clusters(points: list[dict], threshold: float) -> list[dict]:
-    """Greedy position clusters (mean centre); deterministic for a fixed input order."""
+    """Greedy position clusters anchored on the first point (no drift across a long chain)."""
     out: list[dict] = []
     ordered = sorted(points, key=lambda p: (p["round_no"], p.get("second") or 0.0, p["x"], p["y"]))
     for point in ordered:
         for cluster in out:
             if math.hypot(cluster["x"] - point["x"], cluster["y"] - point["y"]) <= threshold:
-                n = cluster["n"] + 1
-                cluster["x"] = (cluster["x"] * cluster["n"] + point["x"]) / n
-                cluster["y"] = (cluster["y"] * cluster["n"] + point["y"]) / n
-                cluster["n"] = n
+                cluster["n"] += 1
                 cluster["members"].append(point)
                 break
         else:
