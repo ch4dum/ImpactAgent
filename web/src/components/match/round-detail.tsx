@@ -1,0 +1,121 @@
+"use client";
+
+import { WpChart } from "@/components/match/wp-chart";
+import { buyLabel, reasonLabel, secondInRound, siteLabel, teamName } from "@/lib/format";
+import type { Kill, Player, Round, WpResponse } from "@/lib/types";
+
+type Props = {
+  round: Round | null;
+  wp: WpResponse | null;
+  kills: Kill[];
+  players: Player[];
+  yourTeam: "a" | "b";
+  onAsk: (question: string) => void;
+};
+
+/**
+ * One round, explained: your team's win-probability curve with the events on it, both buys in
+ * words, and the site. No raw ids, no second chart.
+ */
+export function RoundDetail({ round, wp, kills, players, yourTeam, onAsk }: Props) {
+  if (!round) {
+    return (
+      <p className="border-t border-line py-8 text-[14px] text-muted">
+        Pick a round in the band above.
+      </p>
+    );
+  }
+  const names = new Map(
+    players
+      .filter((player) => player.steam_id)
+      .map((player) => [String(player.steam_id), player.name]),
+  );
+  const tickrate = wp?.tickrate ?? null;
+  const plantSecond = secondInRound(round.plant_tick, round.freeze_end_tick, tickrate);
+  const defuseSecond = secondInRound(round.defuse_tick, round.freeze_end_tick, tickrate);
+  const yourResult =
+    round.winner_team === null ? null : round.winner_team === yourTeam ? "won" : "lost";
+
+  const buyFor = (team: "a" | "b") => {
+    const ct = (team === "a" && round.side_a === "CT") || (team === "b" && round.side_a === "T");
+    return {
+      buy: ct ? round.ct_buy_type : round.t_buy_type,
+      equip: ct ? round.ct_equip_value : round.t_equip_value,
+    };
+  };
+
+  return (
+    <div>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
+        <h2 className="display text-[32px] text-ink">Round {round.round_no}</h2>
+        <p className="text-[13px] text-muted">
+          {round.winner_team ? `${teamName(round.winner_team)} won` : "Result unknown"}
+          {yourResult ? (
+            <>
+              {" · "}
+              <span className={yourResult === "won" ? "text-good" : "text-bad"}>
+                your team {yourResult}
+              </span>
+            </>
+          ) : null}
+          {" · "}
+          {reasonLabel(round.win_reason)}
+          {round.plant_site ? (
+            <>
+              {" · "}
+              {siteLabel(round.plant_site)}
+            </>
+          ) : null}
+        </p>
+      </div>
+
+      <div className="mt-3">
+        <WpChart
+          points={wp?.points ?? []}
+          round={round}
+          yourTeam={yourTeam}
+          kills={kills}
+          names={names}
+          tickrate={tickrate}
+        />
+      </div>
+
+      <dl className="mt-2 grid grid-cols-2 gap-x-8 gap-y-2 border-t border-line pt-3 sm:grid-cols-4">
+        {(["a", "b"] as const).map((team) => {
+          const { buy, equip } = buyFor(team);
+          return (
+            <div key={team}>
+              <dt className="text-[11px] text-dim">{teamName(team)} buy</dt>
+              <dd className="mt-0.5 text-[13px] text-ink">
+                {buyLabel(buy)}
+                {equip ? <span className="num text-muted"> · ${equip.toLocaleString("en-US")}</span> : null}
+              </dd>
+            </div>
+          );
+        })}
+        <div>
+          <dt className="text-[11px] text-dim">Plant</dt>
+          <dd className="mt-0.5 text-[13px] text-ink">
+            {round.plant_tick
+              ? `${siteLabel(round.plant_site)}${plantSecond !== null ? ` · second ${plantSecond}` : ""}`
+              : "No plant"}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-[11px] text-dim">Defuse</dt>
+          <dd className="mt-0.5 text-[13px] text-ink">
+            {round.defuse_tick ? (defuseSecond !== null ? `second ${defuseSecond}` : "defused") : "No defuse"}
+          </dd>
+        </div>
+      </dl>
+
+      <button
+        type="button"
+        onClick={() => onAsk(`What happened in round ${round.round_no}?`)}
+        className="btn-line mt-4 !px-3 !py-1.5 text-[13px]"
+      >
+        Ask the coach about round {round.round_no}
+      </button>
+    </div>
+  );
+}

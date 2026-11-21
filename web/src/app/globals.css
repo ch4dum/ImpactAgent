@@ -1,21 +1,26 @@
 @import "tailwindcss";
 
 @theme {
-  --color-ink: #f6f3ed;
-  --color-muted: #a2a2ab;
-  --color-dim: #6d6d76;
-  --color-panel: #0f0f12;
-  --color-panel-2: #151519;
-  --color-line: rgba(255, 255, 255, 0.08);
-  --color-line-strong: rgba(255, 255, 255, 0.14);
-  --color-accent: #ff7a1a;
-  --color-accent-2: #ffc14d;
-  --color-ct: #5e9bff;
-  --color-t: #ff9a3c;
-  --color-good: #4ade80;
-  --color-bad: #f87171;
-  --font-sans: "Inter", "Segoe UI", "Helvetica Neue", system-ui, sans-serif;
-  --radius-4xl: 1.75rem;
+  --color-paper: #0b0b0c;
+  --color-raise: #121214;
+  --color-ink: #f3efe6;
+  --color-muted: #a49f95;
+  --color-dim: #6e6a63;
+  --color-line: rgba(243, 239, 230, 0.13);
+  --color-line-strong: rgba(243, 239, 230, 0.24);
+  --color-signal: #ff5a1f;
+  --color-signal-soft: rgba(255, 90, 31, 0.12);
+  --color-ct: #6f9cff;
+  --color-terror: #ff9a4d;
+  --color-good: #8fd6a0;
+  --color-bad: #ff7a7a;
+
+  --font-display: var(--font-bricolage), "Segoe UI", system-ui, sans-serif;
+  --font-sans: var(--font-instrument), "Segoe UI", system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains), ui-monospace, "Cascadia Mono", monospace;
+
+  --radius-xs: 3px;
+  --radius-sheet: 12px;
 }
 
 :root {
@@ -28,7 +33,7 @@ body {
 }
 
 body {
-  background-color: #08080a;
+  background-color: var(--color-paper);
   color: var(--color-ink);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
@@ -36,40 +41,47 @@ body {
 }
 
 ::selection {
-  background: rgba(255, 122, 26, 0.35);
+  background: rgba(255, 90, 31, 0.3);
 }
 
-/* thin, dark scrollbars to match the shell */
 * {
   scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  scrollbar-color: rgba(243, 239, 230, 0.18) transparent;
 }
 
-.glow-orange {
-  background: radial-gradient(
-    closest-side,
-    rgba(255, 122, 26, 0.22),
-    rgba(255, 122, 26, 0.06) 55%,
-    transparent 100%
-  );
+:focus-visible {
+  outline: 2px solid var(--color-signal);
+  outline-offset: 3px;
 }
 
-.grid-lines {
-  background-image:
-    linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
-  background-size: 72px 72px;
-  mask-image: radial-gradient(ellipse at 50% 0%, black 35%, transparent 75%);
+/* ---------------------------------------------------------------- primitives */
+.shell {
+  width: 100%;
+  max-width: 1240px;
+  margin-inline: auto;
+  padding-inline: 32px;
+}
+@media (max-width: 720px) {
+  .shell {
+    padding-inline: 20px;
+  }
 }
 
-.card-surface {
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.012)),
-    #0f0f12;
-  border: 1px solid var(--color-line);
-  box-shadow:
-    0 1px 0 0 rgba(255, 255, 255, 0.04) inset,
-    0 24px 60px -40px rgba(0, 0, 0, 0.9);
+.display {
+  font-family: var(--font-display);
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 0.95;
+}
+
+.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+.hairline {
+  border-top: 1px solid var(--color-line);
 }
 
 .btn-primary {
@@ -77,58 +89,104 @@ body {
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
-  border-radius: 9999px;
-  padding: 0.8rem 1.4rem;
+  border-radius: 3px;
+  padding: 0.85rem 1.4rem;
   font-weight: 600;
-  letter-spacing: -0.01em;
-  color: #140a02;
-  background: linear-gradient(180deg, #ffb020, #ff7a1a);
-  box-shadow: 0 12px 30px -14px rgba(255, 122, 26, 0.8);
-  transition:
-    transform 150ms ease,
-    box-shadow 150ms ease,
-    filter 150ms ease;
+  font-size: 15px;
+  color: #160a03;
+  background: var(--color-signal);
+  transition: background 140ms ease, color 140ms ease;
 }
 .btn-primary:hover:not(:disabled) {
-  transform: translateY(-1px);
-  filter: brightness(1.05);
+  background: #ff7440;
 }
 .btn-primary:disabled {
-  opacity: 0.55;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
-.btn-ghost {
+.btn-line {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
-  border-radius: 9999px;
-  padding: 0.75rem 1.25rem;
+  border-radius: 3px;
+  padding: 0.75rem 1.1rem;
+  font-size: 14px;
   font-weight: 500;
   color: var(--color-ink);
   border: 1px solid var(--color-line-strong);
-  background: rgba(255, 255, 255, 0.02);
-  transition:
-    background 150ms ease,
-    border-color 150ms ease;
+  background: transparent;
+  transition: background 140ms ease, border-color 140ms ease;
 }
-.btn-ghost:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.06);
-  border-color: rgba(255, 255, 255, 0.22);
+.btn-line:hover:not(:disabled) {
+  background: rgba(243, 239, 230, 0.05);
+  border-color: var(--color-ink);
 }
-.btn-ghost:disabled {
-  opacity: 0.5;
+.btn-line:disabled {
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
-.eyebrow {
-  font-size: 0.68rem;
-  letter-spacing: 0.24em;
-  text-transform: uppercase;
-  color: var(--color-dim);
+.link-quiet {
+  color: var(--color-muted);
+  text-decoration: none;
+  text-underline-offset: 3px;
+}
+.link-quiet:hover {
+  color: var(--color-ink);
+  text-decoration: underline;
 }
 
-.tabular {
-  font-variant-numeric: tabular-nums;
+.rule {
+  height: 1px;
+  background: var(--color-line);
+}
+
+/* coach answers: a short lead plus bullets, never a wall of text */
+.answer p {
+  margin: 0 0 0.55rem;
+}
+.answer p:last-child {
+  margin-bottom: 0;
+}
+.answer ul {
+  margin: 0.35rem 0 0.55rem;
+  padding-left: 1.05rem;
+  list-style: disc;
+}
+.answer li {
+  margin: 0.15rem 0;
+}
+.answer a.round-link {
+  color: var(--color-ink);
+  border-bottom: 1px solid var(--color-signal);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.answer a.round-link:hover {
+  color: var(--color-signal);
+}
+.answer strong {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+.answer code {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
 }

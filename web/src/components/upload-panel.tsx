@@ -1,37 +1,55 @@
 "use client";
 
-import { CheckCircle2, CloudUpload, FileArchive, Loader2, TriangleAlert } from "lucide-react";
+import { CloudUpload, Loader2 } from "lucide-react";
+import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { useAuth } from "@/components/auth-provider";
 import { AuthButtons } from "@/components/auth-buttons";
+import { useAuth } from "@/components/auth-provider";
 import { api, ApiError } from "@/lib/api";
+import { fileSize } from "@/lib/format";
 import { hashFile, putToPresigned } from "@/lib/hash";
 import type { UploadCreate, UploadRequest } from "@/lib/types";
 
 type Phase = "idle" | "hashing" | "uploading" | "processing" | "done" | "error";
 
-const PHASE_LABEL: Record<Phase, string> = {
-  idle: "",
-  hashing: "Hashing the file",
-  uploading: "Uploading to storage",
-  processing: "Parsing the demo",
-  done: "Match ready",
-  error: "",
-};
+const STEPS: { key: Phase[]; label: string }[] = [
+  { key: ["hashing"], label: "hash" },
+  { key: ["uploading"], label: "upload" },
+  { key: ["processing", "done"], label: "parse" },
+];
 
 const ACCEPT = ".dem,.dem.bz2,.dem.gz,.dem.zst,.bz2,.gz,.zst";
 
+function humanError(exc: unknown): string {
+  if (exc instanceof ApiError) {
+    if (exc.status === 401) return "Sign in first, then drop the file again.";
+    if (exc.status === 413) return "That file is larger than the upload limit.";
+    if (typeof exc.detail === "string") return exc.detail;
+    return "The upload did not go through. Try again.";
+  }
+  if (exc instanceof Error && exc.message) {
+    if (/cors|failed to fetch|network/i.test(exc.message)) {
+      return "The browser could not reach storage. Try again in a moment.";
+    }
+    return exc.message;
+  }
+  return "The upload did not go through. Try again.";
+}
+
 export function UploadPanel() {
   const { me, loading } = useAuth();
+  const router = useRouter();
   const [phase, setPhase] = useState<Phase>("idle");
   const [progress, setProgress] = useState(0);
   const [fileName, setFileName] = useState<string | null>(null);
+  const [size, setSize] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [matchId, setMatchId] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const mounted = useRef(true);
+  const navigated = useRef(false);
 
   useEffect(() => {
     mounted.current = true;
@@ -39,6 +57,13 @@ export function UploadPanel() {
       mounted.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (phase !== "done" || !matchId || navigated.current) return;
+    navigated.current = true;
+    const timer = window.setTimeout(() => router.push(`/matches/${matchId}`), 900);
+    return () => window.clearTimeout(timer);
+  }, [phase, matchId, router]);
 
   const poll = useCallback(async (requestId: string) => {
     for (let attempt = 0; attempt < 240; attempt += 1) {
@@ -56,7 +81,7 @@ export function UploadPanel() {
         }
         if (["failed", "canceled", "expired"].includes(request.status)) {
           setPhase("error");
-          setError(request.error ?? `upload ${request.status}`);
+          setError(request.error ? "The demo could not be parsed. Try another file." : `The upload ${request.status}.`);
           return;
         }
         setPhase("processing");
@@ -64,26 +89,32 @@ export function UploadPanel() {
         if (!mounted.current) return;
         if (exc instanceof ApiError && exc.status === 401) {
           setPhase("error");
-          setError("your session expired; sign in again");
+          setError("Your session expired. Sign in again, then drop the file.");
           return;
         }
       }
     }
     if (mounted.current) {
       setPhase("error");
-      setError("the job is taking longer than expected; check back later");
+      setError("Parsing is taking longer than usual. The match will appear in your list when it finishes.");
     }
   }, []);
 
   const start = useCallback(
     async (file: File) => {
+      if (!me) {
+        setError("Sign in first, then drop the file again.");
+        return;
+      }
       setError(null);
       setMatchId(null);
+      navigated.current = false;
       setFileName(file.name);
+      setSize(file.size);
       setProgress(0);
       if (!/\.dem(\.bz2|\.gz|\.zst)?$/i.test(file.name)) {
         setPhase("error");
-        setError("choose a .dem, .dem.bz2, .dem.gz or .dem.zst file");
+        setError("Choose a .dem file. Compressed .dem.bz2, .dem.gz and .dem.zst also work.");
         return;
       }
       try {
@@ -112,16 +143,14 @@ export function UploadPanel() {
       } catch (exc) {
         if (!mounted.current) return;
         setPhase("error");
-        if (exc instanceof ApiError) {
-          const detail = typeof exc.detail === "string" ? exc.detail : `request failed (${exc.status})`;
-          setError(exc.status === 401 ? "sign in to upload a demo" : detail);
-        } else {
-          setError(exc instanceof Error ? exc.message : "upload failed");
-        }
+        setError(humanError(exc));
       }
     },
-    [poll],
+    [me, poll],
   );
+
+  const busy = phase === "hashing" || phase === "uploading" || phase === "processing";
+  const activeStep = STEPS.findIndex((step) => step.key.includes(phase));
 
   const onDrop = (event: React.DragEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -131,78 +160,86 @@ export function UploadPanel() {
     if (file) void start(file);
   };
 
-  const busy = phase === "hashing" || phase === "uploading" || phase === "processing";
-
   return (
-    <section id="upload" className="scroll-mt-24">
-      <div className="card-surface overflow-hidden rounded-4xl">
-        <div className="grid gap-0 lg:grid-cols-[1.15fr_0.85fr]">
-          <div className="p-7 sm:p-9">
-            <span className="eyebrow">step 01</span>
-            <h2 className="mt-3 text-2xl font-semibold tracking-tight text-ink">Upload a demo</h2>
-            <p className="mt-2 max-w-md text-sm leading-relaxed text-muted">
-              Drop one match file. We hash it, upload it once, and parse it on the worker; a duplicate
-              upload links to the match that already exists.
+    <section>
+      <h1 className="display text-[40px] text-ink sm:text-[56px]">Upload a demo</h1>
+      <p className="mt-2 max-w-[52ch] text-[16px] leading-relaxed text-muted">
+        One match file. It is hashed in your browser, uploaded once, then parsed on the worker.
+        When it is ready the match opens by itself.
+      </p>
+
+      <div
+        onDragOver={(event) => {
+          event.preventDefault();
+          if (!busy) setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={onDrop}
+        className="mt-8 flex min-h-[380px] flex-col items-center justify-center border border-dashed px-6 py-16 text-center transition-colors sm:min-h-[440px]"
+        style={{
+          borderColor: dragging ? "var(--color-signal)" : "var(--color-line-strong)",
+          background: dragging ? "rgba(255,90,31,0.05)" : "transparent",
+        }}
+      >
+        {phase === "done" && matchId ? (
+          <>
+            <p className="text-[22px] text-ink">Match ready</p>
+            <p className="mt-1 text-[13px] text-muted">Opening the match…</p>
+            <Link href={`/matches/${matchId}`} className="btn-line mt-5 text-[13px]">
+              Open it now
+            </Link>
+          </>
+        ) : loading ? (
+          <Loader2 size={22} className="animate-spin text-dim" />
+        ) : !me ? (
+          <>
+            <CloudUpload size={26} className="text-dim" />
+            <p className="mt-4 text-[20px] text-ink">Sign in to upload</p>
+            <p className="mt-1 max-w-[44ch] text-[13px] leading-relaxed text-muted">
+              The file is tied to your account. Sign in, then drop it here.
             </p>
-
-            <div
-              onDragOver={(event) => {
-                event.preventDefault();
-                setDragging(true);
-              }}
-              onDragLeave={() => setDragging(false)}
-              onDrop={onDrop}
-              className={`mt-6 flex flex-col items-center justify-center gap-3 rounded-3xl border border-dashed px-6 py-12 text-center transition-colors ${
-                dragging ? "border-accent bg-accent/[0.06]" : "border-line-strong bg-white/[0.015]"
-              }`}
-            >
-              <span className="flex h-12 w-12 items-center justify-center rounded-2xl border border-line bg-white/[0.03] text-accent">
-                {busy ? <Loader2 size={22} className="animate-spin" /> : <CloudUpload size={22} />}
-              </span>
-              {fileName ? (
-                <div>
-                  <p className="text-sm font-medium text-ink">{fileName}</p>
-                  <p className="mt-1 text-xs text-dim">
-                    {PHASE_LABEL[phase]}
-                    {busy && progress > 0 ? ` · ${Math.round(progress * 100)}%` : ""}
-                  </p>
-                </div>
-              ) : (
-                <div>
-                  <p className="text-sm font-medium text-ink">Drop your .dem or .dem.bz2 here</p>
-                  <p className="mt-1 text-xs text-dim">up to 512 MB · one file at a time</p>
-                </div>
-              )}
-
-              {busy && (
-                <div className="mt-1 h-1.5 w-56 overflow-hidden rounded-full bg-white/10">
+            <div className="mt-5">
+              <AuthButtons showDev={false} />
+            </div>
+          </>
+        ) : (
+          <>
+            <span className="flex h-12 w-12 items-center justify-center border border-line-strong">
+              {busy ? <Loader2 size={20} className="animate-spin text-signal" /> : <CloudUpload size={20} className="text-ink" />}
+            </span>
+            {busy ? (
+              <>
+                <p className="mt-5 max-w-[36ch] truncate text-[16px] text-ink">{fileName}</p>
+                <p className="mt-1 text-[12px] text-dim">
+                  {phase === "hashing"
+                    ? `hashing · ${Math.round(progress * 100)}%`
+                    : phase === "uploading"
+                      ? `uploading · ${Math.round(progress * 100)}%`
+                      : "parsing on the worker"}
+                  {size ? ` · ${fileSize(size)}` : ""}
+                </p>
+                <div className="mt-4 h-[3px] w-56 overflow-hidden bg-white/10">
                   <div
-                    className="h-full rounded-full bg-[linear-gradient(90deg,#ffb020,#ff6a00)] transition-[width] duration-200"
-                    style={{ width: `${phase === "processing" ? 100 : Math.max(2, progress * 100)}%` }}
+                    className="h-full bg-signal transition-[width] duration-200"
+                    style={{
+                      width: `${phase === "processing" ? 100 : Math.max(2, progress * 100)}%`,
+                      opacity: phase === "processing" ? 0.4 : 1,
+                    }}
                   />
                 </div>
-              )}
-
-              {phase === "done" && matchId && (
-                <div className="mt-1 flex items-center gap-2 text-xs text-good">
-                  <CheckCircle2 size={15} /> parsed — open the match
-                </div>
-              )}
-              {phase === "error" && error && (
-                <p className="mt-1 flex max-w-sm items-center gap-2 text-xs text-bad">
-                  <TriangleAlert size={14} /> {error}
+              </>
+            ) : (
+              <>
+                <p className="mt-5 text-[20px] text-ink">Drop your demo here</p>
+                <p className="mt-1 text-[13px] text-muted">
+                  .dem, .dem.bz2, .dem.gz or .dem.zst · one file at a time
                 </p>
-              )}
-
-              {me ? (
-                <label className="btn-ghost mt-2 cursor-pointer text-xs">
-                  <FileArchive size={14} />
+                <label className="btn-primary mt-6 cursor-pointer text-[13px]">
                   Choose a file
                   <input
                     type="file"
                     accept={ACCEPT}
                     className="sr-only"
-                    disabled={busy}
                     onChange={(event) => {
                       const file = event.target.files?.[0];
                       if (file) void start(file);
@@ -210,45 +247,46 @@ export function UploadPanel() {
                     }}
                   />
                 </label>
-              ) : (
-                <p className="mt-2 text-[11px] text-dim">
-                  {loading ? "checking your session…" : "sign in first — the file is tied to your account"}
-                </p>
-              )}
-            </div>
+              </>
+            )}
+          </>
+        )}
 
-            {phase === "done" && matchId && (
-              <Link href={`/matches/${matchId}`} className="btn-primary mt-5 text-sm">
-                View the match
-              </Link>
-            )}
-          </div>
-
-          <aside className="border-t border-line bg-white/[0.015] p-7 sm:p-9 lg:border-l lg:border-t-0">
-            <span className="eyebrow">before you start</span>
-            <ul className="mt-4 space-y-3 text-sm text-muted">
-              <li>One file per upload; the filename extension must be .dem, .dem.bz2, .dem.gz or .dem.zst.</li>
-              <li>Parsing happens on our worker — you can close the tab, the job keeps running.</li>
-              <li>Matches are unlisted: only people with the link can open one.</li>
-            </ul>
-            {!me && !loading && (
-              <div className="mt-7 rounded-2xl border border-line bg-white/[0.02] p-4">
-                <p className="text-xs text-dim">Sign in to upload and to talk to the coach.</p>
-                <div className="mt-3">
-                  <AuthButtons showDev={false} />
-                </div>
-              </div>
-            )}
-            {me && (
-              <div className="mt-7 rounded-2xl border border-line bg-white/[0.02] p-4 text-xs text-dim">
-                Signed in as <span className="text-ink">{me.persona_name ?? me.steam_id}</span>. Uploads are
-                limited per day.
-              </div>
-            )}
-            <p className="mt-4 text-[11px] text-dim">The API enforces its own per-file size limit.</p>
-          </aside>
-        </div>
+        {phase === "error" && error ? (
+          <p className="mt-4 max-w-[48ch] text-[13px] leading-relaxed text-bad">{error}</p>
+        ) : null}
       </div>
+
+      <ol className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-2 text-[12px]">
+        {STEPS.map((step, index) => {
+          const state = phase === "done" || index < activeStep
+            ? "done"
+            : index === activeStep
+              ? "active"
+              : "todo";
+          return (
+            <li
+              key={step.label}
+              className={
+                state === "done"
+                  ? "text-ink"
+                  : state === "active"
+                    ? "text-signal"
+                    : "text-dim"
+              }
+            >
+              <span className="num mr-1">{state === "done" ? "✓" : index + 1}</span>
+              {step.label}
+              {index < STEPS.length - 1 ? <span className="ml-6 text-dim" aria-hidden>→</span> : null}
+            </li>
+          );
+        })}
+      </ol>
+
+      <p className="mt-3 max-w-[62ch] text-[11px] leading-relaxed text-dim">
+        Parsing runs on the server. You can close this tab; the match stays in your list. A demo
+        you already uploaded links to the same match instead of a second copy.
+      </p>
     </section>
   );
 }

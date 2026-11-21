@@ -32,6 +32,7 @@ export type MetricValues = Record<string, [number | null, number | null, number 
 
 export type Player = {
   steam_id: string | null;
+  label: string | null;
   name: string;
   team: "a" | "b";
   rounds_played: number;
@@ -64,13 +65,21 @@ export type MatchResponse = { match: Match; players: Player[] };
 export type Round = {
   round_no: number;
   winner_side: "CT" | "T" | null;
+  winner_team: "a" | "b" | null;
   win_reason: string | null;
   ct_team: string | null;
-  plant_site: string | null;
+  t_team: "a" | "b" | null;
+  side_a: "CT" | "T" | null;
+  plant_site: "A" | "B" | null;
   ct_equip_value: number | null;
   t_equip_value: number | null;
   ct_buy_type: string | null;
   t_buy_type: string | null;
+  start_tick: number | null;
+  freeze_end_tick: number | null;
+  end_tick: number | null;
+  plant_tick: number | null;
+  defuse_tick: number | null;
 };
 
 export type RegistryMetric = {
@@ -106,6 +115,8 @@ export type WpPoint = { round_no: number; tick: number; wp: number };
 export type WpRound = {
   round_no: number;
   winner_side: "CT" | "T";
+  t_team: "a" | "b" | null;
+  winner_team: "a" | "b" | null;
   opening_wp: number;
   closing_wp: number;
 };
@@ -114,6 +125,32 @@ export type WpResponse = {
   points: WpPoint[];
   rounds: WpRound[];
   tickrate: number | null;
+};
+
+/** One deterministic finding (GET /matches/{id}/findings). */
+export type Finding = {
+  id: string;
+  sentence: string;
+  value: string;
+  value_label: string;
+  side?: string;
+  round_no: number | null;
+};
+
+export type PlayerFindings = {
+  label: string;
+  name: string;
+  team: "a" | "b";
+  redacted: boolean;
+  findings: Finding[];
+  suggestions: string[];
+  partial: boolean;
+};
+
+export type FindingsResponse = {
+  players: Record<string, PlayerFindings>;
+  mvp: string | null;
+  you: string | null;
 };
 
 export type RatingPart = { part: string; category: string; sum: number; count: number };

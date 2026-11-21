@@ -1,115 +1,99 @@
-import { ArrowUpRight, LineChart } from "lucide-react";
+"use client";
 
-import { COACH_NAME, PRODUCT_NAME } from "@/lib/env";
+import Link from "next/link";
 
-function PreviewCard() {
-  return (
-    <div className="card-surface relative overflow-hidden rounded-4xl p-6">
-      <div className="flex items-center justify-between">
-        <span className="eyebrow">round timeline · sample</span>
-        <span className="flex items-center gap-1.5 rounded-full border border-line px-2.5 py-1 text-[10px] uppercase tracking-[0.16em] text-dim">
-          <LineChart size={11} /> win probability
-        </span>
-      </div>
-      <div className="mt-6 h-40 w-full">
-        <svg viewBox="0 0 320 120" preserveAspectRatio="none" className="h-full w-full" aria-hidden>
-          <defs>
-            <linearGradient id="wp-fill" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#ff7a1a" stopOpacity="0.38" />
-              <stop offset="100%" stopColor="#ff7a1a" stopOpacity="0" />
-            </linearGradient>
-          </defs>
-          {[30, 60, 90].map((y) => (
-            <line key={y} x1="0" y1={y} x2="320" y2={y} stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
-          ))}
-          <path
-            d="M0 78 L18 72 L30 88 L46 66 L60 70 L76 44 L92 52 L110 38 L126 46 L140 30 L158 42 L172 34 L188 20 L204 30 L220 18 L236 28 L252 16 L268 24 L286 12 L302 20 L320 10 L320 120 L0 120 Z"
-            fill="url(#wp-fill)"
-          />
-          <path
-            d="M0 78 L18 72 L30 88 L46 66 L60 70 L76 44 L92 52 L110 38 L126 46 L140 30 L158 42 L172 34 L188 20 L204 30 L220 18 L236 28 L252 16 L268 24 L286 12 L302 20 L320 10"
-            fill="none"
-            stroke="#ff9a3c"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-      </div>
-      <div className="mt-5 grid grid-cols-2 gap-2 text-[11px]">
-        <div className="rounded-2xl border border-line bg-white/[0.02] p-3">
-          <p className="text-dim">biggest swing</p>
-          <p className="mt-1 text-ink">
-            <span className="font-semibold text-accent-2">−34.8%</span> · round 5
-          </p>
-        </div>
-        <div className="rounded-2xl border border-line bg-white/[0.02] p-3">
-          <p className="text-dim">untraded deaths</p>
-          <p className="mt-1 text-ink">
-            <span className="font-semibold text-accent-2">16 / 19</span> · with distance
-          </p>
-        </div>
-      </div>
-      <div className="mt-4 flex gap-1.5">
-        {Array.from({ length: 16 }).map((_, index) => (
-          <span
-            key={index}
-            className="h-1.5 flex-1 rounded-full"
-            style={{
-              background:
-                index % 5 === 3
-                  ? "linear-gradient(90deg,#ff9a3c,#ffc14d)"
-                  : "rgba(255,255,255,0.14)",
-            }}
-          />
-        ))}
-      </div>
-    </div>
-  );
+import { FindingsList } from "@/components/match/findings";
+import { RoundBand, type BandRound } from "@/components/match/round-band";
+import { SAMPLE_FINDINGS, SAMPLE_MATCH, SAMPLE_PLAYERS, SAMPLE_ROUNDS } from "@/lib/sample";
+
+function sampleBand(): BandRound[] {
+  return SAMPLE_ROUNDS.map((round, index) => {
+    const kills = [1, 0, 2, 1, 0, 1, 3, 1, 1, 0, 2, 1, 0, 2, 1, 1, 0, 2, 1, 1, 0, 1, 2, 1][index];
+    const deaths = [1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1, 1, 0, 1, 0, 1, 1, 0, 1][index];
+    return {
+      round_no: round.round_no,
+      won: round.winner_team === "a",
+      side: round.side_a,
+      site: round.plant_site,
+      plant: Boolean(round.plant_tick),
+      defuse: Boolean(round.defuse_tick),
+      kills,
+      deaths,
+      delta: ((kills - deaths) / 8) * 0.2,
+    };
+  });
 }
 
+const BAND = sampleBand();
+
 export function Hero() {
+  const jumpToRounds = () => {
+    document.getElementById("rounds")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
   return (
-    <section className="grid gap-14 lg:grid-cols-[1.05fr_0.95fr] lg:items-center">
-      <div>
-        <span className="eyebrow">AI match review</span>
-        <h1 className="mt-5 text-[2.9rem] font-semibold leading-[1.02] tracking-[-0.035em] text-ink sm:text-6xl">
-          Every round,
-          <br />
-          <span className="bg-gradient-to-r from-accent-2 via-accent to-[#ff5c00] bg-clip-text text-transparent">
-            explained.
-          </span>
-        </h1>
-        <p className="mt-6 max-w-xl text-[15px] leading-relaxed text-muted">
-          Upload one demo and see the scoreboard, the win-probability timeline of every round, and
-          what actually cost the round — {COACH_NAME} reads the replay and tells you with the numbers
-          behind it.
+    <section className="pt-6 sm:pt-10">
+      <h1 className="display max-w-[15ch] text-[clamp(3.4rem,9.2vw,7rem)] text-ink">
+        Every round has a reason.
+      </h1>
+
+      <div className="mt-7 flex flex-col gap-6 border-b border-line pb-8 sm:flex-row sm:items-end sm:justify-between">
+        <p className="max-w-[46ch] text-[18px] leading-relaxed text-muted sm:text-[19px]">
+          Upload one demo. See the three things that decided your match, then ask why.
         </p>
-        <div className="mt-8 flex flex-wrap items-center gap-3">
-          <a href="#upload" className="btn-primary">
-            Upload a demo <ArrowUpRight size={16} />
-          </a>
-          <a href="#coach" className="btn-ghost">
-            How it works
-          </a>
-        </div>
-        <dl className="mt-10 grid max-w-lg grid-cols-3 gap-3 text-xs">
-          {[
-            ["Free during beta", "no card, no trial"],
-            ["Round-level detail", "timestamps and positions"],
-            ["Yours to export", "JSON + Markdown"],
-          ].map(([title, sub]) => (
-            <div key={title} className="rounded-2xl border border-line bg-white/[0.02] p-3">
-              <dt className="font-medium text-ink">{title}</dt>
-              <dd className="mt-1 text-dim">{sub}</dd>
-            </div>
-          ))}
-        </dl>
+        <Link href="/upload" className="btn-primary shrink-0">
+          Upload a demo
+        </Link>
       </div>
-      <PreviewCard />
-      <p className="col-span-full -mt-8 text-center text-[11px] text-dim lg:-mt-6 lg:text-right">
-        {PRODUCT_NAME} analyses the demo file you upload; it does not fetch data from game services.
-      </p>
+
+      <div className="relative mt-10">
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-x-8 -top-px h-px bg-gradient-to-r from-transparent via-white/40 to-transparent"
+        />
+        <div className="border border-line bg-raise p-1.5 sm:p-2">
+          <div className="relative overflow-hidden bg-paper px-4 pb-4 pt-3 sm:px-6 sm:pb-5 sm:pt-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-b border-line pb-3">
+              <div className="flex items-baseline gap-3">
+                <span className="display text-[22px] capitalize text-ink">Mirage</span>
+                <span className="num text-[13px] text-dim">13 : 11</span>
+              </div>
+              <span className="text-[11px] text-dim">Team A won · sample match</span>
+            </div>
+
+            <div className="grid gap-x-8 gap-y-4 pt-4 sm:grid-cols-[minmax(0,1fr)_210px]">
+              <div>
+                <p className="text-[12px] text-dim">Three things that decided it</p>
+                <div className="mt-1">
+                  <FindingsList
+                    findings={SAMPLE_FINDINGS.slice(0, 2)}
+                    onRound={jumpToRounds}
+                    playerName="ch4dum"
+                  />
+                </div>
+              </div>
+              <div className="hidden border-t border-line pt-3 sm:block sm:border-l sm:border-t-0 sm:pl-6 sm:pt-0">
+                <p className="text-[12px] text-dim">ch4dum · you</p>
+                <p className="num mt-1 text-[30px] leading-none text-ink">
+                  {SAMPLE_MATCH.score_a}
+                  <span className="text-[18px] text-dim"> : </span>
+                  {SAMPLE_MATCH.score_b}
+                </p>
+                <p className="mt-1 text-[11px] text-muted">rating 1.42 · impact +4.8</p>
+                <p className="mt-4 text-[11px] leading-relaxed text-dim">
+                  {SAMPLE_PLAYERS[1].name} on Team A · {SAMPLE_MATCH.rounds_played} rounds
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4 hidden border-t border-line pt-3 sm:block">
+              <RoundBand rounds={BAND} selected={9} onSelect={jumpToRounds} />
+            </div>
+          </div>
+        </div>
+        <p className="mt-3 text-[11px] text-dim">
+          This is the real match view with sample data, not a mock-up chart.
+        </p>
+      </div>
     </section>
   );
 }

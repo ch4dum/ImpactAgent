@@ -2,49 +2,96 @@
 
 import { useMemo, useRef, useState } from "react";
 
-import { matchClock } from "@/lib/match";
-import type { WpPoint } from "@/lib/types";
+import { wpForTeam } from "@/lib/format";
+import type { Kill, Round, WpPoint } from "@/lib/types";
 
-const W = 900;
-const H = 240;
-const PAD = { left: 40, right: 14, top: 18, bottom: 28 };
+const W = 680;
+const H = 220;
+const PAD = { left: 34, right: 12, top: 16, bottom: 26 };
 
 type Props = {
-  points: WpPoint[];
+  points: WpPoint[];         // all rounds; filtered here
+  round: Round;
+  yourTeam: "a" | "b";
+  kills: Kill[];
+  names: Map<string, string>;
   tickrate: number | null;
-  round: number;
 };
 
-/** The win-probability curve of ONE round (state before each round event). */
-export function WpChart({ points, tickrate, round }: Props) {
-  const visible = useMemo(() => points.filter((point) => point.round_no === round), [points, round]);
+type Marker = {
+  tick: number;
+  kind: "kill" | "plant" | "defuse";
+  label: string;
+};
+
+/**
+ * One round's win probability from *your team's* side, with kill / plant / defuse markers.
+ * The API stores P(T wins); the curve is flipped per round, so it stays correct after the half.
+ */
+export function WpChart({ points, round, yourTeam, kills, names, tickrate }: Props) {
+  const visible = useMemo(() => points.filter((p) => p.round_no === round.round_no), [points, round]);
   const [hover, setHover] = useState<number | null>(null);
+  const [marker, setMarker] = useState<Marker | null>(null);
   const svg = useRef<SVGSVGElement>(null);
+
+  const rate = tickrate || 64;
+  const t0 = round.freeze_end_tick ?? visible[0]?.tick ?? 0;
+  const t1 = round.end_tick ?? visible[visible.length - 1]?.tick ?? t0 + 115 * rate;
+  const chartW = W - PAD.left - PAD.right;
+  const chartH = H - PAD.top - PAD.bottom;
+  const x = (tick: number) => PAD.left + ((tick - t0) / Math.max(1, t1 - t0)) * chartW;
+  const y = (value: number) => PAD.top + (1 - value) * chartH;
+  const ourWp = (point: WpPoint) => wpForTeam(point.wp, round.t_team, yourTeam);
+
+  const markers: Marker[] = useMemo(() => {
+    const out: Marker[] = [];
+    for (const kill of kills) {
+      if (kill.round_no !== round.round_no) continue;
+      const attacker = kill.attacker_id ? names.get(String(kill.attacker_id)) : null;
+      const victim = kill.victim_id ? names.get(String(kill.victim_id)) : null;
+      if (!attacker || !victim) continue;
+      out.push({
+        tick: Number(kill.tick),
+        kind: "kill",
+        label: `${attacker} → ${victim}${kill.weapon ? ` (${String(kill.weapon)})` : ""}`,
+      });
+    }
+    if (round.plant_tick) {
+      out.push({ tick: round.plant_tick, kind: "plant", label: `Bomb planted${round.plant_site ? ` on ${round.plant_site}` : ""}` });
+    }
+    if (round.defuse_tick) {
+      out.push({ tick: round.defuse_tick, kind: "defuse", label: "Bomb defused" });
+    }
+    return out;
+  }, [kills, names, round]);
 
   if (visible.length === 0) {
     return (
-      <div className="flex h-48 items-center justify-center rounded-2xl border border-line bg-white/[0.015] text-xs text-dim">
-        no win-probability points for round {round}
+      <div className="flex h-[180px] items-center justify-center border border-dashed border-line text-[13px] text-dim">
+        Win probability is not stored for this round.
       </div>
     );
   }
 
-  const chartW = W - PAD.left - PAD.right;
-  const chartH = H - PAD.top - PAD.bottom;
-  const t0 = visible[0].tick;
-  const t1 = visible[visible.length - 1].tick;
-  const x = (tick: number) => PAD.left + ((tick - t0) / Math.max(1, t1 - t0)) * chartW;
-  const y = (wp: number) => PAD.top + (1 - wp) * chartH;
-  const line = visible
-    .map((point, index) => `${index === 0 ? "M" : "L"}${x(point.tick).toFixed(1)} ${y(point.wp).toFixed(1)}`)
-    .join(" ");
-  const area = `${line} L${x(t1).toFixed(1)} ${H - PAD.bottom} L${x(t0).toFixed(1)} ${H - PAD.bottom} Z`;
+  const line = visible.map((point, index) =>
+    `${index === 0 ? "M" : "L"}${x(point.tick).toFixed(1)} ${y(ourWp(point)).toFixed(1)}`,
+  ).join(" ");
+  const area = `${line} L${x(visible[visible.length - 1].tick).toFixed(1)} ${H - PAD.bottom} L${x(visible[0].tick).toFixed(1)} ${H - PAD.bottom} Z`;
   const hovered = hover === null ? null : visible[hover];
+  const markersAt = markers.map((entry) => {
+    const nearest = visible.reduce((best, point) =>
+      Math.abs(point.tick - entry.tick) < Math.abs(best.tick - entry.tick) ? point : best,
+    );
+    return { ...entry, value: ourWp(nearest) };
+  });
 
   const move = (event: React.MouseEvent<SVGSVGElement>) => {
     const rect = svg.current?.getBoundingClientRect();
     if (!rect) return;
-    const fraction = Math.max(0, Math.min(1, (event.clientX - rect.left - (PAD.left / W) * rect.width) / (rect.width * (chartW / W))));
+    const fraction = Math.max(
+      0,
+      Math.min(1, (event.clientX - rect.left - (PAD.left / W) * rect.width) / (rect.width * (chartW / W))),
+    );
     const tick = t0 + fraction * (t1 - t0);
     let best = 0;
     let bestDistance = Number.POSITIVE_INFINITY;
@@ -65,68 +112,90 @@ export function WpChart({ points, tickrate, round }: Props) {
         viewBox={`0 0 ${W} ${H}`}
         className="h-auto w-full cursor-crosshair"
         role="img"
-        aria-label={`Win probability in round ${round}`}
+        aria-label={`Win probability for your team in round ${round.round_no}`}
         onMouseMove={move}
-        onMouseLeave={() => setHover(null)}
+        onMouseLeave={() => { setHover(null); setMarker(null); }}
       >
         <defs>
-          <linearGradient id="wp-area" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#ff7a1a" stopOpacity="0.3" />
-            <stop offset="100%" stopColor="#ff7a1a" stopOpacity="0" />
+          <linearGradient id="wp-fill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#f3efe6" stopOpacity="0.1" />
+            <stop offset="100%" stopColor="#f3efe6" stopOpacity="0" />
           </linearGradient>
         </defs>
-        {[0.25, 0.5, 0.75].map((value) => (
+        {[0, 0.25, 0.5, 0.75, 1].map((value) => (
           <g key={value}>
             <line
               x1={PAD.left}
               x2={W - PAD.right}
               y1={y(value)}
               y2={y(value)}
-              stroke={value === 0.5 ? "rgba(255,255,255,0.14)" : "rgba(255,255,255,0.06)"}
-              strokeDasharray={value === 0.5 ? "4 5" : undefined}
+              stroke={value === 0.5 ? "rgba(243,239,230,0.22)" : "rgba(243,239,230,0.07)"}
+              strokeDasharray={value === 0.5 ? "3 4" : undefined}
             />
-            <text x={PAD.left - 8} y={y(value) + 3} textAnchor="end" fontSize="9" fill="#6d6d76">
+            <text x={PAD.left - 7} y={y(value) + 3} textAnchor="end" fontSize="9" fill="#6e6a63" fontFamily="var(--font-mono)">
               {Math.round(value * 100)}
             </text>
           </g>
         ))}
-        {visible.map((point, index) => (
-          <circle
-            key={index}
-            cx={x(point.tick)}
-            cy={y(point.wp)}
-            r="1.8"
-            fill="rgba(255,193,77,0.55)"
-          />
-        ))}
-        <path d={area} fill="url(#wp-area)" />
-        <path d={line} fill="none" stroke="#ffb020" strokeWidth="2" strokeLinejoin="round" />
-        {hovered && hover !== null && (
-          <g>
-            <line
-              x1={x(hovered.tick)}
-              x2={x(hovered.tick)}
-              y1={PAD.top}
-              y2={H - PAD.bottom}
-              stroke="rgba(255,193,77,0.45)"
-            />
-            <circle cx={x(hovered.tick)} cy={y(hovered.wp)} r="4" fill="#ffc14d" stroke="#0b0b0d" strokeWidth="2" />
+        {[0, 30, 60, 90, 115].map((seconds) => {
+          const tick = t0 + seconds * rate;
+          if (tick > t1) return null;
+          return (
+            <text key={seconds} x={x(tick)} y={H - 8} textAnchor="middle" fontSize="9" fill="#6e6a63" fontFamily="var(--font-mono)">
+              {seconds}s
+            </text>
+          );
+        })}
+        <path d={area} fill="url(#wp-fill)" />
+        <path d={line} fill="none" stroke="#f3efe6" strokeWidth="1.7" strokeLinejoin="round" />
+        {markersAt.map((entry, index) => (
+          <g
+            key={`${entry.kind}-${index}`}
+            onMouseEnter={() => setMarker(entry)}
+            onMouseLeave={() => setMarker(null)}
+            style={{ cursor: "pointer" }}
+          >
+            <circle cx={x(entry.tick)} cy={y(entry.value)} r="9" fill="transparent" />
+            {entry.kind === "kill" ? (
+              <circle cx={x(entry.tick)} cy={y(entry.value)} r="2.8" fill="#ff5a1f" />
+            ) : entry.kind === "plant" ? (
+              <rect x={x(entry.tick) - 3.4} y={y(entry.value) - 3.4} width="6.8" height="6.8" fill="#8fd6a0" transform={`rotate(45 ${x(entry.tick)} ${y(entry.value)})`} />
+            ) : (
+              <rect x={x(entry.tick) - 3} y={y(entry.value) - 3} width="6" height="6" fill="#6f9cff" />
+            )}
           </g>
+        ))}
+        {hovered && hover !== null && (
+          <line
+            x1={x(hovered.tick)}
+            x2={x(hovered.tick)}
+            y1={PAD.top}
+            y2={H - PAD.bottom}
+            stroke="rgba(255,90,31,0.5)"
+          />
         )}
-        <text x={PAD.left} y={H - 8} fontSize="9" fill="#6d6d76">
-          {matchClock(t0, tickrate)}
-        </text>
-        <text x={W - PAD.right} y={H - 8} textAnchor="end" fontSize="9" fill="#6d6d76">
-          T win probability · round {round}
+        <text x={W - PAD.right} y={H - 8} textAnchor="end" fontSize="9" fill="#6e6a63">
+          your team
         </text>
       </svg>
-      {hovered && (
+
+      {hovered && hover !== null && (
         <div
-          className="pointer-events-none absolute top-0 -translate-x-1/2 rounded-lg border border-line bg-[#0b0b0d]/95 px-2.5 py-1.5 text-[10px] text-muted shadow-lg"
+          className="pointer-events-none absolute top-0 -translate-x-1/2 border border-line bg-paper px-2.5 py-1.5 text-[11px] text-muted"
           style={{ left: `${(x(hovered.tick) / W) * 100}%` }}
         >
-          {matchClock(hovered.tick, tickrate)} · <span className="text-t">T {Math.round(hovered.wp * 100)}%</span> /{" "}
-          <span className="text-ct">CT {Math.round((1 - hovered.wp) * 100)}%</span>
+          <span className="num text-ink">
+            {Math.max(0, Math.round((hovered.tick - t0) / rate))}s
+          </span>
+          {" · "}
+          <span className="num text-ink">{Math.round(ourWp(hovered) * 100)}%</span> yours
+          <span className="text-dim"> / </span>
+          <span className="num">{Math.round((1 - ourWp(hovered)) * 100)}%</span> theirs
+        </div>
+      )}
+      {marker && (
+        <div className="pointer-events-none absolute bottom-7 left-0 border border-line bg-paper px-2.5 py-1.5 text-[11px] text-ink">
+          <span className="text-dim">{marker.kind === "kill" ? "kill" : marker.kind}</span> · {marker.label}
         </div>
       )}
     </div>

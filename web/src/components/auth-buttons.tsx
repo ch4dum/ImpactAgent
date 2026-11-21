@@ -1,6 +1,5 @@
 "use client";
 
-import { LogIn, LogOut, ShieldCheck } from "lucide-react";
 import { useState, useSyncExternalStore } from "react";
 
 import { useAuth } from "@/components/auth-provider";
@@ -12,8 +11,6 @@ const noSubscription = () => () => {};
 
 export function AuthButtons({ showDev = true }: { showDev?: boolean }) {
   const { me, loading, refresh, signOut } = useAuth();
-  // the hostname is read from the browser only (server snapshot = ""), so a production build
-  // never renders the dev button and hydration stays consistent
   const hostname = useSyncExternalStore(
     noSubscription,
     () => window.location.hostname,
@@ -37,59 +34,53 @@ export function AuthButtons({ showDev = true }: { showDev?: boolean }) {
       await api("/auth/dev-login", { method: "POST" });
       await refresh();
     } catch (exc) {
-      setError(exc instanceof Error ? exc.message : "dev sign-in failed");
+      setError(exc instanceof Error ? exc.message : "sign-in failed");
     } finally {
       setBusy(false);
     }
   };
 
   if (loading) {
-    return <div className="h-9 w-32 animate-pulse rounded-full bg-white/5" aria-hidden />;
+    return <span className="h-8 w-24 animate-pulse rounded bg-white/5" aria-hidden />;
   }
 
   if (me) {
-    const initials = (me.persona_name ?? "you").slice(0, 2).toUpperCase();
     return (
-      <div className="flex items-center gap-2">
-        <span className="flex items-center gap-2 rounded-full border border-line bg-white/[0.03] py-1 pl-1 pr-3">
-          <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[linear-gradient(145deg,#ffb020,#ff6a00)] text-[11px] font-bold text-[#160a02]">
-            {initials}
-          </span>
-          <span className="hidden text-xs text-muted sm:inline">{me.persona_name ?? "player"}</span>
+      <div className="relative flex items-center gap-3">
+        <span className="hidden max-w-36 truncate text-[13px] text-muted sm:inline">
+          {me.persona_name ?? "signed in"}
         </span>
         <button
           type="button"
           onClick={() => void signOut()}
-          className="btn-ghost !px-3 !py-2 text-xs"
-          title="Sign out"
+          className="text-[13px] text-dim underline-offset-4 transition-colors hover:text-ink hover:underline"
         >
-          <LogOut size={14} />
-          <span className="hidden sm:inline">Sign out</span>
+          Sign out
         </button>
       </div>
     );
   }
 
   return (
-    <div className="relative flex shrink-0 items-center gap-1.5 sm:gap-2">
+    <div className="relative flex shrink-0 items-center gap-2">
       {showDev && devAllowed && (
         <button
           type="button"
           onClick={() => void devLogin()}
           disabled={busy}
-          className="btn-ghost !px-2.5 !py-2 text-xs whitespace-nowrap"
+          className="text-[11px] text-dim underline-offset-4 hover:text-ink hover:underline sm:text-[12px]"
           title="Local development sign-in (never available in production)"
+          aria-label="Dev sign-in"
         >
-          <ShieldCheck size={14} />
           <span className="hidden sm:inline">Dev sign-in</span>
+          <span className="sm:hidden">Dev</span>
         </button>
       )}
-      <button type="button" onClick={steamLogin} className="btn-primary !px-3 !py-2 text-xs whitespace-nowrap">
-        <LogIn size={14} />
-        Steam
+      <button type="button" onClick={steamLogin} className="btn-line !px-3.5 !py-1.5 text-[13px]">
+        Sign in
       </button>
       {error && (
-        <span className="absolute right-0 top-11 max-w-56 rounded-lg border border-bad/30 bg-bad/10 px-3 py-2 text-[11px] text-bad">
+        <span className="absolute right-0 top-10 z-50 max-w-56 rounded border border-bad/40 bg-paper px-3 py-2 text-[12px] text-bad">
           {error}
         </span>
       )}

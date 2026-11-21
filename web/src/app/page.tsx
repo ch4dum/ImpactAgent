@@ -1,17 +1,11 @@
-import { Features, HowItWorks, SiteFooter } from "@/components/home-sections";
 import { Hero } from "@/components/hero";
-import { RecentUploads } from "@/components/recent-uploads";
-import { UploadPanel } from "@/components/upload-panel";
+import { HomeSections } from "@/components/home-sections";
 
 export default function HomePage() {
   return (
-    <div className="space-y-24">
+    <div>
       <Hero />
-      <UploadPanel />
-      <RecentUploads />
-      <Features />
-      <HowItWorks />
-      <SiteFooter />
+      <HomeSections />
     </div>
   );
 }

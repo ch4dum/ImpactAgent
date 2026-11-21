@@ -1,89 +1,140 @@
-import { Activity, MessagesSquare, Timer } from "lucide-react";
+"use client";
 
-import { COACH_NAME, PRODUCT_NAME } from "@/lib/env";
+import { useState } from "react";
 
-const FEATURES = [
-  {
-    icon: Activity,
-    title: "Impact, in win probability",
-    body: "Every kill, plant and clutch is priced in win-probability points, so the scoreboard says who actually moved the round — not only who tapped heads.",
-  },
-  {
-    icon: Timer,
-    title: "The round, unpacked",
-    body: "A timeline per round with the win-probability curve, who died where, how far the nearest teammate was, and whether anyone could trade.",
-  },
-  {
-    icon: MessagesSquare,
-    title: `Ask ${COACH_NAME}`,
-    body: "The coach reads this match only, cites its own numbers, and answers in your language. No cross-match guessing, no invented stats.",
-  },
-];
+import { RichText } from "@/components/coach/rich-text";
+import { FindingsList } from "@/components/match/findings";
+import { RoundBand, type BandRound } from "@/components/match/round-band";
+import { RoundDetail } from "@/components/match/round-detail";
+import {
+  SAMPLE_COACH_ANSWER,
+  SAMPLE_FINDINGS,
+  SAMPLE_KILLS,
+  SAMPLE_PLAYERS,
+  SAMPLE_POINTS,
+  SAMPLE_ROUNDS,
+} from "@/lib/sample";
+import type { WpResponse } from "@/lib/types";
 
-export function Features() {
+const BAND: BandRound[] = SAMPLE_ROUNDS.map((round, index) => {
+  const kills = [1, 0, 2, 1, 0, 1, 3, 1, 1, 0, 2, 1, 0, 2, 1, 1, 0, 2, 1, 1, 0, 1, 2, 1][index];
+  const deaths = [1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1, 1, 0, 1, 0, 1, 1, 0, 1][index];
+  return {
+    round_no: round.round_no,
+    won: round.winner_team === "a",
+    side: round.side_a,
+    site: round.plant_site,
+    plant: Boolean(round.plant_tick),
+    defuse: Boolean(round.defuse_tick),
+    kills,
+    deaths,
+    delta: ((kills - deaths) / 8) * 0.2,
+  };
+});
+
+const SAMPLE_WP: WpResponse = {
+  points: SAMPLE_POINTS,
+  rounds: SAMPLE_ROUNDS.map((round) => {
+    const points = SAMPLE_POINTS.filter((point) => point.round_no === round.round_no);
+    return {
+      round_no: round.round_no,
+      winner_side: round.winner_side ?? "CT",
+      t_team: round.t_team,
+      winner_team: round.winner_team,
+      opening_wp: points[0]?.wp ?? 0.5,
+      closing_wp: points[points.length - 1]?.wp ?? 0.5,
+    };
+  }),
+  tickrate: 64,
+};
+
+export function HomeSections() {
+  const [round, setRound] = useState(9);
+
+  const openRound = (roundNo: number) => {
+    setRound(roundNo);
+    document.getElementById("rounds")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  const selected = SAMPLE_ROUNDS.find((item) => item.round_no === round) ?? SAMPLE_ROUNDS[8];
+
   return (
-    <section id="coach" className="scroll-mt-24">
-      <span className="eyebrow">why it is different</span>
-      <h2 className="mt-3 max-w-2xl text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
-        A stat sheet tells you what happened. {PRODUCT_NAME} tells you what to fix.
-      </h2>
-      <div className="mt-8 grid gap-4 sm:grid-cols-3">
-        {FEATURES.map(({ icon: Icon, title, body }) => (
-          <article key={title} className="card-surface rounded-3xl p-6">
-            <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-line bg-white/[0.03] text-accent-2">
-              <Icon size={18} />
-            </span>
-            <h3 className="mt-5 text-[15px] font-semibold text-ink">{title}</h3>
-            <p className="mt-2 text-[13px] leading-relaxed text-muted">{body}</p>
-          </article>
-        ))}
-      </div>
-    </section>
-  );
-}
+    <>
+      <section id="how" className="mt-28 scroll-mt-24 border-t border-line pt-12 sm:mt-36">
+        <div className="grid gap-x-16 gap-y-8 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)]">
+          <div>
+            <h2 className="display text-[40px] leading-[1.02] text-ink sm:text-[52px]">
+              It starts with three findings.
+            </h2>
+            <p className="mt-4 max-w-[38ch] text-[16px] leading-relaxed text-muted">
+              Every round is priced in win probability. The three biggest losses become three
+              sentences, each with the number and the round behind it.
+            </p>
+            <p className="mt-4 max-w-[38ch] text-[13px] leading-relaxed text-dim">
+              No LLM writes these. The same function feeds the page and the coach, so both say the
+              same thing.
+            </p>
+          </div>
+          <div>
+            <FindingsList findings={SAMPLE_FINDINGS} onRound={openRound} playerName="ch4dum" />
+          </div>
+        </div>
+      </section>
 
-export function HowItWorks() {
-  const steps = [
-    ["01", "Upload", "One demo file. We hash it, parse it on the worker and store the derived tables."],
-    ["02", "Read the match", "Scoreboard, per-player metrics and a round-by-round win-probability timeline."],
-    ["03", `Ask ${COACH_NAME}`, "One or two concrete problems, explained with the round, the time and the numbers."],
-  ];
-  return (
-    <section className="grid gap-6 lg:grid-cols-[0.9fr_1.1fr] lg:items-center">
-      <div>
-        <span className="eyebrow">how it works</span>
-        <h2 className="mt-3 text-2xl font-semibold tracking-tight text-ink">
-          Built from the demo, down to the tick.
-        </h2>
-        <p className="mt-3 max-w-md text-sm leading-relaxed text-muted">
-          The parser keeps events, an 8 Hz position track and the win-probability model output. The
-          coach sees only this match, with player identities replaced by labels.
-        </p>
-      </div>
-      <ol className="card-surface divide-y divide-line rounded-3xl">
-        {steps.map(([number, title, body]) => (
-          <li key={number} className="flex gap-5 px-6 py-5">
-            <span className="text-xs font-semibold text-accent">{number}</span>
-            <div>
-              <p className="text-sm font-medium text-ink">{title}</p>
-              <p className="mt-1 text-[13px] leading-relaxed text-muted">{body}</p>
+      <section id="rounds" className="mt-28 scroll-mt-24 border-t border-line pt-12 sm:mt-36">
+        <div className="flex flex-wrap items-end justify-between gap-x-12 gap-y-4">
+          <h2 className="display max-w-[20ch] text-[40px] leading-[1.02] text-ink sm:text-[52px]">
+            Then the round, second by second.
+          </h2>
+          <p className="max-w-[42ch] text-[16px] leading-relaxed text-muted">
+            One band for 24 rounds: your result, your side, your kills and deaths, and the win
+            probability you moved. Pick a round to see the curve and the events on it.
+          </p>
+        </div>
+
+        <div className="mt-8">
+          <RoundBand rounds={BAND} selected={round} onSelect={setRound} />
+        </div>
+
+        <div className="mt-8 border-t border-line pt-6">
+          <RoundDetail
+            round={selected}
+            wp={SAMPLE_WP}
+            kills={SAMPLE_KILLS}
+            players={SAMPLE_PLAYERS}
+            yourTeam="a"
+            onAsk={() => document.getElementById("coach")?.scrollIntoView({ behavior: "smooth" })}
+          />
+        </div>
+      </section>
+
+      <section id="coach" className="mt-28 scroll-mt-24 border-t border-line pt-12 sm:mt-36">
+        <div className="grid gap-x-16 gap-y-8 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)]">
+          <div>
+            <h2 className="display max-w-[16ch] text-[40px] leading-[1.02] text-ink sm:text-[52px]">
+              And a coach that cites the round.
+            </h2>
+            <p className="mt-4 max-w-[36ch] text-[16px] leading-relaxed text-muted">
+              Short answer, then the rounds it used. Every round in an answer opens the round
+              above.
+            </p>
+            <p className="mt-4 max-w-[36ch] text-[13px] leading-relaxed text-dim">
+              The coach reads this match only, never your other games, never the internet.
+            </p>
+          </div>
+
+          <div className="border-l border-line pl-6 sm:pl-8">
+            <p className="text-[12px] text-dim">You asked</p>
+            <p className="mt-1 text-[15px] text-ink">How did my T half go?</p>
+            <div className="mt-5 text-[14px] leading-relaxed text-ink/90">
+              <div className="answer">
+                <RichText text={SAMPLE_COACH_ANSWER} onRound={openRound} />
+              </div>
+              <p className="mt-2 text-[11px] text-dim">from rounds 6, 9, 19</p>
             </div>
-          </li>
-        ))}
-      </ol>
-    </section>
-  );
-}
-
-export function SiteFooter() {
-  return (
-    <footer className="border-t border-line pt-8 text-xs text-dim">
-      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-        <p>
-          {PRODUCT_NAME} · beta · your demo is used to build this match only.
-        </p>
-        <p>Independent project. Not affiliated with any game or platform vendor.</p>
-      </div>
-    </footer>
+          </div>
+        </div>
+      </section>
+    </>
   );
 }

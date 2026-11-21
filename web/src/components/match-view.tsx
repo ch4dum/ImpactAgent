@@ -1,22 +1,27 @@
 "use client";
 
-import { ArrowLeft, FileJson, FileText, Loader2, TriangleAlert } from "lucide-react";
+import { ArrowLeft, Loader2, TriangleAlert } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useAuth } from "@/components/auth-provider";
 import { CoachPanel } from "@/components/coach/coach-panel";
-import { PlayerPanel } from "@/components/match/player-panel";
-import { RoundTimeline } from "@/components/match/round-timeline";
+import { FindingsList } from "@/components/match/findings";
+import { PlayerStats } from "@/components/match/player-stats";
+import { RoundBand, type BandRound } from "@/components/match/round-band";
+import { RoundDetail } from "@/components/match/round-detail";
 import { Scoreboard } from "@/components/match/scoreboard";
 import { api, ApiError } from "@/lib/api";
 import { API_URL } from "@/lib/env";
-import { dateLabel, mapName } from "@/lib/format";
-import { pickRow, playerRows } from "@/lib/match";
+import { matchDate, teamName } from "@/lib/format";
+import { playerRows } from "@/lib/match";
 import type {
+  FindingsResponse,
+  Kill,
   Match,
   MatchResponse,
   Player,
+  PlayerFindings,
   RegistryMetric,
   Round,
   WpResponse,
@@ -24,16 +29,24 @@ import type {
 
 type Props = { matchId: string };
 
+type PlayerRound = {
+  round_no: number;
+  kills: number | null;
+  deaths: number | null;
+  rating: number | null;
+  side: string | null;
+};
+
 function Skeleton() {
   return (
-    <div className="space-y-5">
-      <div className="card-surface h-40 animate-pulse rounded-4xl" />
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
-        <div className="space-y-5">
-          <div className="card-surface h-80 animate-pulse rounded-3xl" />
-          <div className="card-surface h-64 animate-pulse rounded-3xl" />
+    <div className="space-y-6">
+      <div className="h-36 animate-pulse bg-white/[0.03]" />
+      <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_340px]">
+        <div className="space-y-6">
+          <div className="h-52 animate-pulse bg-white/[0.03]" />
+          <div className="h-40 animate-pulse bg-white/[0.03]" />
         </div>
-        <div className="card-surface h-96 animate-pulse rounded-3xl" />
+        <div className="hidden h-96 animate-pulse bg-white/[0.03] lg:block" />
       </div>
     </div>
   );
@@ -43,26 +56,37 @@ export function MatchView({ matchId }: Props) {
   const { me } = useAuth();
   const [data, setData] = useState<{ match: Match; players: Player[] } | null>(null);
   const [rounds, setRounds] = useState<Round[]>([]);
-  const [registry, setRegistry] = useState<RegistryMetric[]>([]);
   const [wp, setWp] = useState<WpResponse | null>(null);
+  const [findings, setFindings] = useState<FindingsResponse | null>(null);
+  const [registry, setRegistry] = useState<RegistryMetric[]>([]);
+  const [kills, setKills] = useState<Kill[]>([]);
   const [error, setError] = useState<{ status: number; message: string } | null>(null);
   const [selectedPlayer, setSelectedPlayer] = useState<string | null>(null);
   const [selectedRound, setSelectedRound] = useState<number | null>(null);
+  const [coachDraft, setCoachDraft] = useState("");
+  const [coachOpen, setCoachOpen] = useState(false);
+  const [roundsByPlayer, setRoundsByPlayer] = useState<Record<string, PlayerRound[]>>({});
+  const detailRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let cancelled = false;
     Promise.all([
       api<MatchResponse>(`/matches/${matchId}`),
       api<{ rounds: Round[] }>(`/matches/${matchId}/rounds`),
-      api<{ metrics: RegistryMetric[] }>("/registry"),
       api<WpResponse>(`/matches/${matchId}/wp`).catch(() => null),
+      api<FindingsResponse>(`/matches/${matchId}/findings`).catch(() => null),
+      api<{ metrics: RegistryMetric[] }>("/registry"),
+      api<{ kills: Kill[] }>(`/matches/${matchId}/kills`).catch(() => ({ kills: [] })),
     ])
-      .then(([match, roundsBody, registryBody, wpBody]) => {
+      .then(([match, roundsBody, wpBody, findingsBody, registryBody, killsBody]) => {
         if (cancelled) return;
         setData(match);
         setRounds(roundsBody.rounds);
-        setRegistry(registryBody.metrics);
         setWp(wpBody);
+        setFindings(findingsBody);
+        setRegistry(registryBody.metrics);
+        setKills(killsBody.kills);
+        setSelectedRound((current) => current ?? roundsBody.rounds[0]?.round_no ?? null);
       })
       .catch((exc: unknown) => {
         if (cancelled) return;
@@ -83,19 +107,52 @@ export function MatchView({ matchId }: Props) {
   }, [matchId]);
 
   const rows = useMemo(() => (data ? playerRows(data.players) : []), [data]);
-  const activeRow = useMemo(
-    () => pickRow(rows, selectedPlayer, me?.steam_id ?? null),
-    [rows, selectedPlayer, me?.steam_id],
+  const youRow = useMemo(
+    () => rows.find((row) => row.player.steam_id !== null && row.player.steam_id === me?.steam_id) ?? null,
+    [rows, me?.steam_id],
   );
+  const mvpLabel = findings?.mvp ?? null;
+  const mvpRow = useMemo(
+    () => (mvpLabel ? rows.find((row) => row.player.label === mvpLabel) ?? null : null),
+    [rows, mvpLabel],
+  );
+  const activeRow = useMemo(() => {
+    if (selectedPlayer) {
+      const hit = rows.find((row) => row.key === selectedPlayer);
+      if (hit) return hit;
+    }
+    return youRow ?? mvpRow ?? rows[0] ?? null;
+  }, [rows, selectedPlayer, youRow, mvpRow]);
+  const activeFindings: PlayerFindings | null =
+    findings && activeRow?.player.label ? findings.players[activeRow.player.label] ?? null : null;
+  const activeSteam = activeRow?.player.steam_id ?? null;
+  const playerRounds = activeSteam ? roundsByPlayer[activeSteam] ?? [] : [];
+
+  useEffect(() => {
+    if (!activeSteam || roundsByPlayer[activeSteam]) return;
+    let cancelled = false;
+    api<{ rounds: PlayerRound[] }>(`/matches/${matchId}/players/${activeSteam}`)
+      .then((body) => {
+        if (cancelled) return;
+        setRoundsByPlayer((prev) => ({ ...prev, [activeSteam]: body.rounds }));
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setRoundsByPlayer((prev) => ({ ...prev, [activeSteam]: [] }));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSteam, matchId, roundsByPlayer]);
 
   if (error) {
     return (
-      <div className="card-surface mx-auto mt-10 max-w-lg rounded-3xl p-8 text-center">
-        <TriangleAlert className="mx-auto text-accent" size={24} />
-        <h1 className="mt-4 text-lg font-semibold text-ink">Match not available</h1>
-        <p className="mt-2 text-sm text-muted">{error.message}</p>
-        <Link href="/" className="btn-ghost mt-6 text-xs">
-          <ArrowLeft size={14} /> Back to upload
+      <div className="mx-auto max-w-md py-24 text-center">
+        <TriangleAlert className="mx-auto text-signal" size={22} />
+        <h1 className="mt-4 text-[20px] text-ink">Match not available</h1>
+        <p className="mt-2 text-[14px] text-muted">{error.message}</p>
+        <Link href="/" className="btn-line mt-6 text-[13px]">
+          <ArrowLeft size={14} /> Back
         </Link>
       </div>
     );
@@ -103,102 +160,219 @@ export function MatchView({ matchId }: Props) {
   if (!data) {
     return (
       <div>
-        <div className="mb-5 flex items-center gap-2 text-xs text-dim">
-          <Loader2 size={13} className="animate-spin" /> loading the match…
-        </div>
+        <p className="mb-5 flex items-center gap-2 text-[12px] text-dim">
+          <Loader2 size={13} className="animate-spin" /> loading the match
+        </p>
         <Skeleton />
       </div>
     );
   }
 
   const { match, players } = data;
-  const winnerLabel =
-    match.winner === "a" ? "Team A won" : match.winner === "b" ? "Team B won" : "draw";
+  const activeTeam = activeRow?.player.team ?? "a";
+  const yourTeam = youRow?.player.team ?? null;
+  const activeIsYou = Boolean(youRow && activeRow && youRow.key === activeRow.key);
+  const date = matchDate(match);
+  const teamWon = (team: "a" | "b") => match.winner === team;
+  const band: BandRound[] = rounds.map((round) => {
+    const roundStat = playerRounds.find((row) => Number(row.round_no) === round.round_no) ?? null;
+    const side = activeRow?.player.team
+      ? (round.ct_team === activeRow.player.team ? "CT" : "T")
+      : round.side_a;
+    return {
+      round_no: round.round_no,
+      won: round.winner_team ? round.winner_team === activeTeam : null,
+      side,
+      site: round.plant_site,
+      plant: Boolean(round.plant_tick),
+      defuse: Boolean(round.defuse_tick),
+      kills: roundStat?.kills ?? null,
+      deaths: roundStat?.deaths ?? null,
+      delta: roundStat?.rating ?? null,
+    };
+  });
+  const selected = rounds.find((round) => round.round_no === selectedRound) ?? rounds[0] ?? null;
+  const rating = activeRow?.player.metrics.all?.hltv_rating?.[0] ?? null;
+  const impact = activeRow?.player.impact ?? null;
+
+  const openRound = (roundNo: number) => {
+    setSelectedRound(roundNo);
+    setCoachOpen(false);
+    window.setTimeout(() => detailRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }), 30);
+  };
+  const askRound = (question: string) => {
+    setCoachDraft(question);
+    if (typeof window !== "undefined" && window.innerWidth < 1024) setCoachOpen(true);
+  };
 
   return (
-    <div className="space-y-5">
-      <div className="flex items-center justify-between gap-3">
-        <Link href="/" className="flex items-center gap-1.5 text-xs text-dim transition-colors hover:text-ink">
-          <ArrowLeft size={13} /> back
+    <div>
+      <div className="flex items-center justify-between gap-3 text-[12px] text-dim">
+        <Link href="/" className="flex items-center gap-1.5 transition-colors hover:text-ink">
+          <ArrowLeft size={13} /> Home
         </Link>
-        <span className="text-[11px] text-dim">unlisted · only people with the link can open it</span>
+        <details className="relative">
+          <summary className="cursor-pointer list-none text-[12px] text-muted hover:text-ink [&_summary::-webkit-details-marker]:hidden">
+            Export
+          </summary>
+          <div className="absolute right-0 z-20 mt-2 w-40 border border-line bg-paper p-1">
+            <a
+              className="block px-2 py-1.5 text-[12px] text-muted hover:bg-white/5 hover:text-ink"
+              href={`${API_URL}/matches/${match.match_id}/export?format=md`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              Markdown
+            </a>
+            <a
+              className="block px-2 py-1.5 text-[12px] text-muted hover:bg-white/5 hover:text-ink"
+              href={`${API_URL}/matches/${match.match_id}/export?format=json`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              JSON
+            </a>
+          </div>
+        </details>
       </div>
 
-      <header className="card-surface relative overflow-hidden rounded-4xl p-6 sm:p-8">
-        <div className="glow-orange pointer-events-none absolute -right-20 -top-32 h-64 w-64 opacity-60" />
-        <div className="relative flex flex-wrap items-end justify-between gap-6">
-          <div>
-            <span className="eyebrow">match review</span>
-            <h1 className="mt-2 text-3xl font-semibold tracking-tight text-ink sm:text-4xl">
-              {mapName(match.map)}
-            </h1>
-            <p className="mt-2 text-xs text-dim">
-              {dateLabel(match.played_at)} · {match.rounds_played} rounds · {match.tickrate} tick
-            </p>
-          </div>
-          <div className="flex items-end gap-5">
-            <div className="text-right">
-              <p className="text-[10px] uppercase tracking-[0.16em] text-[#8fb6ff]">Team A</p>
-              <p className="text-4xl font-semibold tabular leading-none text-ink">{match.score_a}</p>
-            </div>
-            <span className="pb-1 text-sm text-dim">:</span>
-            <div>
-              <p className="text-[10px] uppercase tracking-[0.16em] text-[#ffb877]">Team B</p>
-              <p className="text-4xl font-semibold tabular leading-none text-ink">{match.score_b}</p>
-            </div>
-            <span className="mb-0.5 rounded-full border border-line bg-white/[0.03] px-2.5 py-1 text-[10px] uppercase tracking-[0.12em] text-muted">
-              {winnerLabel}
-            </span>
-          </div>
+      <header className="mt-4 flex flex-wrap items-end justify-between gap-x-10 gap-y-5 border-b border-line pb-6">
+        <div className="min-w-0">
+          <h1 className="display text-[40px] capitalize text-ink sm:text-[52px]">
+            {match.map.replace(/^de_/, "")}
+          </h1>
+          <p className="mt-1 text-[12px] text-dim">
+            {date.uploaded ? "uploaded " : ""}{date.label} · {match.rounds_played} rounds
+          </p>
+        </div>
+        <div className="flex items-end gap-3">
+          <span className="num text-[56px] leading-none text-ink sm:text-[68px]">{match.score_a}</span>
+          <span className="num pb-2 text-[22px] leading-none text-dim">:</span>
+          <span className="num text-[56px] leading-none text-ink sm:text-[68px]">{match.score_b}</span>
+        </div>
+        <div className="text-[13px] leading-relaxed">
+          {yourTeam ? (
+            <>
+              <p className={teamWon(yourTeam) ? "text-good" : "text-bad"}>
+                {teamName(yourTeam)} {teamWon(yourTeam) ? "won" : "lost"}
+              </p>
+              <p className="mt-1 text-muted">
+                your rating <span className="num text-ink">{typeof rating === "number" ? rating.toFixed(2) : "–"}</span>
+                {" · "}impact{" "}
+                <span className="num text-ink">
+                  {typeof impact === "number" ? `${impact > 0 ? "+" : ""}${impact.toFixed(1)}` : "–"}
+                </span>
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="text-good">
+                {match.winner === "a" || match.winner === "b"
+                  ? `${teamName(match.winner)} won`
+                  : "Draw"}
+              </p>
+              <p className="mt-1 text-muted">
+                MVP{" "}
+                <span className="text-ink">{mvpRow?.player.name ?? "–"}</span>
+                {mvpRow?.player.impact !== null && mvpRow?.player.impact !== undefined ? (
+                  <span className="num text-muted"> · impact {mvpRow.player.impact.toFixed(1)}</span>
+                ) : null}
+              </p>
+            </>
+          )}
         </div>
       </header>
 
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
-        <div className="min-w-0 space-y-5">
-          <Scoreboard
-            rows={rows}
-            activeKey={activeRow?.key ?? null}
-            youSteam={me?.steam_id ?? null}
-            onSelect={setSelectedPlayer}
-          />
-          <RoundTimeline
-            rounds={rounds}
-            wp={wp}
-            selectedRound={selectedRound}
-            onSelectRound={setSelectedRound}
-          />
-        </div>
-        <aside className="min-w-0 space-y-5">
-          <PlayerPanel player={activeRow?.player ?? null} registry={registry} youSteam={me?.steam_id ?? null} />
-          <section className="card-surface rounded-3xl p-6">
-            <span className="eyebrow">take it with you</span>
-            <h2 className="mt-1 text-sm font-semibold text-ink">Export this match</h2>
-            <p className="mt-1 text-[11px] leading-relaxed text-dim">
-              The same numbers the coach sees, for your own notes or another AI tool.
-            </p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              <a
-                className="btn-ghost !px-3 !py-2 text-[11px]"
-                href={`${API_URL}/matches/${match.match_id}/export?format=md`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                <FileText size={13} /> Markdown
-              </a>
-              <a
-                className="btn-ghost !px-3 !py-2 text-[11px]"
-                href={`${API_URL}/matches/${match.match_id}/export?format=json`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                <FileJson size={13} /> JSON
-              </a>
+      <div className="mt-8 grid gap-x-12 gap-y-10 lg:grid-cols-[minmax(0,1fr)_340px]">
+        <div className="min-w-0">
+          <section>
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="display text-[28px] text-ink sm:text-[34px]">Three things that decided it</h2>
+              {activeRow ? (
+                <span className="text-[12px] text-dim">
+                  {activeRow.player.name}
+                  {activeIsYou ? " · you" : activeRow.key === mvpRow?.key && !youRow ? " · MVP" : ""}
+                </span>
+              ) : null}
+            </div>
+            <div className="mt-3">
+              {activeFindings ? (
+                <FindingsList
+                  findings={activeFindings.findings}
+                  onRound={openRound}
+                  playerName={activeFindings.name}
+                />
+              ) : (
+                <p className="border-t border-line py-5 text-[13px] text-muted">
+                  No findings for this player: the replay for this match is not stored.
+                </p>
+              )}
             </div>
           </section>
-        </aside>
-      </div>
 
-      <CoachPanel matchId={match.match_id} />
+          <section className="mt-10">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line pb-3">
+              <h2 className="text-[16px] font-medium text-ink">Rounds</h2>
+              <p className="text-[11px] text-dim">
+                from {teamName(activeTeam)}&apos;s side · your K/D · the bar is your ΔWP
+              </p>
+            </div>
+            <div className="mt-3">
+              <RoundBand rounds={band} selected={selected?.round_no ?? null} onSelect={setSelectedRound} />
+            </div>
+          </section>
+
+          <div ref={detailRef} className="mt-8 scroll-mt-24 border-t border-line pt-6">
+            <RoundDetail
+              round={selected}
+              wp={wp}
+              kills={kills}
+              players={players}
+              yourTeam={activeTeam}
+              onAsk={askRound}
+            />
+          </div>
+
+          <section className="mt-12">
+            <h2 className="border-b border-line pb-3 text-[16px] font-medium text-ink">Scoreboard</h2>
+            <div className="mt-2">
+              <Scoreboard
+                rows={rows}
+                rounds={rounds}
+                activeKey={activeRow?.key ?? null}
+                youSteam={me?.steam_id ?? null}
+                onSelect={setSelectedPlayer}
+              />
+              <p className="mt-1 text-[11px] text-dim sm:hidden">
+                swipe the table for ADR, KAST, HS, rating and impact
+              </p>
+            </div>
+          </section>
+
+          <section className="mt-10">
+            <h2 className="border-b border-line pb-3 text-[16px] font-medium text-ink">Player</h2>
+            <div className="mt-3">
+              <PlayerStats
+                player={activeRow?.player ?? null}
+                registry={registry}
+                players={players}
+                isYou={activeIsYou}
+              />
+            </div>
+          </section>
+        </div>
+
+        <CoachPanel
+          matchId={match.match_id}
+          suggestions={activeFindings?.suggestions ?? []}
+          open={coachOpen}
+          onOpen={() => setCoachOpen(true)}
+          onClose={() => setCoachOpen(false)}
+          draft={coachDraft}
+          onDraft={setCoachDraft}
+          onRound={openRound}
+        />
+      </div>
     </div>
   );
 }

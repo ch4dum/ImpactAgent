@@ -40,6 +40,65 @@ export function sideLabel(side: string | null | undefined): string {
   return "–";
 }
 
+export function sideShort(side: string | null | undefined): string {
+  return side === "CT" || side === "T" ? side : "–";
+}
+
+export function teamName(team: string | null | undefined): string {
+  if (team === "a") return "Team A";
+  if (team === "b") return "Team B";
+  return "–";
+}
+
+export function siteLabel(site: string | null | undefined): string {
+  if (site === "A" || site === "B") return `Site ${site}`;
+  return "No plant";
+}
+
+/** A tick inside a round -> "second 34 of round 6" (never a clock). */
+export function secondInRound(
+  tick: number | null | undefined,
+  freezeEnd: number | null | undefined,
+  tickrate: number | null | undefined,
+): number | null {
+  if (tick === null || tick === undefined || freezeEnd === null || freezeEnd === undefined) return null;
+  if (!tickrate) return null;
+  return Math.max(0, Math.round((tick - freezeEnd) / tickrate));
+}
+
+/**
+ * The header date: if the match was never dated by the demo (played_at == created_at, the
+ * upload time), say "uploaded" instead of pretending it was played then.
+ */
+export function matchDate(match: {
+  played_at: string;
+  created_at?: string;
+}): { label: string; uploaded: boolean } {
+  const played = new Date(match.played_at);
+  if (Number.isNaN(played.getTime())) return { label: "–", uploaded: false };
+  const created = match.created_at ? new Date(match.created_at) : null;
+  const uploaded =
+    created !== null &&
+    !Number.isNaN(created.getTime()) &&
+    Math.abs(played.getTime() - created.getTime()) < 120_000;
+  return {
+    uploaded,
+    label: new Intl.DateTimeFormat("en-GB", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(played),
+  };
+}
+
+/** Win probability from one team's side: the API stores P(T wins). */
+export function wpForTeam(wp: number, tTeam: string | null | undefined, team: string | null | undefined): number {
+  if (!tTeam || !team) return wp;
+  return tTeam === team ? wp : 1 - wp;
+}
+
 export function reasonLabel(reason: string | null | undefined): string {
   const labels: Record<string, string> = {
     bomb_exploded: "Bomb detonated",

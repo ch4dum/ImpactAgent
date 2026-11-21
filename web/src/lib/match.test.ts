@@ -6,6 +6,7 @@ import type { Player } from "./types";
 function player(steamId: string | null, name: string, team: "a" | "b" = "a"): Player {
   return {
     steam_id: steamId,
+    label: null,
     name,
     team,
     rounds_played: 1,

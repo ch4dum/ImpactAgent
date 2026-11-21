@@ -6,29 +6,42 @@ import { PRODUCT_NAME } from "@/lib/env";
 
 export function SiteHeader() {
   return (
-    <header className="sticky top-0 z-30 border-b border-line/70 bg-[#08080a]/70 backdrop-blur-xl">
-      <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between gap-3 px-5 sm:px-8">
-        <Link href="/" className="group flex min-w-0 items-center gap-3">
+    <header className="sticky top-0 z-40 border-b border-line bg-paper">
+      <div className="shell relative flex h-16 items-center justify-between gap-4">
+        <Link href="/" className="flex min-w-0 items-center gap-2.5" aria-label={PRODUCT_NAME}>
           <BrandMark />
-          <span className="flex flex-col leading-none">
-            <span className="text-[15px] font-semibold tracking-tight text-ink">{PRODUCT_NAME}</span>
-            <span className="mt-1 text-[10px] uppercase tracking-[0.28em] text-dim">
-              match intelligence
-            </span>
-          </span>
+          <span className="display truncate text-[17px] font-semibold">{PRODUCT_NAME}</span>
         </Link>
-        <nav className="hidden items-center gap-7 text-sm text-muted sm:flex">
-          <Link href="/#upload" className="transition-colors hover:text-ink">
+
+        <nav
+          aria-label="Main"
+          className="absolute left-1/2 hidden -translate-x-1/2 md:block"
+        >
+          <div className="flex items-center gap-0.5 rounded-full border border-line px-1.5 py-1.5">
+            <Link
+              href="/#how"
+              className="rounded-full px-3.5 py-1 text-[13px] text-muted transition-colors hover:bg-white/[0.06] hover:text-ink"
+            >
+              How it works
+            </Link>
+            <Link
+              href="/upload"
+              className="rounded-full px-3.5 py-1 text-[13px] text-muted transition-colors hover:bg-white/[0.06] hover:text-ink"
+            >
+              Upload
+            </Link>
+          </div>
+        </nav>
+
+        <div className="flex items-center gap-3">
+          <Link
+            href="/upload"
+            className="text-[13px] text-muted transition-colors hover:text-ink md:hidden"
+          >
             Upload
           </Link>
-          <Link href="/#matches" className="transition-colors hover:text-ink">
-            Matches
-          </Link>
-          <Link href="/#coach" className="transition-colors hover:text-ink">
-            Coach
-          </Link>
-        </nav>
-        <AuthButtons />
+          <AuthButtons />
+        </div>
       </div>
     </header>
   );

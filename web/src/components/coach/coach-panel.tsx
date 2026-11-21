@@ -1,48 +1,40 @@
 "use client";
 
-import { Loader2, Send, Sparkles, Square, Wrench } from "lucide-react";
+import { Loader2, Send, Square, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useAuth } from "@/components/auth-provider";
 import { AuthButtons } from "@/components/auth-buttons";
-import { RichText } from "@/components/coach/rich-text";
+import { RichText, citedRounds } from "@/components/coach/rich-text";
 import { api } from "@/lib/api";
 import { buildHistory, ChatError, streamChat } from "@/lib/chat";
 import { COACH_NAME } from "@/lib/env";
-import type { CoachMeta, CoachUsage } from "@/lib/types";
+import type { CoachUsage } from "@/lib/types";
 
 type Turn = {
   role: "user" | "assistant";
   text: string;
-  tools?: string[];
   error?: string;
 };
 
 const MAX_MESSAGE = 2000;
 
-const SUGGESTIONS = [
-  "What cost us the most rounds?",
-  "Were my deaths traded?",
-  "How did our CT economy hold up?",
-];
-
-const TOOL_LABEL: Record<string, string> = {
-  scoreboard: "the scoreboard",
-  player_metrics: "the metrics",
-  round_summary: "the rounds",
-  kill_list: "the kills",
-  metric_info: "the metric registry",
-  death_context: "the deaths",
-  sql: "the sandbox",
+type Props = {
+  matchId: string;
+  suggestions: string[];
+  open: boolean;
+  onOpen: () => void;
+  onClose: () => void;
+  draft: string;
+  onDraft: (value: string) => void;
+  onRound: (round: number) => void;
 };
 
-export function CoachPanel({ matchId }: { matchId: string }) {
+export function CoachPanel({ matchId, suggestions, open, onOpen, onClose, draft, onDraft, onRound }: Props) {
   const { me, loading } = useAuth();
   const [turns, setTurns] = useState<Turn[]>([]);
-  const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [usage, setUsage] = useState<CoachUsage | null>(null);
-  const [meta, setMeta] = useState<CoachMeta | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -70,8 +62,8 @@ export function CoachPanel({ matchId }: { matchId: string }) {
       const message = text.trim();
       if (!message || busy) return;
       const history = buildHistory(turns);
-      setTurns((prev) => [...prev, { role: "user", text: message }, { role: "assistant", text: "", tools: [] }]);
-      setInput("");
+      setTurns((prev) => [...prev, { role: "user", text: message }, { role: "assistant", text: "" }]);
+      onDraft("");
       setNotice(null);
       setBusy(true);
       const controller = new AbortController();
@@ -91,12 +83,11 @@ export function CoachPanel({ matchId }: { matchId: string }) {
           history,
           signal: controller.signal,
           handlers: {
-            onMeta: setMeta,
             onDelta: (delta) => updateLast((turn) => ({ ...turn, text: turn.text + delta })),
-            onTool: (name) =>
-              updateLast((turn) => ({ ...turn, tools: [...(turn.tools ?? []), name] })),
-            onError: (code, errorMessage) =>
-              updateLast((turn) => ({ ...turn, error: `${errorMessage} (${code})` })),
+            onError: (code, errorMessage) => {
+              void code;
+              updateLast((turn) => ({ ...turn, error: errorMessage }));
+            },
           },
         });
         if (!result.sawDone && !result.sawError) {
@@ -105,7 +96,7 @@ export function CoachPanel({ matchId }: { matchId: string }) {
               ? turn
               : {
                   ...turn,
-                  error: turn.text ? "the answer was cut off (connection closed)" : "the coach returned an empty answer",
+                  error: turn.text ? "the answer stopped early" : "the coach returned an empty answer",
                 },
           );
         }
@@ -119,7 +110,7 @@ export function CoachPanel({ matchId }: { matchId: string }) {
           }
           updateLast((turn) => ({ ...turn, error: exc.message }));
         } else {
-          setNotice("The coach did not answer. Is the API running?");
+          setNotice("The coach did not answer. Try again.");
           updateLast((turn) => ({ ...turn, error: "no answer" }));
         }
       } finally {
@@ -128,178 +119,177 @@ export function CoachPanel({ matchId }: { matchId: string }) {
         refreshUsage();
       }
     },
-    [busy, matchId, refreshUsage, turns],
+    [busy, matchId, onDraft, refreshUsage, turns],
   );
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      void send(input);
+      void send(draft);
     }
   };
 
-  return (
-    <section id="coach" className="card-surface scroll-mt-24 overflow-hidden rounded-4xl">
-      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-line px-6 py-5">
-        <div>
-          <span className="eyebrow">the coach</span>
-          <h2 className="mt-1 flex items-center gap-2 text-xl font-semibold text-ink">
-            <Sparkles size={17} className="text-accent-2" />
-            Ask {COACH_NAME}
-          </h2>
-          <p className="mt-1 max-w-xl text-[12px] leading-relaxed text-muted">
-            It reads this match only — the same numbers as above — and answers with the round and the
-            time it used. Player names become labels (P1…P10) inside the coach.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 text-[10px] text-dim">
-          {meta?.you && (
-            <span className="rounded-full border border-line bg-white/[0.03] px-2.5 py-1">
-              you are {meta.you}
-            </span>
-          )}
-          {meta?.model && (
-            <span className="rounded-full border border-line bg-white/[0.03] px-2.5 py-1">{meta.model}</span>
-          )}
-          {usage && (
-            <span className="rounded-full border border-line bg-white/[0.03] px-2.5 py-1">
-              {usage.used} / {usage.limit} today
-            </span>
-          )}
-        </div>
+  const body = loading ? (
+    <div className="px-1 py-8">
+      <div className="h-16 animate-pulse bg-white/[0.03]" />
+    </div>
+  ) : !me ? (
+    <div className="py-6">
+      <p className="text-[13px] leading-relaxed text-muted">
+        Sign in to ask about this match. The coach answers the uploader, a player in the match, or
+        an admin.
+      </p>
+      <div className="mt-3">
+        <AuthButtons showDev={false} />
       </div>
-
-      {loading ? (
-        <div className="px-6 py-10">
-          <div className="h-16 animate-pulse rounded-2xl bg-white/[0.03]" />
-        </div>
-      ) : !me ? (
-        <div className="flex flex-col items-center gap-3 px-6 py-12 text-center">
-          <Sparkles size={20} className="text-accent-2" />
-          <p className="max-w-sm text-sm text-muted">
-            Sign in to ask about this match. The coach only answers for the uploader, a player in the
-            match, or an admin.
-          </p>
-          <AuthButtons />
-        </div>
-      ) : (
-        <div className="grid gap-0 lg:grid-cols-[1.55fr_0.45fr]">
-          <div className="flex min-h-[320px] flex-col">
-            <div ref={scroller} className="max-h-[480px] min-h-[220px] flex-1 space-y-4 overflow-y-auto px-5 py-5 sm:px-6">
-              {turns.length === 0 && (
-                <div className="flex flex-col items-start gap-3">
-                  <p className="text-sm text-muted">
-                    Start with one of these, or ask your own question about a round, a death or a buy.
-                  </p>
-                  <div className="flex flex-wrap gap-2">
-                    {SUGGESTIONS.map((suggestion) => (
-                      <button
-                        key={suggestion}
-                        type="button"
-                        onClick={() => void send(suggestion)}
-                        className="rounded-full border border-line bg-white/[0.02] px-3 py-1.5 text-[11px] text-muted transition-colors hover:border-accent/40 hover:text-ink"
-                      >
-                        {suggestion}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-              {turns.map((turn, index) =>
-                turn.role === "user" ? (
-                  <div key={index} className="flex justify-end">
-                    <p className="max-w-[85%] rounded-2xl rounded-br-md bg-[linear-gradient(180deg,rgba(255,176,32,0.16),rgba(255,106,0,0.12))] px-3.5 py-2.5 text-[13px] leading-relaxed text-ink">
-                      {turn.text}
-                    </p>
-                  </div>
-                ) : (
-                  <div key={index} className="flex justify-start">
-                    <div className="max-w-[92%] rounded-2xl rounded-bl-md border border-line bg-white/[0.02] px-3.5 py-2.5 text-[13px] leading-relaxed text-muted">
-                      <p className="mb-1 text-[10px] uppercase tracking-[0.16em] text-dim">{COACH_NAME}</p>
-                      {turn.tools && turn.tools.length > 0 && (
-                        <div className="mb-2 flex flex-wrap gap-1.5">
-                          {[...new Set(turn.tools)].map((tool) => (
-                            <span
-                              key={tool}
-                              className="flex items-center gap-1 rounded-full border border-line bg-white/[0.03] px-2 py-0.5 text-[9px] text-dim"
-                            >
-                              <Wrench size={9} /> {TOOL_LABEL[tool] ?? tool}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      {turn.text ? (
-                        <RichText text={turn.text} />
-                      ) : turn.error ? null : busy ? (
-                        <span className="flex items-center gap-2 text-[12px] text-dim">
-                          <Loader2 size={12} className="animate-spin" /> thinking…
-                        </span>
-                      ) : (
-                        <span className="text-[12px] text-dim">no answer</span>
-                      )}
-                      {turn.error && (
-                        <p className="mt-1 text-[11px] text-bad">{turn.error}</p>
-                      )}
-                    </div>
-                  </div>
-                ),
-              )}
-            </div>
-
-            <div className="border-t border-line px-4 py-3 sm:px-6">
-              {notice && <p className="mb-2 text-[11px] text-bad">{notice}</p>}
-              <div className="flex items-end gap-2">
-                <textarea
-                  value={input}
-                  onChange={(event) => setInput(event.target.value.slice(0, MAX_MESSAGE))}
-                  onKeyDown={onKeyDown}
-                  rows={2}
-                  placeholder={`Ask ${COACH_NAME} about a round, a death, a buy…`}
-                  className="min-h-[44px] w-full resize-none rounded-2xl border border-line bg-white/[0.02] px-3 py-2.5 text-[13px] text-ink outline-none transition-colors placeholder:text-dim focus:border-accent/50"
-                  disabled={busy}
-                />
-                {busy ? (
-                  <button
-                    type="button"
-                    onClick={() => abort.current?.abort()}
-                    className="btn-ghost mb-0.5 !px-3 !py-2 text-xs"
-                    title="Stop the answer"
-                  >
-                    <Square size={13} /> Stop
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => void send(input)}
-                    disabled={!input.trim()}
-                    className="btn-primary mb-0.5 !px-3.5 !py-2 text-xs"
-                  >
-                    <Send size={13} /> Ask
-                  </button>
-                )}
-              </div>
-              <p className="mt-1.5 flex justify-between text-[10px] text-dim">
-                <span>Enter sends · Shift+Enter for a new line</span>
-                <span>{input.length}/{MAX_MESSAGE}</span>
-              </p>
+    </div>
+  ) : (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto" aria-live="polite">
+        {turns.length === 0 ? (
+          <div>
+            <p className="text-[13px] leading-relaxed text-muted">
+              Ask about a round, a death or a buy. Start here:
+            </p>
+            <div className="mt-2">
+              {suggestions.map((suggestion) => (
+                <button
+                  key={suggestion}
+                  type="button"
+                  onClick={() => void send(suggestion)}
+                  className="flex w-full items-start justify-between gap-3 border-t border-line py-2.5 text-left text-[13px] text-ink transition-colors hover:text-signal"
+                >
+                  <span>{suggestion}</span>
+                  <span aria-hidden className="text-dim">→</span>
+                </button>
+              ))}
             </div>
           </div>
-
-          <aside className="border-t border-line bg-white/[0.015] px-5 py-5 sm:px-6 lg:border-l lg:border-t-0">
-            <span className="eyebrow">how it answers</span>
-            <ul className="mt-3 space-y-2 text-[11px] leading-relaxed text-muted">
-              <li>It diagnoses first, then explains one or two problems with real rounds and times.</li>
-              <li>Every claim comes from a tool call you can see above the answer.</li>
-              <li>Answers are in the language you ask in.</li>
-            </ul>
-            {usage?.resets_at && usage.used >= usage.limit && (
-              <p className="mt-4 text-[10px] text-dim">
-                Daily limit reached; it resets at {new Date(usage.resets_at).toLocaleTimeString("en-GB")}.
-              </p>
+        ) : (
+          <div className="space-y-4 py-1">
+            {turns.map((turn, index) =>
+              turn.role === "user" ? (
+                <p key={index} className="border-l-2 border-signal/70 pl-3 text-[13px] leading-relaxed text-muted">
+                  {turn.text}
+                </p>
+              ) : (
+                <div key={index} className="text-[13px] leading-relaxed text-ink/90">
+                  {turn.text ? (
+                    <>
+                      <div className="answer">
+                        <RichText text={turn.text} onRound={onRound} />
+                      </div>
+                      <Sources text={turn.text} />
+                    </>
+                  ) : turn.error ? null : busy ? (
+                    <span className="flex items-center gap-2 text-[12px] text-dim">
+                      <Loader2 size={12} className="animate-spin" /> reading the match…
+                    </span>
+                  ) : null}
+                  {turn.error ? <p className="mt-1 text-[12px] text-bad">{turn.error}</p> : null}
+                </div>
+              ),
             )}
-          </aside>
+          </div>
+        )}
+      </div>
+
+      <div className="mt-3 border-t border-line pt-3">
+        {notice ? <p className="mb-2 text-[12px] text-bad">{notice}</p> : null}
+        <div className="flex items-end gap-2">
+          <textarea
+            value={draft}
+            onChange={(event) => onDraft(event.target.value.slice(0, MAX_MESSAGE))}
+            onKeyDown={onKeyDown}
+            rows={2}
+            placeholder="Ask about a round, a death, a buy…"
+            className="min-h-[46px] w-full resize-none border border-line bg-transparent px-2.5 py-2 text-[13px] text-ink outline-none transition-colors placeholder:text-dim focus:border-line-strong"
+            disabled={busy}
+            aria-label="Ask the coach"
+          />
+          {busy ? (
+            <button
+              type="button"
+              onClick={() => abort.current?.abort()}
+              className="btn-line mb-0.5 !px-3 !py-2 text-[12px]"
+              title="Stop the answer"
+            >
+              <Square size={12} /> Stop
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void send(draft)}
+              disabled={!draft.trim()}
+              className="btn-primary mb-0.5 !px-3.5 !py-2 text-[12px]"
+            >
+              <Send size={12} /> Ask
+            </button>
+          )}
         </div>
-      )}
-    </section>
+        <p className="mt-1.5 flex justify-between text-[10px] text-dim">
+          <span>Enter sends · Shift+Enter for a new line</span>
+          <span>{draft.length}/{MAX_MESSAGE}</span>
+        </p>
+      </div>
+    </div>
+  );
+
+  const quota = usage ? `${Math.max(0, usage.limit - usage.used)} left today` : null;
+
+  return (
+    <>
+      {/* desktop: always visible, sticky */}
+      <aside className="hidden lg:block">
+        <div className="sticky top-20 flex h-[calc(100vh-7rem)] flex-col">
+          <div className="flex items-baseline justify-between gap-2 border-b border-line pb-3">
+            <h2 className="text-[16px] font-medium text-ink">Ask {COACH_NAME}</h2>
+            {quota ? <span className="text-[11px] text-dim">{quota}</span> : null}
+          </div>
+          <div className="flex min-h-0 flex-1 flex-col pt-4">{body}</div>
+        </div>
+      </aside>
+
+      {/* mobile: a fixed bar that opens a sheet */}
+      <div className="lg:hidden">
+        <button
+          type="button"
+          onClick={onOpen}
+          className="fixed inset-x-0 bottom-0 z-40 flex items-center justify-between gap-3 border-t border-line bg-paper px-5 py-3.5 text-left"
+          style={{ paddingBottom: "calc(0.9rem + env(safe-area-inset-bottom))" }}
+        >
+          <span className="text-[14px] text-ink">Ask {COACH_NAME}</span>
+          <span className="text-[11px] text-dim">{quota ?? "open"} ↑</span>
+        </button>
+
+        {open ? (
+          <div className="fixed inset-0 z-50 flex flex-col bg-paper">
+            <div className="flex items-center justify-between border-b border-line px-5 py-3">
+              <span className="text-[15px] text-ink">Ask {COACH_NAME}</span>
+              <span className="ml-auto mr-3 text-[11px] text-dim">{quota}</span>
+              <button
+                type="button"
+                onClick={onClose}
+                className="flex items-center gap-1 text-[12px] text-muted"
+                aria-label="Close the coach"
+              >
+                <X size={15} /> close
+              </button>
+            </div>
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-5 pb-4 pt-3">{body}</div>
+          </div>
+        ) : null}
+      </div>
+    </>
+  );
+}
+
+function Sources({ text }: { text: string }) {
+  const rounds = citedRounds(text);
+  if (!rounds.length) return null;
+  return (
+    <p className="mt-1.5 text-[11px] text-dim">
+      from {rounds.length === 1 ? "round" : "rounds"} {rounds.join(", ")}
+    </p>
   );
 }
