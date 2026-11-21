@@ -11,13 +11,14 @@ type Props = {
   players: Player[];
   yourTeam: "a" | "b";
   onAsk: (question: string) => void;
+  onReplay?: (round: number) => void;
 };
 
 /**
  * One round, explained: your team's win-probability curve with the events on it, both buys in
  * words, and the site. No raw ids, no second chart.
  */
-export function RoundDetail({ round, wp, kills, players, yourTeam, onAsk }: Props) {
+export function RoundDetail({ round, wp, kills, players, yourTeam, onAsk, onReplay }: Props) {
   if (!round) {
     return (
       <p className="border-t border-line py-8 text-[14px] text-muted">
@@ -110,13 +111,24 @@ export function RoundDetail({ round, wp, kills, players, yourTeam, onAsk }: Prop
         </div>
       </dl>
 
-      <button
-        type="button"
-        onClick={() => onAsk(`What happened in round ${round.round_no}?`)}
-        className="btn-line mt-4 !px-3 !py-1.5 text-[13px]"
-      >
-        Ask the coach about round {round.round_no}
-      </button>
+      <div className="mt-4 flex flex-wrap gap-2">
+        {onReplay ? (
+          <button
+            type="button"
+            onClick={() => onReplay(round.round_no)}
+            className="btn-primary !px-3 !py-1.5 text-[13px]"
+          >
+            Watch in 2D replay
+          </button>
+        ) : null}
+        <button
+          type="button"
+          onClick={() => onAsk(`What happened in round ${round.round_no}?`)}
+          className="btn-line !px-3 !py-1.5 text-[13px]"
+        >
+          Ask the coach about round {round.round_no}
+        </button>
+      </div>
     </div>
   );
 }

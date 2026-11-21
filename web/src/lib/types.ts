@@ -157,3 +157,73 @@ export type RatingPart = { part: string; category: string; sum: number; count: n
 
 export type RatingBreakdown = { steam_id: string; parts: RatingPart[]; total: number };
 export type ChatHistoryItem = { role: "user" | "assistant"; text: string };
+
+/** Our own top-down map drawing (scripts/build_radar.py, served at `/maps/{map}`). */
+export type MapPlan = { map: string; size: number; x0: number; y0: number; span: number; image: string };
+
+export type ReplayPlayer = { label: string; name: string; team: "a" | "b"; redacted: boolean };
+
+export type ReplayFramePlayer = {
+  label: string | null;
+  team: "a" | "b" | null;
+  x: (number | null)[];
+  y: (number | null)[];
+  yaw: (number | null)[];
+  hp: number[];
+  armor: number[];
+  weapon: number[];
+  alive: number[];
+  flags: number[];
+};
+
+export type ReplayRoundInfo = {
+  round_no: number;
+  start_tick: number | null;
+  freeze_end_tick: number | null;
+  end_tick: number | null;
+  plant_tick: number | null;
+  defuse_tick: number | null;
+  plant_site: "A" | "B" | null;
+  ct_team: "a" | "b" | null;
+  t_team: "a" | "b" | null;
+  winner_team: "a" | "b" | null;
+  winner_side: "CT" | "T" | null;
+  tickrate: number;
+  hz: number;
+  step_ticks: number;
+};
+
+export type ReplayKill = {
+  tick: number;
+  time_s: number | null;
+  attacker: string | null;
+  victim: string | null;
+  assister: string | null;
+  weapon: string | null;
+  headshot: boolean;
+  team_kill: boolean;
+  x: number | null;
+  y: number | null;
+};
+
+export type ReplaySmoke = { start: number; end: number; x: number; y: number; r: number };
+export type ReplayFire = { start: number; end: number; points: [number, number][] };
+export type ReplayPop = { tick: number; kind: "flash" | "he"; x: number; y: number };
+export type ReplayThrow = { kind: string; from: [number, number]; to: [number, number]; tick: number; approx: boolean };
+export type ReplayBlind = { tick: number; end: number; victim: string | null; thrower: string | null };
+
+export type ReplayResponse = {
+  round: ReplayRoundInfo;
+  map: MapPlan | null;
+  players: ReplayPlayer[];
+  weapons: { id: number; name: string | null }[];
+  frames: { ticks: number[]; players: ReplayFramePlayer[] };
+  /** [tick, x, y, kind] with kind 0 dropped / 1 carried / 2 planted */
+  bomb: number[][];
+  kills: ReplayKill[];
+  smokes: ReplaySmoke[];
+  fires: ReplayFire[];
+  pops: ReplayPop[];
+  throws: ReplayThrow[];
+  blinds: ReplayBlind[];
+};

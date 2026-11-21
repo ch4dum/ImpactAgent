@@ -146,9 +146,8 @@ def get_match(match_id: str, db=Depends(get_db)) -> dict:
     return {"match": _public_match(match), "players": out_players}
 
 
-@router.get("/matches/{match_id}/rounds")
-def get_rounds(match_id: str, db=Depends(get_db), reader: ParquetReader = Depends(get_reader)) -> dict:
-    match = _match_or_404(db, parse_uuid(match_id, "match_id"))
+def _rounds_payload(db: psycopg.Connection, match: dict, reader: ParquetReader | None) -> list[dict]:
+    """Rounds with ticks, teams, sides and the A/B site (shared by `/rounds` and `/replay`)."""
     rounds = [dict(r) for r in db.execute(
         "select * from rounds where match_id = %s order by round_no",
         (match["match_id"],)).fetchall()]
@@ -198,7 +197,83 @@ def get_rounds(match_id: str, db=Depends(get_db), reader: ParquetReader = Depend
         # never expose the demo's raw bomb-target entity id
         if r.get("plant_site") is not None:
             r["plant_site"] = labels.get(round_no)
-    return {"rounds": rounds}
+    return rounds
+
+
+@router.get("/matches/{match_id}/rounds")
+def get_rounds(match_id: str, db=Depends(get_db), reader: ParquetReader = Depends(get_reader)) -> dict:
+    match = _match_or_404(db, parse_uuid(match_id, "match_id"))
+    return {"rounds": _rounds_payload(db, match, reader)}
+
+
+# ---------------------------------------------------------------- 2D replay (§C)
+EVENT_TABLES = ("kills", "smokes", "detonations", "grenades", "damages", "blinds")
+
+
+def _event_tables(reader: ParquetReader | None, match: dict, arts: dict) -> dict:
+    """Best-effort event tables for the replay: a missing one only removes its layer."""
+    events = arts.get("events")
+    out: dict = {}
+    if reader is None or not events:
+        return out
+    for table in EVENT_TABLES:
+        try:
+            out[table] = reader.read(match["dem_sha256"], events["r2_prefix"], table)
+        except (ParquetError, ValueError, KeyError):
+            out[table] = None
+    return out
+
+
+@router.get("/matches/{match_id}/replay/{round_no}")
+def get_replay_round(match_id: str, round_no: int, db=Depends(get_db),
+                     reader: ParquetReader = Depends(get_reader)) -> dict:
+    """One round of the 8 Hz replay for the 2D player (§C): positions, bomb, kills, utility.
+
+    One request per round; no steam id (redacted players are just a dot without a name).
+    """
+    from iaserver.analysis.radar import map_plan
+    from iaserver.analysis.replay_view import build_round
+    from iaserver.coach.data import MatchData
+
+    match = _match_or_404(db, parse_uuid(match_id, "match_id"))
+    if round_no < 1:
+        raise HTTPException(status_code=422, detail="round_no starts at 1")
+    arts = _artifacts(db, match)
+    replay = arts.get("replay")
+    if not replay or reader is None:
+        raise HTTPException(status_code=404, detail="the replay is not stored for this match")
+    try:
+        data = reader.read_replay(match["dem_sha256"], replay["r2_prefix"])
+    except (ParquetError, ValueError, KeyError) as exc:
+        raise HTTPException(status_code=502, detail=f"cannot read the replay: {exc}") from exc
+    frame = (data.get("rounds") or {}).get(int(round_no))
+    if frame is None:
+        raise HTTPException(status_code=404, detail=f"round {round_no} is not in the replay")
+    rounds = _rounds_payload(db, match, reader)
+    round_meta = next((r for r in rounds if int(r["round_no"]) == int(round_no)), None)
+    if round_meta is None:
+        raise HTTPException(status_code=404, detail=f"round {round_no} is not in this match")
+
+    rows = [dict(p) for p in db.execute(
+        """select steam_id, name, team, redacted from match_players
+            where match_id = %s order by kills desc nulls last""",
+        (match["match_id"],)).fetchall()]
+    label_of = MatchData.label_map(rows)
+    players = []
+    for i, p in enumerate(rows):
+        redacted = bool(p.get("redacted"))
+        players.append({"label": label_of.get(str(p.get("steam_id"))),
+                        "name": f"Player {i + 1}" if redacted else p.get("name"),
+                        "team": p.get("team"), "redacted": redacted})
+    plan = map_plan(match.get("map"))
+    return build_round(round_meta={k: round_meta.get(k) for k in (
+                          "round_no", "start_tick", "freeze_end_tick", "end_tick", "plant_tick",
+                          "defuse_tick", "plant_site", "ct_team", "t_team", "winner_team",
+                          "winner_side")},
+                       replay_meta=data.get("meta") or {}, replay_round=frame,
+                       players=players, label_of=label_of,
+                       tickrate=float(match.get("tickrate") or 64), bomb=data.get("bomb"),
+                       plan=plan, **_event_tables(reader, match, arts))
 
 
 @router.get("/matches/{match_id}/findings")

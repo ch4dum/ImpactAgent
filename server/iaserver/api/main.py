@@ -6,11 +6,13 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from psycopg_pool import ConnectionPool
 
 from iaserver.api.ratelimit import RateLimiter, client_ip
-from iaserver.api.routes import admin, auth, coach, matches, meta, players, privacy, uploads
+from iaserver.api.routes import (admin, auth, coach, maps, matches, meta, players, privacy,
+                                 uploads)
 from iaserver.core.db import api_pool
 from iaserver.core.parquet import ParquetReader
 from iaserver.core.r2 import R2Store
@@ -78,7 +80,9 @@ def create_app(settings: Settings | None = None, *, pool: ConnectionPool | None 
         return await call_next(request)
 
     # Registered last so CORS is the outermost layer: 429/403 from `guard` still get the CORS
-    # headers a browser needs to read them (review R83).
+    # headers a browser needs to read them (review R83). GZip is inside CORS: replay payloads are
+    # tens of KB of numbers and compress ~5x (inside, so the CORS headers stay readable).
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=s.frontend_origin_list,
@@ -88,7 +92,7 @@ def create_app(settings: Settings | None = None, *, pool: ConnectionPool | None 
         max_age=600,
     )
 
-    for module in (meta, auth, uploads, matches, coach, players, privacy, admin):
+    for module in (meta, auth, uploads, matches, maps, coach, players, privacy, admin):
         app.include_router(module.router)
     return app
 

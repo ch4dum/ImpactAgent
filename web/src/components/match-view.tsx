@@ -8,6 +8,7 @@ import { useAuth } from "@/components/auth-provider";
 import { CoachPanel } from "@/components/coach/coach-panel";
 import { FindingsList } from "@/components/match/findings";
 import { PlayerStats } from "@/components/match/player-stats";
+import { ReplayView } from "@/components/match/replay-view";
 import { RoundBand, type BandRound } from "@/components/match/round-band";
 import { RoundDetail } from "@/components/match/round-detail";
 import { Scoreboard } from "@/components/match/scoreboard";
@@ -26,8 +27,16 @@ import type {
   Round,
   WpResponse,
 } from "@/lib/types";
+import { useQueryParam, writeQuery } from "@/lib/use-query";
 
 type Props = { matchId: string };
+
+/** The tabs that exist today; team / details / impact arrive with the next slices. */
+export const MATCH_TABS = [
+  { id: "overview", label: "Overview" },
+  { id: "replay", label: "Replay" },
+] as const;
+type TabId = (typeof MATCH_TABS)[number]["id"];
 
 type PlayerRound = {
   round_no: number;
@@ -67,6 +76,8 @@ export function MatchView({ matchId }: Props) {
   const [coachOpen, setCoachOpen] = useState(false);
   const [roundsByPlayer, setRoundsByPlayer] = useState<Record<string, PlayerRound[]>>({});
   const detailRef = useRef<HTMLDivElement>(null);
+  const [tabParam, setTabParam] = useQueryParam("tab");
+  const tab: TabId = tabParam === "replay" ? "replay" : "overview";
 
   useEffect(() => {
     let cancelled = false;
@@ -195,14 +206,22 @@ export function MatchView({ matchId }: Props) {
   const rating = youRow?.player.metrics.all?.hltv_rating?.[0] ?? null;
   const impact = youRow?.player.impact ?? null;
 
-  const openRound = (roundNo: number) => {
+  /** Every round / second reference on the page opens the replay at that moment (§0). */
+  const openReplay = (roundNo: number, seconds?: number) => {
     setSelectedRound(roundNo);
     setCoachOpen(false);
-    window.setTimeout(() => detailRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }), 30);
+    setTabParam("replay");
+    writeQuery({ tab: "replay", round: String(roundNo),
+                 t: seconds === undefined ? null : String(Math.max(0, Math.round(seconds))), });
+    if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
   };
   const askRound = (question: string) => {
     setCoachDraft(question);
     if (typeof window !== "undefined" && window.innerWidth < 1024) setCoachOpen(true);
+  };
+  const selectTab = (id: TabId) => {
+    setTabParam(id === "overview" ? null : id);
+    setCoachOpen(false);
   };
 
   return (
@@ -236,7 +255,7 @@ export function MatchView({ matchId }: Props) {
         </details>
       </div>
 
-      <header className="mt-4 flex flex-wrap items-end justify-between gap-x-10 gap-y-5 border-b border-line pb-6">
+      <header className="mt-4 flex flex-wrap items-end justify-between gap-x-10 gap-y-5 pb-4">
         <div className="min-w-0">
           <h1 className="display text-[40px] capitalize text-ink sm:text-[52px]">
             {match.map.replace(/^de_/, "")}
@@ -283,85 +302,111 @@ export function MatchView({ matchId }: Props) {
         </div>
       </header>
 
-      <div className="mt-8 grid gap-x-12 gap-y-10 lg:grid-cols-[minmax(0,1fr)_340px]">
+      <nav aria-label="Match tabs"
+        className="sticky top-16 z-30 -mx-5 border-y border-line bg-paper/95 px-5 backdrop-blur sm:-mx-8 sm:px-8">
+        <div className="flex items-stretch gap-5 overflow-x-auto no-scrollbar">
+          {MATCH_TABS.map((item) => {
+            const active = tab === item.id;
+            return (
+              <button key={item.id} type="button" onClick={() => selectTab(item.id)}
+                aria-current={active ? "page" : undefined}
+                className={`relative shrink-0 py-3 text-[13px] transition-colors ${active ? "text-ink" : "text-muted hover:text-ink"}`}>
+                {item.label}
+                <span className="absolute inset-x-0 bottom-0 h-[2px]"
+                  style={{ background: active ? "var(--color-signal)" : "transparent" }} />
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      <div className="mt-6 grid gap-x-12 gap-y-10 lg:grid-cols-[minmax(0,1fr)_340px]">
         <div className="min-w-0">
-          <section>
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h2 className="display text-[28px] text-ink sm:text-[34px]">Three things that decided it</h2>
-              {activeRow ? (
-                <span className="text-[12px] text-dim">
-                  {activeRow.player.name}
-                  {activeIsYou ? " · you" : activeRow.key === mvpRow?.key && !youRow ? " · MVP" : ""}
-                </span>
-              ) : null}
-            </div>
-            <div className="mt-3">
-              {activeFindings ? (
-                <FindingsList
-                  findings={activeFindings.findings}
-                  onRound={openRound}
-                  playerName={activeFindings.name}
+          {tab === "replay" ? (
+            <ReplayView matchId={match.match_id} rounds={rounds} yourTeam={yourTeam ?? activeTeam}
+              tickrate={match.tickrate} />
+          ) : (
+            <>
+              <section>
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h2 className="display text-[28px] text-ink sm:text-[34px]">Three things that decided it</h2>
+                  {activeRow ? (
+                    <span className="text-[12px] text-dim">
+                      {activeRow.player.name}
+                      {activeIsYou ? " · you" : activeRow.key === mvpRow?.key && !youRow ? " · MVP" : ""}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="mt-3">
+                  {activeFindings ? (
+                    <FindingsList
+                      findings={activeFindings.findings}
+                      onRound={openReplay}
+                      playerName={activeFindings.name}
+                    />
+                  ) : (
+                    <p className="border-t border-line py-5 text-[13px] text-muted">
+                      Findings are not available for this match.
+                    </p>
+                  )}
+                </div>
+              </section>
+
+              <section className="mt-10">
+                <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line pb-3">
+                  <h2 className="text-[16px] font-medium text-ink">Rounds</h2>
+                  <p className="text-[11px] text-dim">
+                    from {teamName(activeTeam)}&apos;s side ·{" "}
+                    {activeIsYou ? "your K/D" : `${activeRow?.player.name ?? "player"}'s K/D`} · the bar is
+                    ΔWP
+                  </p>
+                </div>
+                <div className="mt-3">
+                  <RoundBand rounds={band} selected={selected?.round_no ?? null} onSelect={setSelectedRound} />
+                </div>
+              </section>
+
+              <div ref={detailRef} className="mt-8 scroll-mt-24 border-t border-line pt-6">
+                <RoundDetail
+                  round={selected}
+                  wp={wp}
+                  kills={kills}
+                  players={players}
+                  yourTeam={activeTeam}
+                  onAsk={askRound}
+                  onReplay={(roundNo) => openReplay(roundNo)}
                 />
-              ) : (
-                <p className="border-t border-line py-5 text-[13px] text-muted">
-                  Findings are not available for this match.
-                </p>
-              )}
-            </div>
-          </section>
+              </div>
 
-          <section className="mt-10">
-            <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line pb-3">
-              <h2 className="text-[16px] font-medium text-ink">Rounds</h2>
-              <p className="text-[11px] text-dim">
-                from {teamName(activeTeam)}&apos;s side ·{" "}
-                {activeIsYou ? "your K/D" : `${activeRow?.player.name ?? "player"}'s K/D`} · the bar is
-                ΔWP
-              </p>
-            </div>
-            <div className="mt-3">
-              <RoundBand rounds={band} selected={selected?.round_no ?? null} onSelect={setSelectedRound} />
-            </div>
-          </section>
+              <section className="mt-12">
+                <h2 className="border-b border-line pb-3 text-[16px] font-medium text-ink">Scoreboard</h2>
+                <div className="mt-2">
+                  <Scoreboard
+                    rows={rows}
+                    rounds={rounds}
+                    activeKey={activeRow?.key ?? null}
+                    youSteam={me?.steam_id ?? null}
+                    onSelect={setSelectedPlayer}
+                  />
+                  <p className="mt-1 text-[11px] text-dim sm:hidden">
+                    swipe the table for ADR, KAST, HS, rating and impact
+                  </p>
+                </div>
+              </section>
 
-          <div ref={detailRef} className="mt-8 scroll-mt-24 border-t border-line pt-6">
-            <RoundDetail
-              round={selected}
-              wp={wp}
-              kills={kills}
-              players={players}
-              yourTeam={activeTeam}
-              onAsk={askRound}
-            />
-          </div>
-
-          <section className="mt-12">
-            <h2 className="border-b border-line pb-3 text-[16px] font-medium text-ink">Scoreboard</h2>
-            <div className="mt-2">
-              <Scoreboard
-                rows={rows}
-                rounds={rounds}
-                activeKey={activeRow?.key ?? null}
-                youSteam={me?.steam_id ?? null}
-                onSelect={setSelectedPlayer}
-              />
-              <p className="mt-1 text-[11px] text-dim sm:hidden">
-                swipe the table for ADR, KAST, HS, rating and impact
-              </p>
-            </div>
-          </section>
-
-          <section className="mt-10">
-            <h2 className="border-b border-line pb-3 text-[16px] font-medium text-ink">Player</h2>
-            <div className="mt-3">
-              <PlayerStats
-                player={activeRow?.player ?? null}
-                registry={registry}
-                players={players}
-                isYou={activeIsYou}
-              />
-            </div>
-          </section>
+              <section className="mt-10">
+                <h2 className="border-b border-line pb-3 text-[16px] font-medium text-ink">Player</h2>
+                <div className="mt-3">
+                  <PlayerStats
+                    player={activeRow?.player ?? null}
+                    registry={registry}
+                    players={players}
+                    isYou={activeIsYou}
+                  />
+                </div>
+              </section>
+            </>
+          )}
         </div>
 
         <CoachPanel
@@ -373,7 +418,7 @@ export function MatchView({ matchId }: Props) {
           onClose={() => setCoachOpen(false)}
           draft={coachDraft}
           onDraft={setCoachDraft}
-          onRound={openRound}
+          onRound={openReplay}
         />
       </div>
     </div>

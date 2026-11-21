@@ -1,0 +1,194 @@
+"""The 2D replay payload (`server/iaserver/analysis/replay_view.py`, `GET /matches/{id}/replay/{n}`).
+
+The pure builder is tested on hand-made frames so the column alignment, the kill window and the
+utility pairing are checked without a bundle; the endpoint is tested through the local bundle
+fixture (`StubReader`), like the other Parquet endpoints.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pandas as pd
+import pytest
+
+from iaserver.analysis.replay_view import build_round
+
+LABELS = {"111": "P1", "222": "P2"}
+PLAYERS = [{"label": "P1", "name": "Alpha", "team": "a", "redacted": False},
+           {"label": "P2", "name": "Beta", "team": "b", "redacted": False}]
+META = {"hz": 8, "step_ticks": 8, "scale_xyz": 0.5, "yaw_scale": 0.01,
+        "players": [{"index": 0, "steam_id": "111", "name": "Alpha"},
+                    {"index": 1, "steam_id": "222", "name": "Beta"}],
+        "weapons": [{"id": 0, "name": None}, {"id": 3, "name": "ak47"}]}
+ROUND = {"round_no": 2, "start_tick": 1000, "freeze_end_tick": 1200, "end_tick": 3000,
+         "plant_tick": None, "defuse_tick": None, "plant_site": "A", "ct_team": "a",
+         "t_team": "b", "winner_team": "a", "winner_side": "CT"}
+
+
+def frame() -> pd.DataFrame:
+    """Two ticks, 3 samples: P1 alive, P2 dies at tick 1008 (its position stops being sampled)."""
+    rows = []
+    for tick in (1000, 1008, 1016):
+        rows.append({"tick": tick, "player": 0, "x": 100, "y": 200, "yaw": 9000,
+                     "hp": 100, "armor": 100, "weapon": 3, "alive": 1, "flags": 0})
+    rows.append({"tick": 1000, "player": 1, "x": 300, "y": 400, "yaw": -9000, "hp": 100,
+                 "armor": 50, "weapon": 3, "alive": 1, "flags": 8})
+    return pd.DataFrame(rows)
+
+
+def build(**overrides) -> dict:
+    kwargs = dict(round_meta=ROUND, replay_meta=META, replay_round=frame(), players=PLAYERS,
+                  label_of=LABELS, tickrate=64.0, plan={"map": "de_test", "size": 1024,
+                                                        "x0": 0.0, "y0": 0.0, "span": 1000.0})
+    kwargs.update(overrides)
+    return build_round(**kwargs)
+
+
+def test_frames_are_columnar_and_a_dead_player_keeps_its_last_position():
+    payload = build()
+    frames = payload["frames"]
+    assert frames["ticks"] == [1000, 1008, 1016]
+    assert [p["label"] for p in frames["players"]] == ["P1", "P2"]
+    p1, p2 = frames["players"]
+    assert p1["alive"] == [1, 1, 1]
+    assert p1["x"] == [50.0, 50.0, 50.0]          # 100 * 0.5, the tick % 5 never changes
+    assert p2["alive"] == [1, 0, 0]
+    # the dead player is not teleported to (0, 0): the last sampled position stays
+    assert p2["x"] == [150.0, 150.0, 150.0]
+    assert p2["yaw"][0] == -90                     # 0.01 degree steps
+    assert p2["yaw"][1:] == [None, None]           # no sample: the client keeps the last angle
+    assert p2["flags"][0] == 8                     # blind bit
+    assert p1["team"] == "a" and p2["team"] == "b"
+
+
+def test_kills_use_labels_and_stay_inside_the_sampled_window():
+    kills = pd.DataFrame([
+        {"round_no": 2, "tick": 1008, "attacker_id": "111", "victim_id": "222",
+         "assister_id": None, "weapon": "ak47", "headshot": True, "post_match": False,
+         "is_team_kill": False, "victim_x": 301.0, "victim_y": 402.0},
+        {"round_no": 2, "tick": 900, "attacker_id": "111", "victim_id": "222",
+         "assister_id": None, "weapon": "ak47", "headshot": False, "post_match": False,
+         "is_team_kill": False, "victim_x": 1.0, "victim_y": 2.0},          # before the window
+        {"round_no": 3, "tick": 1008, "attacker_id": "111", "victim_id": "222",
+         "assister_id": None, "weapon": "ak47", "headshot": False, "post_match": False,
+         "is_team_kill": False},
+    ])
+    payload = build(kills=kills)
+    assert len(payload["kills"]) == 1
+    kill = payload["kills"][0]
+    assert kill["attacker"] == "P1" and kill["victim"] == "P2"
+    assert kill["headshot"] is True
+    assert kill["x"] == 301.0 and kill["y"] == 402.0
+    assert kill["time_s"] == round((1008 - 1200) / 64, 1)
+
+
+def test_smoke_fire_pop_throw_and_blind_layers():
+    detonations = pd.DataFrame([
+        {"round_no": 2, "tick": 1300, "type": "smoke", "thrower_id": "111", "x": 10.0, "y": 20.0},
+        {"round_no": 2, "tick": 1400, "type": "flash", "thrower_id": "111", "x": 30.0, "y": 40.0},
+        {"round_no": 2, "tick": 1500, "type": "molotov", "thrower_id": "222", "x": 50.0, "y": 60.0},
+        {"round_no": 2, "tick": 1600, "type": "he", "thrower_id": "222", "x": 70.0, "y": 80.0},
+        {"round_no": 9, "tick": 1600, "type": "he", "thrower_id": "222", "x": 0.0, "y": 0.0},
+    ])
+    grenades = pd.DataFrame([
+        {"round_no": 2, "throw_tick": 1250, "thrower_id": "111", "weapon": "smokegrenade",
+         "type": "smoke"},
+        {"round_no": 2, "throw_tick": 1360, "thrower_id": "111", "weapon": "flashbang",
+         "type": "flash"},
+        {"round_no": 2, "throw_tick": 1460, "thrower_id": "222", "weapon": "incgrenade",
+         "type": "molotov"},
+    ])
+    smokes = pd.DataFrame([
+        {"round_no": 2, "detonate_tick": 1310, "expire_tick": 1500, "x": 10.0, "y": 20.0},
+        {"round_no": 2, "detonate_tick": 1600, "expire_tick": 1500, "x": 1.0, "y": 1.0},
+    ])
+    damages = pd.DataFrame([
+        {"round_no": 2, "tick": 1520, "weapon": "molotov", "victim_x": 51.0, "victim_y": 61.0},
+        {"round_no": 2, "tick": 1560, "weapon": "molotov", "victim_x": 53.0, "victim_y": 63.0},
+        {"round_no": 2, "tick": 1580, "weapon": "ak47", "victim_x": 99.0, "victim_y": 99.0},
+    ])
+    blinds = pd.DataFrame([{"round_no": 2, "tick": 1405, "victim_id": "222", "thrower_id": "111",
+                            "duration": 1.5}])
+    payload = build(detonations=detonations, grenades=grenades, smokes=smokes, damages=damages,
+                    blinds=blinds)
+    assert payload["smokes"][0] == {"start": 1310, "end": 1500, "x": 10.0, "y": 20.0, "r": 144.0}
+    assert payload["smokes"][1]["end"] == payload["smokes"][1]["start"]   # never ends before start
+    assert [pop["kind"] for pop in payload["pops"]] == ["flash", "he"]
+    fire = payload["fires"][0]
+    assert fire["start"] == 1500 and fire["end"] == 1560
+    assert fire["points"] == [[51.0, 61.0], [53.0, 63.0]]                 # damage ticks only
+    thrown = {t["kind"]: t for t in payload["throws"]}
+    assert thrown["smoke"]["from"] == [50.0, 100.0]                        # P1 at tick 1250, * 0.5
+    assert thrown["smoke"]["to"] == [10.0, 20.0] and thrown["smoke"]["approx"] is True
+    assert thrown["smoke"]["tick"] == 1250
+    blind = payload["blinds"][0]
+    assert blind["victim"] == "P2" and blind["thrower"] == "P1"
+    assert blind["end"] == 1405 + int(1.5 * 64)
+
+
+def test_payload_has_no_steam_ids_and_carries_the_round_and_map():
+    payload = build()
+    text = json.dumps(payload)
+    for steam_id in LABELS:
+        assert steam_id not in text
+    assert payload["round"]["round_no"] == 2
+    assert payload["round"]["tickrate"] == 64.0
+    assert payload["map"]["map"] == "de_test"
+    assert {p["label"] for p in payload["players"]} == {"P1", "P2"}
+
+
+# --------------------------------------------------------------------------- API
+@pytest.mark.integration
+def test_replay_endpoint_serves_one_round(app_env, pg, bundle_dir):
+    from .apibase import seed_match
+
+    payload, match_id = seed_match(pg, bundle_dir)
+    try:
+        response = app_env.client.get(f"/matches/{match_id}/replay/1")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["round"]["round_no"] == 1
+        assert body["frames"]["ticks"] == sorted(body["frames"]["ticks"])
+        assert len(body["frames"]["players"]) == len(payload["players"])
+        assert {p["label"] for p in body["players"]} == {
+            p["label"] for p in body["players"] if p["label"]}
+        stealth = [str(p["steam_id"]) for p in payload["players"]]
+        text = response.text
+        assert all(sid not in text for sid in stealth)
+        # one round only: no other round's kills or bomb path
+        assert all(kill["tick"] >= body["frames"]["ticks"][0] for kill in body["kills"])
+        assert "de_" in (body["map"] or {}).get("map", "")
+    finally:
+        pg.execute("delete from matches where match_id = %s", (match_id,))
+
+
+@pytest.mark.integration
+def test_replay_unknown_round_and_missing_layer(app_env, pg, bundle_dir):
+    from .apibase import seed_match
+
+    payload, match_id = seed_match(pg, bundle_dir)
+    try:
+        rounds = app_env.client.get(f"/matches/{match_id}/rounds").json()["rounds"]
+        last = max(r["round_no"] for r in rounds)
+        assert app_env.client.get(f"/matches/{match_id}/replay/{last + 1}").status_code == 404
+        assert app_env.client.get(f"/matches/{match_id}/replay/0").status_code == 422
+        pg.execute("delete from match_artifacts where match_id = %s and layer = 'replay'",
+                   (match_id,))
+        response = app_env.client.get(f"/matches/{match_id}/replay/1")
+        assert response.status_code == 404
+        assert "replay" in response.json()["detail"]
+    finally:
+        pg.execute("delete from matches where match_id = %s", (match_id,))
+
+
+@pytest.mark.integration
+def test_map_plan_is_served_as_a_png(app_env):
+    response = app_env.client.get("/maps/de_mirage")
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/png"
+    assert response.content[:8] == b"\x89PNG\r\n\x1a\n"
+    meta = app_env.client.get("/maps/de_mirage/meta").json()
+    assert meta["span"] > 0 and meta["size"] > 0
+    assert app_env.client.get("/maps/not_a_map").status_code == 404
+    assert "de_mirage" in app_env.client.get("/maps").json()["maps"]
