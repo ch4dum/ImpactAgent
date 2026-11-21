@@ -173,6 +173,14 @@ def test_replay_endpoint_serves_one_round(app_env, pg, bundle_dir):
         # one round only: no other round's kills or bomb path
         assert all(kill["tick"] >= body["frames"]["ticks"][0] for kill in body["kills"])
         assert "de_" in (body["map"] or {}).get("map", "")
+        # §C zone overlay: callouts + 5 s control buckets for both teams
+        zones = body["zones"]
+        assert zones["bucket_s"] == 5.0
+        assert zones["zones"] and all({"name", "x", "y"} <= set(z) for z in zones["zones"])
+        assert zones["buckets"]
+        assert all(bucket["second"] % 5 == 0 for bucket in zones["buckets"])
+        assert all(owner in ("a", "b") for bucket in zones["buckets"]
+                   for owner in bucket["owners"].values())
     finally:
         pg.execute("delete from matches where match_id = %s", (match_id,))
 

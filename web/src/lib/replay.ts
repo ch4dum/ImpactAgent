@@ -1,4 +1,4 @@
-import type { MapPlan } from "@/lib/types";
+import type { MapPlan, ReplayZoneControl } from "@/lib/types";
 
 /** A 2D point in game units. */
 export type Point = { x: number; y: number };
@@ -26,6 +26,24 @@ export function toPixels(plan: MapPlan, point: Point, size: number): Point {
 /** Pixels per world unit on a square canvas (utility radii and hit areas scale with it). */
 export function pixelsPerUnit(plan: MapPlan, size: number): number {
   return plan.span ? size / plan.span : 0;
+}
+
+/**
+ * Zone control at `seconds` into the round: the owners of the last 5 s bucket at or before that
+ * second (§C overlay). Before the freeze end, or when a zone had no owner, nothing is drawn.
+ */
+export function zoneOwnersAt(
+  overlay: ReplayZoneControl | null | undefined,
+  seconds: number,
+): Record<string, "a" | "b"> {
+  if (!overlay || !overlay.buckets.length || seconds < 0) return {};
+  const limit = Math.floor(seconds / overlay.bucket_s) * overlay.bucket_s;
+  let owners: Record<string, "a" | "b"> = {};
+  for (const bucket of overlay.buckets) {
+    if (bucket.second > limit) break;
+    owners = bucket.owners;
+  }
+  return owners;
 }
 
 function lowerBound(ticks: number[], tick: number): number {

@@ -281,6 +281,7 @@ def get_replay_round(match_id: str, round_no: int, db=Depends(get_db),
     """
     from iaserver.analysis.radar import map_plan
     from iaserver.analysis.replay_view import build_round, label_map
+    from iaserver.analysis.team import build_zone_overlay
 
     match = _match_or_404(db, parse_uuid(match_id, "match_id"))
     if round_no < 1:
@@ -313,14 +314,27 @@ def get_replay_round(match_id: str, round_no: int, db=Depends(get_db),
                         "name": f"Player {i + 1}" if redacted else p.get("name"),
                         "team": p.get("team"), "redacted": redacted})
     plan = map_plan(match.get("map"))
-    return build_round(round_meta={k: round_meta.get(k) for k in (
+    events = _event_tables(reader, match, arts)
+    body = build_round(round_meta={k: round_meta.get(k) for k in (
                           "round_no", "start_tick", "freeze_end_tick", "end_tick", "plant_tick",
                           "defuse_tick", "plant_site", "ct_team", "t_team", "winner_team",
                           "winner_side")},
                        replay_meta=data.get("meta") or {}, replay_round=frame,
                        players=players, label_of=label_of,
                        tickrate=float(match.get("tickrate") or 64), bomb=data.get("bomb"),
-                       plan=plan, **_event_tables(reader, match, arts))
+                       plan=plan,
+                       kills=events.get("kills"), smokes=events.get("smokes"),
+                       detonations=events.get("detonations"), grenades=events.get("grenades"),
+                       damages=events.get("damages"), blinds=events.get("blinds"))
+    # §C zone overlay: the same callout map / 5 s buckets as §D1, for both teams.
+    try:
+        body["zones"] = build_zone_overlay(
+            replay=data, rounds=rounds, players=rows, label_of=label_of,
+            round_no=int(round_no), kills=events.get("kills"), damages=events.get("damages"))
+    except Exception:  # noqa: BLE001 - the replay itself must still load
+        logger.exception("replay: zone overlay failed for %s round %s", match["match_id"], round_no)
+        body["zones"] = {"bucket_s": 5.0, "zones": [], "buckets": []}
+    return body
 
 
 @router.get("/matches/{match_id}/team")

@@ -103,13 +103,9 @@ def _tracks(frame: pd.DataFrame, meta: dict, label_of: dict[str, str],
     return dict(out)
 
 
-def _control(tracks: dict[int, dict], freeze_end: float, tickrate: float,
-             team: str) -> tuple[list[dict], dict[str, int]]:
-    """5 s buckets of zone control + the first loss of every zone (round level).
-
-    A bucket takes the state of its last sampled tick (one state per 5 s, not an average), and a
-    zone belongs to the team with more alive players there; a tie is not a state at all.
-    """
+def _bucket_owners(tracks: dict[int, dict], freeze_end: float,
+                   tickrate: float) -> dict[int, dict[str, str]]:
+    """5 s bucket -> {zone: team} for the last sampled tick of the bucket (ties are left out)."""
     last_sample: dict[int, int] = {}
     for tick in sorted(tracks):
         second = (tick - freeze_end) / tickrate
@@ -123,6 +119,24 @@ def _control(tracks: dict[int, dict], freeze_end: float, tickrate: float,
             counts[zone]["a" if side_team == "a" else "b"] += 1
         owners[bucket] = {zone: ("a" if value["a"] > value["b"] else "b")
                           for zone, value in counts.items() if value["a"] != value["b"]}
+    return owners
+
+
+def zone_owners(tracks: dict[int, dict], freeze_end: float,
+                tickrate: float) -> list[dict]:
+    """The replay overlay (§C): every 5 s bucket and which team held each callout in it."""
+    owners = _bucket_owners(tracks, freeze_end, tickrate)
+    return [{"second": bucket, "owners": owners[bucket]} for bucket in sorted(owners)]
+
+
+def _control(tracks: dict[int, dict], freeze_end: float, tickrate: float,
+             team: str) -> tuple[list[dict], dict[str, int]]:
+    """5 s buckets of zone control + the first loss of every zone (round level).
+
+    A bucket takes the state of its last sampled tick (one state per 5 s, not an average), and a
+    zone belongs to the team with more alive players there; a tie is not a state at all.
+    """
+    owners = _bucket_owners(tracks, freeze_end, tickrate)
     timeline: list[dict] = []
     losses: dict[str, int] = {}
     seen: set[str] = set()
@@ -140,6 +154,35 @@ def _control(tracks: dict[int, dict], freeze_end: float, tickrate: float,
                 timeline.append({"zone": zone, "second": bucket})
                 seen.add(zone)
     return timeline, losses
+
+
+def build_zone_overlay(*, replay: dict, rounds: list[dict], players: list[dict],
+                       label_of: dict[str, str], round_no: int,
+                       kills: pd.DataFrame | None = None,
+                       damages: pd.DataFrame | None = None) -> dict:
+    """`zones` block of one `/replay/{round}` response: callouts + their 5 s control buckets.
+
+    Same zone map / membership rules as §D1, but for BOTH teams and without the loss logic: the
+    replay toggle only needs "who holds what, when". Coordinates are game units, the same space as
+    the kill / smoke positions in the replay payload.
+    """
+    meta = replay.get("meta") or {}
+    frame = (replay.get("rounds") or {}).get(int(round_no))
+    start = next((_num(r.get("freeze_end_tick")) for r in rounds
+                  if int(r.get("round_no", -1)) == int(round_no)), None)
+    tickrate = float(meta.get("tickrate") or 64) or 64.0
+    if frame is None or start is None:
+        return {"bucket_s": BUCKET_S, "zones": [], "buckets": []}
+    team_of = {label_of.get(str(p.get("steam_id"))): p.get("team")
+               for p in players if label_of.get(str(p.get("steam_id")))}
+    zones = _zones_from_events(kills, damages)
+    tracks = _tracks(frame, meta, label_of, team_of, zones)
+    return {
+        "bucket_s": BUCKET_S,
+        "zones": [{"name": name, "x": zone["x"], "y": zone["y"]}
+                  for name, zone in sorted(zones.items(), key=lambda kv: -kv[1]["count"])],
+        "buckets": zone_owners(tracks, start, tickrate),
+    }
 
 
 def _first_contact(round_no: int, kills: pd.DataFrame | None, damages: pd.DataFrame | None,

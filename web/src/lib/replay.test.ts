@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   clock, firstTick, interpolate, interpolateAngle, lastTick, project, sampleAt,
-  secondsAt, secondsFromTick, tickFromSeconds, toPixels, weaponLabel,
+  secondsAt, secondsFromTick, tickFromSeconds, toPixels, weaponLabel, zoneOwnersAt,
 } from "./replay";
-import type { MapPlan } from "./types";
+import type { MapPlan, ReplayZoneControl } from "./types";
 
 const plan: MapPlan = { map: "de_test", size: 1024, x0: -100, y0: -200, span: 1000, image: "/maps/de_test" };
 
@@ -17,6 +17,31 @@ describe("map projection", () => {
 
   it("scales to pixels", () => {
     expect(toPixels(plan, { x: 400, y: 300 }, 512)).toEqual({ x: 256, y: 256 });
+  });
+});
+
+describe("zone overlay", () => {
+  const overlay: ReplayZoneControl = {
+    bucket_s: 5,
+    zones: [{ name: "Middle", x: 0, y: 0 }, { name: "BombsiteA", x: 1, y: 1 }],
+    buckets: [
+      { second: 0, owners: { Middle: "a", BombsiteA: "b" } },
+      { second: 10, owners: { Middle: "b" } },
+    ],
+  };
+
+  it("uses the last bucket at or before the second", () => {
+    expect(zoneOwnersAt(overlay, 0)).toEqual({ Middle: "a", BombsiteA: "b" });
+    expect(zoneOwnersAt(overlay, 4.9)).toEqual({ Middle: "a", BombsiteA: "b" });
+    expect(zoneOwnersAt(overlay, 9)).toEqual({ Middle: "a", BombsiteA: "b" });
+    expect(zoneOwnersAt(overlay, 10)).toEqual({ Middle: "b" });
+    expect(zoneOwnersAt(overlay, 12.5)).toEqual({ Middle: "b" });
+  });
+
+  it("draws nothing before the freeze end or without data", () => {
+    expect(zoneOwnersAt(overlay, -0.5)).toEqual({});
+    expect(zoneOwnersAt(null, 5)).toEqual({});
+    expect(zoneOwnersAt({ ...overlay, buckets: [] }, 5)).toEqual({});
   });
 });
 

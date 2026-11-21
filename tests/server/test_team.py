@@ -13,6 +13,7 @@ import pytest
 
 from iaserver.analysis.team import (
     COMMIT_UNITS, _commit_seconds, _control, _first_contact, _zones_from_events, zone_at,
+    zone_owners,
 )
 
 
@@ -51,6 +52,30 @@ def test_control_counts_a_sustained_loss_and_ignores_a_skirmish():
     timeline, losses = _control(tracks(rows), freeze_end=0, tickrate=64, team="a")
     assert losses == {"X": 10}
     assert timeline == [{"zone": "X", "second": 10}]
+
+
+def test_zone_owners_are_5s_buckets_for_both_teams():
+    # §C overlay: the same bucket rule as §D1, but without the loss logic and for both teams
+    rows = {
+        0: [("a", "X", 0, 0), ("b", "Y", 0, 0)],
+        320: [("a", "X", 0, 0), ("b", "Y", 0, 0)],
+        640: [("a", "X", 0, 0), ("a", "Y", 0, 0)],
+        960: [("b", "X", 0, 0), ("b", "Y", 0, 0)],
+    }
+    out = zone_owners(tracks(rows), freeze_end=0, tickrate=64)
+    assert [bucket["second"] for bucket in out] == [0, 5, 10, 15]
+    assert out[0]["owners"] == {"X": "a", "Y": "b"}
+    assert out[2]["owners"] == {"X": "a", "Y": "a"}
+    assert out[3]["owners"] == {"X": "b", "Y": "b"}
+
+
+def test_zone_owners_leave_a_tie_out_and_ignore_pre_freeze():
+    rows = {
+        -64: [("a", "X", 0, 0)],                    # before freeze end: not a bucket
+        0: [("a", "X", 0, 0), ("b", "X", 0, 0)],    # tie: no state at all
+    }
+    out = zone_owners(tracks(rows), freeze_end=0, tickrate=64)
+    assert out == [{"second": 0, "owners": {}}]
 
 
 def test_first_contact_uses_the_attacker_position_when_the_enemy_pushes():

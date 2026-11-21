@@ -7,7 +7,7 @@ import { api, ApiError } from "@/lib/api";
 import { API_URL } from "@/lib/env";
 import {
   clock, firstTick, interpolate, interpolateAngle, lastTick, pixelsPerUnit, sampleAt, secondsAt,
-  secondsFromTick, tickFromSeconds, toPixels, weaponLabel, weaponName,
+  secondsFromTick, tickFromSeconds, toPixels, weaponLabel, weaponName, zoneOwnersAt,
 } from "@/lib/replay";
 import type { ReplayResponse, Round } from "@/lib/types";
 import { useQueryParam } from "@/lib/use-query";
@@ -143,6 +143,7 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
   const [playing, setPlaying] = useState(startSeconds === null);
   const [speed, setSpeed] = useState<(typeof SPEEDS)[number]>(1);
   const [follow, setFollow] = useState<string | null>(null);
+  const [showZones, setShowZones] = useState(true);
   const [size, setSize] = useState(640);
   const boxRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -270,6 +271,32 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
     const at = (x: number, y: number) => toPixels(plan, { x, y }, pixels);
     const unit = pixelsPerUnit(plan, pixels);
     const tNow = tick;
+
+    // §C zone overlay: which team held each callout in the current 5 s bucket
+    if (showZones && payload.zones) {
+      const owners = zoneOwnersAt(payload.zones, secondsAt(payload.round, tNow, tickrate));
+      const radius = Math.max(14, unit * 520);
+      ctx.font = "9px ui-monospace, monospace";
+      ctx.textAlign = "center";
+      for (const zone of payload.zones.zones) {
+        const owner = owners[zone.name];
+        if (!owner) continue;
+        const rgb = owner === "a" ? "111, 156, 255" : "255, 154, 77";
+        const p = at(zone.x, zone.y);
+        ctx.fillStyle = `rgba(${rgb}, 0.10)`;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = `rgba(${rgb}, 0.45)`;
+        ctx.setLineDash([5, 5]);
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = `rgba(${rgb}, 0.9)`;
+        ctx.fillText(zone.name, p.x, p.y + radius + 11);
+      }
+      ctx.textAlign = "start";
+    }
 
     // fire: the real damage positions inside the burn
     for (const fire of payload.fires) {
@@ -418,7 +445,7 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
       aliveHits.push({ label: player.label, x: p.x, y: p.y });
     }
     hits.current = aliveHits;
-  }, [data, follow, size, tick, tickrate]);
+  }, [data, follow, showZones, size, tick, tickrate]);
 
   useEffect(() => {
     drawRef.current = draw;
@@ -482,6 +509,11 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
                 </button>
               ))}
             </div>
+            <button type="button" onClick={() => setShowZones((value) => !value)}
+              aria-pressed={showZones}
+              className={`btn-line !px-2.5 !py-1.5 text-[12px] ${showZones ? "!border-line-strong !text-ink" : "!text-dim"}`}>
+              Zones
+            </button>
           </div>
         </div>
 
@@ -561,6 +593,14 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
           space play/pause · ← → {STEP_SECONDS} s · click a player to follow · utility and throw lines
           are our own reconstruction from the demo, not the game&apos;s overlay.
         </p>
+        {showZones ? (
+          <p className="mt-1 max-w-[760px] text-[11px] text-dim">
+            Zone control in 5 s buckets:{" "}
+            <span style={{ color: CT }}>Team A</span> and{" "}
+            <span style={{ color: T }}>Team B</span> — a callout belongs to the team with more alive
+            players in it; a tie is left blank.
+          </p>
+        ) : null}
       </div>
 
       <aside className="min-w-0">

@@ -246,6 +246,13 @@ export type ReplayPop = { tick: number; kind: "flash" | "he"; x: number; y: numb
 export type ReplayThrow = { kind: string; from: [number, number]; to: [number, number]; tick: number; approx: boolean };
 export type ReplayBlind = { tick: number; end: number; victim: string | null; thrower: string | null };
 
+/** §C zone overlay: callouts and which team held each one in every 5 s bucket. */
+export type ReplayZoneControl = {
+  bucket_s: number;
+  zones: { name: string; x: number; y: number }[];
+  buckets: { second: number; owners: Record<string, "a" | "b"> }[];
+};
+
 export type ReplayResponse = {
   round: ReplayRoundInfo;
   map: MapPlan | null;
@@ -260,6 +267,7 @@ export type ReplayResponse = {
   pops: ReplayPop[];
   throws: ReplayThrow[];
   blinds: ReplayBlind[];
+  zones: ReplayZoneControl | null;
 };
 
 /** One round a team-analysis item points at (the page opens the replay at `second`). */
