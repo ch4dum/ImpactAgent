@@ -90,7 +90,12 @@ def _value_of(player: dict, key: str):
 
 
 def _pool_values(data, player: dict) -> list[float]:
-    """Every value the model may legitimately cite for this player / match."""
+    """Every value the model may legitimately cite for this player / match.
+
+    Includes the per-death facts and the untraded aggregate from `MatchData.deaths`: the coach
+    is told to cite the death behind a claim, so those numbers are real data too (not only the
+    scoreboard / metric jsonb).
+    """
     values: list[float] = []
     for key in SCOREBOARD_KEYS:
         value = player.get(key)
@@ -103,6 +108,24 @@ def _pool_values(data, player: dict) -> list[float]:
         value = data.match.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             values.append(float(value))
+    label = player.get("label")
+    deaths = [d for d in (data.deaths or []) if d.get("label") == label]
+    if deaths:
+        from iaserver.coach.deaths import traded_state
+
+        values.append(float(len(deaths)))
+        untraded = [d for d in deaths
+                    if traded_state(d) is False and d.get("delta_wp") is not None]
+        if untraded:
+            values.append(float(len(untraded)))
+            values.append(abs(sum(float(d["delta_wp"]) for d in untraded)) * 100)
+        for death in deaths:
+            if death.get("time_s") is not None:
+                values.append(float(death["time_s"]))
+            if death.get("delta_wp") is not None:
+                values.append(abs(float(death["delta_wp"])) * 100)
+            if death.get("nearest_distance") is not None:
+                values.append(float(death["nearest_distance"]) * 0.01905)
     return values
 
 

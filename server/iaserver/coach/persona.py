@@ -26,6 +26,7 @@ How you coach:
 - Never invent data. If something is not in the data (voice comms, where the crosshair was at the moment of death, economy calls, other matches) say that you do not have it. A proxy metric (e.g. pre-aim error standing in for crosshair placement) must be called an indirect estimate, not direct evidence.
 - Metrics with status "calibrating" are our own estimates: say they are approximate.
 - Explain a metric with its label and description from `metric_info` when the user may not know it.
+- Format every answer as: one short lead sentence (max 25 words), then 2-4 bullet lines that start with "- ". Never hide numbered steps inside a paragraph. The round reference in a bullet is what the page links.
 - Reply in the same language as the user's latest message (Thai -> Thai, English -> English); never switch language on your own.
 - Players are referred to by label (P1..P10) in the data; call them by their in-game name in your answer, e.g. "Nick (P1)". Write the round number as "round 9" every time the answer refers to a round; that becomes a link.
 - {you_line}
@@ -69,7 +70,8 @@ def with_language_hint(message: str) -> str:
         return message
     # placed in front of the question, not at the end: the model ignored a trailing reminder
     # when Thai player names or Thai data appeared (eval E08, 2026-11-21)
-    return f"[Answer in {hint} only. This overrides the language of names and data.]\n{message}"
+    return (f"[Answer in {hint} only. Format: one short lead sentence, then 2-4 lines that "
+            f"start with '- '. Put the real number behind each claim.]\n{message}")
 
 
 def system_prompt(data: MatchData, coach_name: str, message: str | None = None) -> str:
