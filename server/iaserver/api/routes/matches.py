@@ -490,7 +490,13 @@ def get_kills(match_id: str, db=Depends(get_db), reader: ParquetReader = Depends
 
 @router.get("/matches/{match_id}/rating-breakdown")
 def rating_breakdown(match_id: str, steam_id: str, db=Depends(get_db),
-                     reader: ParquetReader = Depends(get_reader)) -> dict:
+                     reader: ParquetReader = Depends(get_reader),
+                     by_round: bool = Query(default=False)) -> dict:
+    """One player's Impact: the total, the parts by category, optionally the per-round bars.
+
+    `delta` in rating_events is a fraction of the round's win probability; the API returns it as
+    is (the web shows `×100` pp), matching `/wp` and the coach.
+    """
     match = _match_or_404(db, parse_uuid(match_id, "match_id"))
     player = db.execute("select redacted from match_players where match_id = %s and steam_id = %s",
                         (match["match_id"], steam_id)).fetchone()
@@ -506,8 +512,19 @@ def rating_breakdown(match_id: str, steam_id: str, db=Depends(get_db),
     df = df[df["steam_id"].astype(str) == str(steam_id)]
     per_part = (df.groupby(["part", "category"])["delta"].agg(["sum", "count"])
                 .reset_index().to_dict(orient="records"))
-    return {"steam_id": steam_id, "parts": per_part,
-            "total": float(df["delta"].sum()) if len(df) else 0.0}
+    out = {"steam_id": steam_id, "parts": per_part,
+           "total": float(df["delta"].sum()) if len(df) else 0.0}
+    if by_round and len(df):
+        rounds = []
+        for round_no, group in df.groupby("round_no"):
+            parts: dict[str, float] = {}
+            for row in group.itertuples(index=False):
+                parts[str(row.category)] = parts.get(str(row.category), 0.0) + float(row.delta)
+            rounds.append({"round_no": int(round_no), "total": float(group["delta"].sum()),
+                           "parts": [{"category": key, "sum": value}
+                                     for key, value in sorted(parts.items())]})
+        out["rounds"] = sorted(rounds, key=lambda item: item["round_no"])
+    return out
 
 
 @router.delete("/matches/{match_id}")

@@ -141,6 +141,27 @@ def test_team_endpoint_needs_a_replay(app_env, pg, bundle_dir):
 
 
 @pytest.mark.integration
+def test_rating_breakdown_can_return_the_round_bars(app_env, pg, bundle_dir):
+    from .apibase import seed_match
+
+    payload, match_id = seed_match(pg, bundle_dir)
+    player = next(p for p in payload["players"] if p.get("kills"))
+    steam_id = str(player["steam_id"])
+    try:
+        body = app_env.client.get(
+            f"/matches/{match_id}/rating-breakdown?steam_id={steam_id}&by_round=true").json()
+        assert body["parts"] and body["rounds"]
+        assert body["total"] == pytest.approx(sum(row["total"] for row in body["rounds"]), abs=1e-6)
+        assert [row["round_no"] for row in body["rounds"]] == sorted(
+            row["round_no"] for row in body["rounds"])
+        assert all(abs(row["total"]) < 1.0 for row in body["rounds"])   # a fraction of the round
+        assert "rounds" not in app_env.client.get(
+            f"/matches/{match_id}/rating-breakdown?steam_id={steam_id}").json()
+    finally:
+        pg.execute("delete from matches where match_id = %s", (match_id,))
+
+
+@pytest.mark.integration
 def test_match_data_carries_the_team_analysis_for_the_coach(bundle_dir):
     """The coach's §E tools read the same analysis the Team tab shows (one build per request)."""
     from iaserver.coach import tools

@@ -6,6 +6,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useAuth } from "@/components/auth-provider";
 import { CoachPanel } from "@/components/coach/coach-panel";
+import { DetailsView } from "@/components/match/details-view";
+import { ImpactView } from "@/components/match/impact-view";
 import { PlayerStats } from "@/components/match/player-stats";
 import { ReplayView } from "@/components/match/replay-view";
 import { RoundBand, type BandRound } from "@/components/match/round-band";
@@ -36,6 +38,8 @@ export const MATCH_TABS = [
   { id: "overview", label: "Overview" },
   { id: "replay", label: "Replay" },
   { id: "team", label: "Team" },
+  { id: "details", label: "Details" },
+  { id: "impact", label: "Impact" },
 ] as const;
 type TabId = (typeof MATCH_TABS)[number]["id"];
 
@@ -78,7 +82,8 @@ export function MatchView({ matchId }: Props) {
   const [roundsByPlayer, setRoundsByPlayer] = useState<Record<string, PlayerRound[]>>({});
   const detailRef = useRef<HTMLDivElement>(null);
   const [tabParam, setTabParam] = useQueryParam("tab", { push: true });
-  const tab: TabId = tabParam === "replay" ? "replay" : tabParam === "team" ? "team" : "overview";
+  const tab: TabId = MATCH_TABS.some((item) => item.id === tabParam)
+    ? (tabParam as TabId) : "overview";
 
   useEffect(() => {
     let cancelled = false;
@@ -330,6 +335,12 @@ export function MatchView({ matchId }: Props) {
               tickrate={match.tickrate} />
           ) : tab === "team" ? (
             <TeamView matchId={match.match_id} map={match.map} onReplay={openReplay} />
+          ) : tab === "details" ? (
+            <DetailsView rows={rows} registry={registry}
+              winner={match.winner as "a" | "b" | "draw"} onSelect={setSelectedPlayer} />
+          ) : tab === "impact" ? (
+            <ImpactView matchId={match.match_id} rows={rows} rounds={rounds}
+              roundsPlayed={match.rounds_played} onReplay={openReplay} />
           ) : (
             <>
               <section>

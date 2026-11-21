@@ -178,7 +178,18 @@ export type FindingsResponse = {
 
 export type RatingPart = { part: string; category: string; sum: number; count: number };
 
-export type RatingBreakdown = { steam_id: string; parts: RatingPart[]; total: number };
+export type RatingRound = {
+  round_no: number;
+  total: number;
+  parts: { category: string; sum: number }[];
+};
+
+export type RatingBreakdown = {
+  steam_id: string;
+  parts: RatingPart[];
+  total: number;
+  rounds?: RatingRound[];
+};
 export type ChatHistoryItem = { role: "user" | "assistant"; text: string };
 
 /** Our own top-down map drawing (scripts/build_radar.py, served at `/maps/{map}`). */

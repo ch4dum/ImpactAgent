@@ -1,0 +1,193 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+
+import { api } from "@/lib/api";
+import type { PlayerRow } from "@/lib/match";
+import type { RatingBreakdown, Round } from "@/lib/types";
+
+type Props = {
+  matchId: string;
+  rows: PlayerRow[];
+  rounds: Round[];
+  roundsPlayed: number;
+  onReplay: (roundNo: number, seconds?: number) => void;
+};
+
+const CATEGORY_LABEL: Record<string, string> = {
+  kill: "Kills", death: "Deaths", damage: "Damage", trade: "Trades", assist: "Assists",
+  opening: "Opening", opening_duel: "Opening duels", mid_round_kd: "Mid-round fights",
+  damage_assist: "Damage & assists", traded: "Trades", retake: "Retakes", rotate: "Rotations",
+  afterplant: "After plant", clutch: "Clutches", clutches: "Clutches", plant: "Plant",
+  explode: "Explode", defuse: "Defuse", time: "Time", disconnect: "Disconnect", other: "Other",
+};
+
+function pp(fraction: number | null | undefined, digits = 1): string {
+  if (fraction === null || fraction === undefined || Number.isNaN(fraction)) return "–";
+  const value = fraction * 100;
+  return `${value > 0 ? "+" : ""}${value.toFixed(digits)}`;
+}
+
+/** Impact (§B5): the player's credit, its categories, and one bar per round that opens the replay. */
+export function ImpactView({ matchId, rows, rounds, roundsPlayed, onReplay }: Props) {
+  const [selected, setSelected] = useState<string | null>(null);
+  const [data, setData] = useState<RatingBreakdown | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const activeRow = useMemo(
+    () => rows.find((row) => row.key === selected) ?? rows.find((row) => row.player.steam_id) ?? rows[0] ?? null,
+    [rows, selected],
+  );
+  const steamId = activeRow?.player.steam_id ?? null;
+
+  useEffect(() => {
+    if (!steamId) return;
+    let cancelled = false;
+    api<RatingBreakdown>(`/matches/${matchId}/rating-breakdown?steam_id=${steamId}&by_round=true`)
+      .then((body) => {
+        if (!cancelled) setData(body);
+      })
+      .catch(() => {
+        if (!cancelled) setError("This player's impact is not stored for this match (or they are hidden).");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [matchId, steamId]);
+
+  if (!activeRow) {
+    return <p className="border-t border-line py-6 text-[13px] text-muted">No players in this match.</p>;
+  }
+  if (error) {
+    return (
+      <div>
+        <p className="border-t border-line py-6 text-[13px] text-muted">{error}</p>
+        <button type="button" className="btn-line text-[12px]" onClick={() => setSelected(null)}>
+          Try the first player
+        </button>
+      </div>
+    );
+  }
+  // the panel is keyed by the player's id: a request for another player must not show stale bars
+  if (!data || data.steam_id !== steamId) {
+    return <div className="mt-4 h-64 animate-pulse bg-white/[0.03]" />;
+  }
+
+  // `rating_events.delta` is a fraction of the round's win probability (credit.py); pp() is the
+  // only place that turns it into percentage points, so never pre-multiply here
+  const perRound = roundsPlayed ? data.total / roundsPlayed : 0;
+  const byCategory = new Map<string, number>();
+  for (const part of data.parts) {
+    byCategory.set(part.category, (byCategory.get(part.category) ?? 0) + part.sum);
+  }
+  const categories = [...byCategory.entries()].sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+  const maxCategory = Math.max(0.0001, ...categories.map(([, sum]) => Math.abs(sum)));
+  const roundRows = data.rounds ?? [];
+  const maxRound = Math.max(0.0001, ...roundRows.map((row) => Math.abs(row.total)));
+  const sideOf = (roundNo: number): "CT" | "T" | null => {
+    const round = rounds.find((item) => item.round_no === roundNo);
+    if (!round?.ct_team) return null;
+    return round.ct_team === activeRow.player.team ? "CT" : "T";
+  };
+
+  return (
+    <div>
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-3">
+        <div>
+          <h2 className="display text-[26px] text-ink sm:text-[30px]">Impact</h2>
+          <p className="mt-1 text-[11px] text-dim">
+            win-probability points this player added, from the replay events (not a formula on stats)
+          </p>
+        </div>
+        <label className="flex items-center gap-2 text-[12px] text-dim">
+          Player
+          <select value={activeRow.key}
+            onChange={(event) => setSelected(event.target.value)}
+            className="h-8 border border-line bg-transparent px-2 text-[12px] text-ink outline-none">
+            {rows.map((row) => (
+              <option key={row.key} value={row.key} className="bg-paper">
+                {row.player.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      <div className="mt-4 flex flex-wrap items-end gap-x-10 gap-y-3">
+        <div>
+          <p className="text-[11px] text-dim">Impact / round</p>
+          <p className="num text-[34px] leading-none text-ink">{pp(perRound, 2).replace("+", "")}</p>
+        </div>
+        <div>
+          <p className="text-[11px] text-dim">Total this match</p>
+          <p className={`num text-[22px] leading-none ${data.total >= 0 ? "text-good" : "text-bad"}`}>{pp(data.total)}</p>
+        </div>
+        <div>
+          <p className="text-[11px] text-dim">Rounds</p>
+          <p className="num text-[22px] leading-none text-ink">{roundsPlayed}</p>
+        </div>
+      </div>
+
+      <section className="mt-6">
+        <h3 className="text-[13px] text-ink">Where it came from</h3>
+        <ul className="mt-2 space-y-1.5">
+          {categories.map(([category, sum]) => (
+            <li key={category} className="grid grid-cols-[90px_minmax(0,1fr)_64px] items-center gap-3 text-[11px]">
+              <span className="text-muted">{CATEGORY_LABEL[category] ?? category}</span>
+              <span className="flex h-2 items-center">
+                <span className="h-2 bg-white/[0.06]" style={{ width: "100%" }}>
+                  <span className="block h-full"
+                    style={{
+                      width: `${(Math.abs(sum) / maxCategory) * 100}%`,
+                      background: sum >= 0 ? "var(--color-good)" : "var(--color-bad)",
+                      marginLeft: sum >= 0 ? 0 : "auto",
+                    }} />
+                </span>
+              </span>
+              <span className={`num text-right ${sum >= 0 ? "text-good" : "text-bad"}`}>{pp(sum)}</span>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section className="mt-6">
+        <h3 className="text-[13px] text-ink">Round by round</h3>
+        {roundRows.length === 0 ? (
+          <p className="mt-2 text-[12px] text-muted">No rating events for this player.</p>
+        ) : (
+          <>
+            <div className="mt-2 flex h-32 items-center gap-1 overflow-x-auto">
+              {roundRows.map((row) => {
+                const side = sideOf(row.round_no);
+                const height = Math.max(3, (Math.abs(row.total) / maxRound) * 100);
+                const positive = row.total >= 0;
+                return (
+                  <button key={row.round_no} type="button"
+                    onClick={() => onReplay(row.round_no)}
+                    title={`Round ${row.round_no} · ${pp(row.total)} pp · ${side ?? ""} · open in the replay`}
+                    className="group relative flex h-full w-6 shrink-0 flex-col justify-center"
+                    aria-label={`Round ${row.round_no}, ${pp(row.total)} points, watch in replay`}>
+                    <span className="w-full" style={{
+                      height: `${height / 2}%`,
+                      marginBottom: positive ? "50%" : 0,
+                      marginTop: positive ? 0 : "50%",
+                      background: positive ? "var(--color-good)" : "var(--color-bad)",
+                      opacity: 0.85,
+                    }} />
+                    <span className={`num absolute -bottom-4 left-1/2 -translate-x-1/2 text-[9px] ${
+                      side === "CT" ? "text-ct" : side === "T" ? "text-terror" : "text-dim"}`}>
+                      {row.round_no}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-5 text-[10px] text-dim">
+              click a bar to open that round in the 2D replay · green adds win probability, red takes it
+            </p>
+          </>
+        )}
+      </section>
+    </div>
+  );
+}
