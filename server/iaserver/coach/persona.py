@@ -70,8 +70,9 @@ def with_language_hint(message: str) -> str:
         return message
     # placed in front of the question, not at the end: the model ignored a trailing reminder
     # when Thai player names or Thai data appeared (eval E08, 2026-11-21)
-    return (f"[Answer in {hint} only. Format: one short lead sentence, then 2-4 lines that "
-            f"start with '- '. Put the real number behind each claim.]\n{message}")
+    return (f"[Answer in {hint} only. This overrides the language of names and data. "
+            f"Format: one short lead sentence, then 2-4 lines that start with '- '. "
+            f"Put the real number behind each claim.]\n{message}")
 
 
 def system_prompt(data: MatchData, coach_name: str, message: str | None = None) -> str:

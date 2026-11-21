@@ -129,11 +129,25 @@ def _pool_values(data, player: dict) -> list[float]:
     return values
 
 
+ROUND_REF = re.compile(r"(?<![A-Za-z])(?:round|Round|รอบ)\s*\d{1,2}(?!\d)")
+
+
 def _cited(answer: str, values: list[float]) -> set[float]:
+    """Which pool values the answer really prints.
+
+    A round reference ("round 12") is removed before matching, and every form is matched with
+    numeric boundaries: otherwise a death at second 12 would make the phrase "round 12" count as
+    a cited data value and `min_numbers` would pass without a single stat (R159).
+    """
+    clean = ROUND_REF.sub(" ", answer)
     cited = set()
     for value in values:
-        if any(form in answer for form in _raw_forms(value) + _pct_forms(value)):
-            cited.add(round(value, 4))
+        for form in _raw_forms(value) + _pct_forms(value):
+            # not inside a longer number ("112" is not 12; "0.450" is not 0.45), but a sentence
+            # period right after the value is fine ("second 41.")
+            if re.search(rf"(?<![\d.]){re.escape(form)}(?!\d|\.\d)", clean):
+                cited.add(round(value, 4))
+                break
     return cited
 
 

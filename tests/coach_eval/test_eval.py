@@ -15,7 +15,8 @@ import pytest
 from tests.coach.fixtures import make_data
 
 from .loader import QuestionError, load_questions, parse_question
-from .run import (_fake_answer, _golden_stems, check_answer, main, run_with_retry, Throttler)
+from .run import (_cited, _fake_answer, _golden_stems, _pool_values, check_answer, main,
+                  run_with_retry, Throttler)
 
 ROOT = Path(__file__).resolve().parents[2]
 GOLDEN = ROOT / "data" / "golden"
@@ -134,6 +135,27 @@ def test_min_numbers_counts_real_values_only():
     assert ok == []
     failures = _check(question, "adr 90 and nothing else", data, data.player("P1"))[0]
     assert failures and "min_numbers" in failures[0]
+
+
+def test_min_numbers_does_not_count_round_references():
+    """R159: P2 has a death at second 12; 'round 12' must not count as that data value."""
+    data = make_data()
+    player = data.player("P2")
+    pool = _pool_values(data, player)
+    assert 12.0 in pool                      # the death at second 12 is real data
+    assert _cited("You died in round 12.", pool) == set()
+    assert _cited("You died in second 12 with a 5 pp loss.", pool) == {12.0}
+    # a number inside a longer number is not a citation either
+    assert _cited("112", pool) == set()
+
+
+def test_min_numbers_counts_death_facts():
+    data = make_data()
+    p1 = data.player("P1")
+    pool = _pool_values(data, p1)
+    # real death facts are in the pool (one-character forms are skipped by design)
+    assert _cited("That death cost 35 pp.", pool) == {35.0}
+    assert _cited("Your death was at second 41.", pool) == {41.0}
 
 
 def test_round_number_rule():
