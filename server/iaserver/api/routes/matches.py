@@ -7,6 +7,7 @@ import logging
 import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from iaserver.analysis.replay_view import label_map
 from iaserver.api.deps import current_user, get_db, get_reader, optional_user, parse_uuid
 from iaserver.core.parquet import ParquetError, ParquetReader
 
@@ -293,6 +294,69 @@ def get_replay_round(match_id: str, round_no: int, db=Depends(get_db),
                        players=players, label_of=label_of,
                        tickrate=float(match.get("tickrate") or 64), bomb=data.get("bomb"),
                        plan=plan, **_event_tables(reader, match, arts))
+
+
+@router.get("/matches/{match_id}/team")
+def get_team(match_id: str, team: str | None = Query(default=None, pattern="^[ab]$"),
+             db=Depends(get_db), reader: ParquetReader = Depends(get_reader),
+             user: dict | None = Depends(optional_user)) -> dict:
+    """Team analysis (next-phase §D1–D3): zone control, entries, commitment after contact.
+
+    `team` defaults to the signed-in player's team, else the uploader's team, else the loser.
+    """
+    from iaserver.analysis.team import build_team_analysis
+
+    match = _match_or_404(db, parse_uuid(match_id, "match_id"))
+    arts = _artifacts(db, match)
+    replay = arts.get("replay")
+    if not replay or reader is None:
+        raise HTTPException(status_code=404, detail="the replay is not stored for this match")
+    try:
+        data = reader.read_replay(match["dem_sha256"], replay["r2_prefix"])
+    except (ParquetError, ValueError, KeyError) as exc:
+        raise HTTPException(status_code=502, detail=f"cannot read the replay: {exc}") from exc
+    rows = [dict(p) for p in db.execute(
+        """select steam_id, name, team, kills, redacted from match_players
+            where match_id = %s order by kills desc nulls last""",
+        (match["match_id"],)).fetchall()]
+    label_of = label_map(rows, _pseudonyms(db, rows))
+    rounds = _rounds_payload(db, match, reader)
+    events = _event_tables(reader, match, arts)
+    chosen = team or _team_for(db, match, rows, user)
+    result = build_team_analysis(replay=data, rounds=rounds, players=rows, label_of=label_of,
+                                 team=chosen, round_ticks=None, kills=events.get("kills"),
+                                 damages=events.get("damages"))
+    your_team = _player_team(db, match, user)
+    result["you"] = bool(your_team and your_team == chosen)
+    result["your_team"] = your_team
+    return result
+
+
+def _player_team(db: psycopg.Connection, match: dict, user: dict | None) -> str | None:
+    if not user or not user.get("steam_id"):
+        return None
+    row = db.execute("select team from match_players where match_id = %s and steam_id = %s",
+                     (match["match_id"], user["steam_id"])).fetchone()
+    return None if row is None else str(row["team"])
+
+
+def _team_for(db: psycopg.Connection, match: dict, rows: list[dict], user: dict | None) -> str:
+    """The signed-in player's team, else the uploader's team, else the side that lost."""
+    mine = _player_team(db, match, user)
+    if mine:
+        return mine
+    row = db.execute(
+        """select mp.team from user_matches um
+             join profiles p on p.user_id = um.user_id
+             join match_players mp on mp.match_id = um.match_id and mp.steam_id = p.steam_id
+            where um.match_id = %s and um.relation = 'uploader'
+            limit 1""", (match["match_id"],)).fetchone()
+    if row is not None:
+        return str(row["team"])
+    winner = str(match.get("winner") or "")
+    if winner in ("a", "b"):
+        return "b" if winner == "a" else "a"
+    return str(rows[0]["team"]) if rows else "a"
 
 
 @router.get("/matches/{match_id}/findings")

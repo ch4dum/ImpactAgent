@@ -415,7 +415,6 @@ class Worker:
             if not names and target.get("name") and steam_ids:
                 names = {steam_ids[0]: target["name"]}
             redact_bundle(bundle_dir, steam_ids, salt, names)
-            self._register_pseudonyms(steam_ids, salt)
             self._stage(hb, f"storing {dem_sha[:8]}")
             uploaded = self.store.upload_bundle(bundle_dir, dem_sha)
             redacted_targets.append({
@@ -423,6 +422,7 @@ class Worker:
                 "artifacts": rows.artifact_rows(uploaded["manifest"]["layers"]),
                 "dropped_derived_versions": sorted(set(dropped)),
             })
+        self._register_pseudonyms(steam_ids, salt)      # one round trip for every target
         return self._finish(job, {
             "steam_ids": steam_ids, "match_ids": match_ids, "targets": redacted_targets,
         })["status"]

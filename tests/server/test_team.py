@@ -1,0 +1,156 @@
+"""Team analysis (next-phase §D1–D3, server/iaserver/analysis/team.py).
+
+The pure parts are tested on hand-made frames (zone map, control buckets, first contact, commit
+threshold); the endpoint is tested through the local bundle fixture.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pandas as pd
+import pytest
+
+from iaserver.analysis.team import (
+    COMMIT_UNITS, _commit_seconds, _control, _first_contact, _zones_from_events, zone_at,
+)
+
+
+def tracks(rows: dict[int, list[tuple[str, str, float, float]]]) -> dict[int, dict]:
+    """[(tick, [(team, zone, x, y), ...])] -> {tick: {label: (team, zone, x, y)}}."""
+    return {tick: {f"p{i}": value for i, value in enumerate(values)}
+            for tick, values in rows.items()}
+
+
+def test_zone_map_is_learned_from_the_event_places():
+    kills = pd.DataFrame([
+        {"attacker_x": 0.0, "attacker_y": 0.0, "attacker_place": "Middle",
+         "victim_x": 200.0, "victim_y": 0.0, "victim_place": "Middle"},
+        {"attacker_x": -100.0, "attacker_y": 100.0, "attacker_place": "Middle",
+         "victim_x": 5000.0, "victim_y": 5000.0, "victim_place": "Palace"},
+        {"attacker_x": 5000.0, "attacker_y": 5000.0, "attacker_place": "Palace",
+         "victim_x": None, "victim_y": None, "victim_place": None},
+    ])
+    zones = _zones_from_events(kills, None)
+    assert set(zones) == {"Middle", "Palace"}
+    assert zones["Middle"]["x"] == pytest.approx(33.3, abs=0.2)
+    assert zone_at(zones, 0.0, 0.0) == "Middle"
+    assert zone_at(zones, 4950.0, 4950.0) == "Palace"
+    assert zone_at(zones, 20_000.0, 0.0) is None       # further than ZONE_MAX_UNITS: unnamed
+
+
+def test_control_counts_a_sustained_loss_and_ignores_a_skirmish():
+    # 5 s buckets: a owns X in 0/5; b takes it at 10 and keeps it at 15 -> one loss at 10 s
+    # a owns Y, b flips it at 5 but a takes it back at 10 -> a skirmish, no loss
+    rows = {
+        0: [("a", "X", 0, 0), ("a", "Y", 0, 0)],
+        320: [("a", "X", 0, 0), ("a", "Y", 0, 0)],
+        640: [("b", "X", 0, 0), ("b", "Y", 0, 0)],
+        960: [("b", "X", 0, 0), ("a", "Y", 0, 0)],
+    }
+    timeline, losses = _control(tracks(rows), freeze_end=0, tickrate=64, team="a")
+    assert losses == {"X": 10}
+    assert timeline == [{"zone": "X", "second": 10}]
+
+
+def test_first_contact_uses_the_attacker_position_when_the_enemy_pushes():
+    damages = pd.DataFrame([
+        {"round_no": 1, "tick": 1000, "attacker_side": "CT", "victim_side": "T",
+         "is_team": False, "attacker_x": 100.0, "attacker_y": 200.0, "attacker_place": "BombsiteB",
+         "victim_x": 110.0, "victim_y": 210.0, "victim_place": "BombsiteB"},
+        {"round_no": 1, "tick": 900, "attacker_side": "T", "victim_side": "CT",
+         "is_team": False, "attacker_x": -50.0, "attacker_y": 0.0, "attacker_place": "Middle",
+         "victim_x": 0.0, "victim_y": 0.0, "victim_place": "Middle"},
+        {"round_no": 1, "tick": 800, "attacker_side": "CT", "victim_side": "CT",
+         "is_team": True, "attacker_x": 0.0, "attacker_y": 0.0, "attacker_place": "Middle",
+         "victim_x": 0.0, "victim_y": 0.0, "victim_place": "Middle"},
+    ])
+    contact = _first_contact(1, None, damages, freeze_end=0, tickrate=64, our_side="CT",
+                             zones={})
+    assert contact is not None
+    assert contact["tick"] == 900                  # the earliest enemy-to-enemy damage
+    assert contact["zone"] == "Middle"             # the attacker's place: they came from mid
+    assert contact["x"] == -50.0                   # the attacker's position, not the victim's
+    assert contact["enemy_attacked"] is True
+
+
+def test_commit_seconds_needs_three_players_to_move():
+    start = 1000
+    rows: dict[int, list[tuple[str, str, float, float]]] = {}
+    for i, tick in enumerate((start, start + 320, start + 640)):
+        moved = i >= 1
+        rows[tick] = [("a", "Middle", 0 + (COMMIT_UNITS if moved else 0), 0),
+                      ("a", "Middle", 100 + (COMMIT_UNITS if moved else 0), 0),
+                      ("a", "Middle", 200 + (COMMIT_UNITS if moved else 0), 0),
+                      ("a", "Middle", 300, 0),
+                      ("b", "Middle", 10, 10)]
+    result = _commit_seconds(tracks(rows), start, "a")
+    assert result == 320                            # the first sample where three moved 13 m
+    assert _commit_seconds(tracks(rows), start, "b") is None   # only one player on b
+
+
+# --------------------------------------------------------------------------- endpoint
+@pytest.mark.integration
+def test_team_endpoint_analyses_the_losing_team_by_default(app_env, pg, bundle_dir):
+    from .apibase import seed_match
+
+    payload, match_id = seed_match(pg, bundle_dir)
+    try:
+        response = app_env.client.get(f"/matches/{match_id}/team")
+        assert response.status_code == 200
+        body = response.json()
+        # the seeded user is not a player and has no uploader relation: the loser is analysed
+        assert body["team"] in ("a", "b")
+        assert body["you"] is False and body["your_team"] is None
+        assert body["zones"] and all({"name", "x", "y"} <= set(zone) for zone in body["zones"])
+        assert body["deaths"]
+        for item in body["items"]:
+            assert item["sentence"] and item["value"]
+            for round_ref in item["rounds"]:
+                assert 1 <= round_ref["round_no"] <= payload["match"]["rounds_played"]
+                assert round_ref["second"] is None or round_ref["second"] >= 0
+        for loss in body["zone_losses"]:
+            assert loss["zone"] and loss["second"] >= 0
+        text = response.text
+        for player in payload["players"]:
+            assert str(player["steam_id"]) not in text
+        other = app_env.client.get(f"/matches/{match_id}/team?team=a").json()
+        assert other["team"] == "a"
+        assert app_env.client.get(f"/matches/{match_id}/team?team=x").status_code == 422
+    finally:
+        pg.execute("delete from matches where match_id = %s", (match_id,))
+
+
+@pytest.mark.integration
+def test_team_endpoint_needs_a_replay(app_env, pg, bundle_dir):
+    from .apibase import seed_match
+
+    payload, match_id = seed_match(pg, bundle_dir)
+    try:
+        pg.execute("delete from match_artifacts where match_id = %s and layer = 'replay'",
+                   (match_id,))
+        response = app_env.client.get(f"/matches/{match_id}/team")
+        assert response.status_code == 404
+        assert "replay" in response.json()["detail"]
+    finally:
+        pg.execute("delete from matches where match_id = %s", (match_id,))
+
+
+@pytest.mark.integration
+def test_team_endpoint_uses_the_readers_team(app_env, pg, bundle_dir):
+    from . import dbutil
+    from .apibase import STEAM, login, seed_match, user_row
+
+    payload, match_id = seed_match(pg, bundle_dir)
+    player = next(p for p in payload["players"] if p["team"] == "a")
+    pg.execute("update match_players set steam_id = %s where match_id = %s and steam_id = %s",
+               (STEAM, match_id, player["steam_id"]))
+    user = user_row(pg, STEAM)
+    login(app_env, user)
+    try:
+        body = app_env.client.get(f"/matches/{match_id}/team").json()
+        assert body["team"] == "a" and body["you"] is True and body["your_team"] == "a"
+    finally:
+        app_env.app.dependency_overrides.clear()
+        pg.execute("delete from matches where match_id = %s", (match_id,))
+        dbutil.drop_user(pg, user["user_id"])

@@ -227,3 +227,45 @@ export type ReplayResponse = {
   throws: ReplayThrow[];
   blinds: ReplayBlind[];
 };
+
+/** One round a team-analysis item points at (the page opens the replay at `second`). */
+export type TeamRoundRef = { round_no: number; second: number | null; zone: string | null };
+
+export type TeamItem = {
+  id: string;
+  kind: string;
+  sentence: string;
+  value: string;
+  value_label: string;
+  side?: "CT" | "T" | null;
+  zone?: string | null;
+  rounds: TeamRoundRef[];
+};
+
+export type TeamZone = { name: string; x: number; y: number; count: number };
+
+export type TeamResponse = {
+  team: "a" | "b";
+  team_name: string;
+  opponent: "a" | "b";
+  sides: { CT: number; T: number };
+  rounds_played: number;
+  items: TeamItem[];
+  zones: TeamZone[];
+  zone_losses: { round_no: number; zone: string; second: number; side: "CT" | "T" | null }[];
+  entries: {
+    round_no: number;
+    zone: string | null;
+    second: number;
+    x: number;
+    y: number;
+    side: "CT" | "T" | null;
+    enemy_attacked: boolean;
+  }[];
+  deaths: { round_no: number; second: number | null; zone: string | null; x: number; y: number }[];
+  commit: { ours_s: number | null; theirs_s: number | null; rounds: number };
+  per_round: { round_no: number; side: "CT" | "T" | null; lost_zones: { zone: string; second: number }[] }[];
+  you: boolean;
+  your_team: "a" | "b" | null;
+  units: { commit_units: number; commit_metres: number; bucket_s: number; zone_max_units: number; zone_max_metres: number };
+};

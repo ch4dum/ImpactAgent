@@ -6,12 +6,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useAuth } from "@/components/auth-provider";
 import { CoachPanel } from "@/components/coach/coach-panel";
-import { FindingsList } from "@/components/match/findings";
 import { PlayerStats } from "@/components/match/player-stats";
 import { ReplayView } from "@/components/match/replay-view";
 import { RoundBand, type BandRound } from "@/components/match/round-band";
 import { RoundDetail } from "@/components/match/round-detail";
 import { Scoreboard } from "@/components/match/scoreboard";
+import { TeamHighlights, TeamView } from "@/components/match/team-view";
 import { api, ApiError } from "@/lib/api";
 import { API_URL } from "@/lib/env";
 import { matchDate, teamName } from "@/lib/format";
@@ -31,10 +31,11 @@ import { useQueryParam, writeQuery } from "@/lib/use-query";
 
 type Props = { matchId: string };
 
-/** The tabs that exist today; team / details / impact arrive with the next slices. */
+/** The tabs that exist today; details / impact arrive with the next slices. */
 export const MATCH_TABS = [
   { id: "overview", label: "Overview" },
   { id: "replay", label: "Replay" },
+  { id: "team", label: "Team" },
 ] as const;
 type TabId = (typeof MATCH_TABS)[number]["id"];
 
@@ -77,7 +78,7 @@ export function MatchView({ matchId }: Props) {
   const [roundsByPlayer, setRoundsByPlayer] = useState<Record<string, PlayerRound[]>>({});
   const detailRef = useRef<HTMLDivElement>(null);
   const [tabParam, setTabParam] = useQueryParam("tab", { push: true });
-  const tab: TabId = tabParam === "replay" ? "replay" : "overview";
+  const tab: TabId = tabParam === "replay" ? "replay" : tabParam === "team" ? "team" : "overview";
 
   useEffect(() => {
     let cancelled = false;
@@ -327,30 +328,17 @@ export function MatchView({ matchId }: Props) {
           {tab === "replay" ? (
             <ReplayView matchId={match.match_id} rounds={rounds} yourTeam={yourTeam ?? activeTeam}
               tickrate={match.tickrate} />
+          ) : tab === "team" ? (
+            <TeamView matchId={match.match_id} map={match.map} onReplay={openReplay} />
           ) : (
             <>
               <section>
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <h2 className="display text-[28px] text-ink sm:text-[34px]">Three things that decided it</h2>
-                  {activeRow ? (
-                    <span className="text-[12px] text-dim">
-                      {activeRow.player.name}
-                      {activeIsYou ? " · you" : activeRow.key === mvpRow?.key && !youRow ? " · MVP" : ""}
-                    </span>
-                  ) : null}
+                  <span className="text-[12px] text-dim">team level · from the replay</span>
                 </div>
                 <div className="mt-3">
-                  {activeFindings ? (
-                    <FindingsList
-                      findings={activeFindings.findings}
-                      onRound={openReplay}
-                      playerName={activeFindings.name}
-                    />
-                  ) : (
-                    <p className="border-t border-line py-5 text-[13px] text-muted">
-                      Findings are not available for this match.
-                    </p>
-                  )}
+                  <TeamHighlights matchId={match.match_id} onReplay={openReplay} />
                 </div>
               </section>
 

@@ -147,12 +147,18 @@ def test_redact_job_rewrites_the_bundle_in_storage(settings, pg, bundle_dir):
         assert not store.list(f"{store.bundle_prefix(dem_sha)}/derived/{old_version}/")
         meta = store.get_json(f"{store.bundle_prefix(dem_sha)}/replay/r2/meta.json")
         assert steam_id not in json.dumps(meta)
+        # R161: the worker records the id -> hash mapping the API uses to label the hidden player
+        mapping = pg.execute("select pseudonym from redacted_pseudonyms where steam_id = %s",
+                             (steam_id,)).fetchone()
+        assert mapping is not None
+        assert mapping["pseudonym"] == pseudonym(steam_id, settings.require_redaction_salt())
         # R89: PG artifacts point at the new files and the dropped version is gone
         rows = pg.execute("select layer, version from match_artifacts where match_id = %s",
                           (match_id,)).fetchall()
         assert all(r["version"] != old_version for r in rows)
         assert {r["layer"] for r in rows} >= {"events", "snapshot", "derived"}
     finally:
+        pg.execute("delete from redacted_pseudonyms where steam_id = %s", (steam_id,))
         pg.execute("delete from jobs where job_id = %s", (job["job_id"],))
         pg.execute("delete from matches where match_id = %s", (match_id,))
         dbutil.drop_user(pg, user["user_id"])
@@ -213,12 +219,18 @@ def test_ingest_after_redaction_redacts_before_upload(settings, pg, bundle_dir):
         player = pg.execute("select redacted from match_players where match_id = %s and "
                             "steam_id = %s", (row["match_id"], steam_id)).fetchone()
         assert player is not None and player["redacted"] is True
+        # R161: the mapping is recorded before the API ever serves this bundle
+        mapping = pg.execute("select pseudonym from redacted_pseudonyms where steam_id = %s",
+                             (steam_id,)).fetchone()
+        assert mapping is not None
+        assert mapping["pseudonym"] == pseudonym(steam_id, settings.require_redaction_salt())
         # R89: the stored artifact info matches the redacted files
         art = pg.execute("select bytes from match_artifacts where match_id = %s and layer = "
                          "'events'", (row["match_id"],)).fetchone()
         assert art is not None and art["bytes"] > 0
     finally:
         _restore_redaction(pg, steam_id, snapshot)
+        pg.execute("delete from redacted_pseudonyms where steam_id = %s", (steam_id,))
         pg.execute("delete from jobs where job_id = %s", (job_id,))
         if match_dem:
             pg.execute("delete from matches where dem_sha256 = %s", (match_dem,))

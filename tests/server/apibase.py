@@ -40,9 +40,12 @@ class StubReader:
 
 def login(target, user: dict) -> None:
     """Override the session dependency; accepts the app fixture namespace or a FastAPI app."""
+    from iaserver.api.deps import optional_user
+
     app = getattr(target, "app", target)
     app.dependency_overrides[current_user] = lambda: user
     app.dependency_overrides[session_user] = lambda: user
+    app.dependency_overrides[optional_user] = lambda: user
 
 
 def user_row(pg, steam_id: str = STEAM, admin: bool = False) -> dict:
