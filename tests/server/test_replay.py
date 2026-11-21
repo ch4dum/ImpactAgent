@@ -141,15 +141,14 @@ def test_payload_has_no_steam_ids_and_carries_the_round_and_map():
 def test_label_map_follows_a_redacted_id_to_its_pseudonym():
     """A redact job rewrites the bundle's ids, so the replay must map both ids to one label."""
     from iaserver.analysis.replay_view import label_map
-    from iaserver.pipeline.redact import pseudonym
 
     rows = [{"steam_id": "111", "name": "Alpha", "team": "a", "kills": 9, "redacted": False},
             {"steam_id": "222", "name": "Beta", "team": "b", "kills": 3, "redacted": True}]
-    mapping = label_map(rows, "test-salt")
+    mapping = label_map(rows, {"222": "redacted-abc123"})
     assert mapping["111"] == "P1" and mapping["222"] == "P2"
-    assert mapping[pseudonym("222", "test-salt")] == "P2"
-    # an empty salt (or a missing one) only maps the ids the bundle still holds
-    assert pseudonym("222", "test-salt") not in label_map(rows, "")
+    assert mapping["redacted-abc123"] == "P2"
+    # without a recorded pseudonym only the ids the bundle still holds are mapped
+    assert "redacted-abc123" not in label_map(rows, {})
 
 
 # --------------------------------------------------------------------------- API
@@ -198,46 +197,69 @@ def test_replay_unknown_round_and_missing_layer(app_env, pg, bundle_dir):
 
 
 @pytest.mark.integration
-def test_replay_keeps_a_redacted_player_after_the_redact_job(app_env, pg, bundle_dir, tmp_path):
-    """The redact job rewrites the bundle ids; the replay must still show all ten players (R160)."""
+def test_replay_keeps_a_redacted_player_after_the_redact_job(app_env, pg, worker_conn, bundle_dir,
+                                                             tmp_path):
+    """The redact job rewrites the bundle ids; the replay must still show all ten players (R160).
+
+    The API does not hold `REDACTION_SALT`: the worker records the id -> hash mapping through
+    `register_redacted_pseudonyms`, and the API reads it back (R161).
+    """
     import shutil
 
+    from psycopg.types.json import Jsonb
+
+    from iaserver.core.db import rpc
     from iaserver.pipeline.bundle import read_bundle
-    from iaserver.pipeline.redact import redact_bundle
+    from iaserver.pipeline.redact import pseudonym, redact_bundle
 
     from .apibase import StubReader, seed_match
 
-    steam_id = str(read_bundle(bundle_dir, layers=("events",))["events"]["players"]["steam_id"][0])
+    bundle = read_bundle(bundle_dir, layers=("events",))
+    steam_id = str(bundle["events"]["players"]["steam_id"][0])
+    kills = bundle["events"]["kills"]
+    involved = sorted({int(r) for r, a, v in zip(kills["round_no"], kills["attacker_id"],
+                                                 kills["victim_id"])
+                       if str(a) == steam_id or str(v) == steam_id})
+    round_no = involved[0] if involved else 1
     copy = tmp_path / "bundle"
     shutil.copytree(bundle_dir, copy)
     salt = app_env.settings.redaction_salt.get_secret_value()
     assert redact_bundle(copy, [steam_id], salt)
     app_env.app.state.reader = StubReader(copy)
+    # what the worker does after rewriting a bundle: record the hash (as worker_role)
+    hidden_hash = pseudonym(steam_id, salt)
+    rpc(worker_conn, "register_redacted_pseudonyms", Jsonb({steam_id: hidden_hash}))
+    worker_conn.execute("reset role")        # the fixture leaves the shared connection as worker
     # the row is flagged by the redaction (finish_job reads the `redactions` table), which is what
-    # makes match_players.redacted true and the bundle ids pseudonyms
+    # makes match_players.redacted true
     pg.execute("insert into redactions (steam_id) values (%s) on conflict do nothing", (steam_id,))
     payload, match_id = seed_match(pg, bundle_dir, redacted_steam_ids=[steam_id])
     try:
-        response = app_env.client.get(f"/matches/{match_id}/replay/1")
+        response = app_env.client.get(f"/matches/{match_id}/replay/{round_no}")
         assert response.status_code == 200
         body = response.json()
         assert len(body["players"]) == len(payload["players"]) == 10
         assert {p["label"] for p in body["players"]} == {f"P{i}" for i in range(1, 11)}
         assert all(p["team"] in ("a", "b") for p in body["players"])
         assert len(body["frames"]["players"]) == 10
-        assert all(player["label"] for player in body["frames"]["players"]), (
-            [player["label"] for player in body["frames"]["players"]],
-            [p["label"] for p in body["players"]], [p["team"] for p in body["frames"]["players"]])
+        assert all(player["label"] for player in body["frames"]["players"])
         assert all(player["team"] in ("a", "b") for player in body["frames"]["players"])
-        # the pseudonym the bundle now holds must not surface either
-        assert steam_id not in response.text
-        assert "redacted-" not in response.text
-        # the hidden player keeps their own name out of the payload
+        # after the redaction every id in the bundle is the pseudonym: the kill feed must still
+        # name that player by label in a round they were involved in
+        hidden_label = next(p["label"] for p in body["players"] if p["name"].startswith("Player"))
+        if involved:
+            assert any(hidden_label in (kill["attacker"], kill["victim"], kill["assister"])
+                       for kill in body["kills"])
+        assert body["kills"], "the round has a kill feed"
+        # the pseudonym, the real id and the real name must not surface
         hidden_name = next(p["name"] for p in payload["players"] if str(p["steam_id"]) == steam_id)
+        assert steam_id not in response.text
+        assert hidden_hash not in response.text
         assert hidden_name not in response.text
     finally:
         pg.execute("delete from matches where match_id = %s", (match_id,))
         pg.execute("delete from redactions where steam_id = %s", (steam_id,))
+        pg.execute("delete from redacted_pseudonyms where steam_id = %s", (steam_id,))
         app_env.app.state.reader = StubReader(bundle_dir)
 
 

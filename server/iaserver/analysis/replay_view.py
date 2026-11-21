@@ -32,27 +32,24 @@ FIRE_WEAPONS = {"molotov", "incgrenade", "inferno", "molotovgrenade"}
 POP_KINDS = {"flash": "flash", "he": "he"}
 
 
-def label_map(players: list[dict], salt: str | None = None) -> dict[str, str]:
+def label_map(players: list[dict], pseudonyms: dict[str, str] | None = None) -> dict[str, str]:
     """Every id the bundle may hold -> the P1..P10 label of the scoreboard.
 
     A redact job rewrites the bundle's ids to `pseudonym(steam_id, salt)`
     (`pipeline/redact.py`), so the replay / kill tables are keyed by that pseudonym while
-    `match_players` still keeps the real id (the row is only flagged `redacted`). Both ids map to
-    the same label here, otherwise a redacted player would silently disappear from the replay
-    after the job ran (review R160). An empty salt simply skips the pseudonyms.
+    `match_players` still keeps the real id (the row is only flagged `redacted`). The worker
+    records the hash in `redacted_pseudonyms` (the API never holds the salt, review R74), and
+    this function maps both ids to the same label — otherwise a redacted player would silently
+    disappear from the replay after the job ran (review R160/R161).
     """
     from iaserver.coach.data import MatchData
-    from iaserver.pipeline.redact import pseudonym
 
     base = MatchData.label_map(players)
     out = {str(key): value for key, value in base.items() if value}
-    if salt:
-        for row in players:
-            if not row.get("redacted") or not row.get("steam_id"):
-                continue
-            label = base.get(str(row["steam_id"]))
-            if label:
-                out[pseudonym(str(row["steam_id"]), salt)] = label
+    for steam_id, pseudonym in (pseudonyms or {}).items():
+        label = base.get(str(steam_id))
+        if label and pseudonym:
+            out[str(pseudonym)] = label
     return out
 
 

@@ -276,9 +276,11 @@ class Worker:
         if hidden:
             from iaserver.pipeline.redact import redact_bundle
 
+            salt = self.settings.require_redaction_salt()
             names = {str(s): str(n) for s, n in zip(bundle.events["players"]["steam_id"],
                                                     bundle.events["players"]["name"])}
-            redact_bundle(bundle_dir, hidden, self.settings.require_redaction_salt(), names)
+            redact_bundle(bundle_dir, hidden, salt, names)
+            self._register_pseudonyms(hidden, salt)
             # the manifest on disk now describes the redacted files (review R89)
             manifest = json.loads((bundle_dir / "manifest.json").read_text(encoding="utf-8"))
 
@@ -413,6 +415,7 @@ class Worker:
             if not names and target.get("name") and steam_ids:
                 names = {steam_ids[0]: target["name"]}
             redact_bundle(bundle_dir, steam_ids, salt, names)
+            self._register_pseudonyms(steam_ids, salt)
             self._stage(hb, f"storing {dem_sha[:8]}")
             uploaded = self.store.upload_bundle(bundle_dir, dem_sha)
             redacted_targets.append({
@@ -438,6 +441,20 @@ class Worker:
         with self.conn() as conn:
             hidden = rpc(conn, "redacted_ids", steam_ids)
         return [str(s) for s in (hidden or [])]
+
+    def _register_pseudonyms(self, steam_ids: list[str], salt: str) -> None:
+        """Record the id -> hash mapping the API needs to label a hidden player (review R161).
+
+        The API never holds `REDACTION_SALT`; it only reads these hashes from
+        `redacted_pseudonyms`. Idempotent: the pseudonym is a pure hash of (salt, id).
+        """
+        from iaserver.pipeline.redact import pseudonym
+
+        pairs = {str(sid): pseudonym(str(sid), salt) for sid in steam_ids if sid}
+        if not pairs:
+            return
+        with self.conn() as conn:
+            rpc(conn, "register_redacted_pseudonyms", Jsonb(pairs))
 
     def _finish(self, job: dict, payload: dict) -> dict:
         with self.conn() as conn:

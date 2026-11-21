@@ -7,7 +7,7 @@ import logging
 import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from iaserver.api.deps import current_user, get_db, get_reader, get_settings, optional_user, parse_uuid
+from iaserver.api.deps import current_user, get_db, get_reader, optional_user, parse_uuid
 from iaserver.core.parquet import ParquetError, ParquetReader
 
 router = APIRouter(tags=["matches"])
@@ -100,6 +100,26 @@ def _hidden_ids(db: psycopg.Connection, match_id) -> set[str]:
     rows = db.execute("select steam_id from match_players where match_id = %s and redacted",
                       (match_id,)).fetchall()
     return {str(r["steam_id"]) for r in rows}
+
+
+def _pseudonyms(db: psycopg.Connection, players: list[dict]) -> dict[str, str]:
+    """Redacted steam id -> the hash the worker wrote into the bundle (review R161).
+
+    The API never holds `REDACTION_SALT` (review R74); the worker records the one-way mapping in
+    `redacted_pseudonyms`, so a hidden player can still be labelled in the replay and the kill
+    feed without being identified.
+    """
+    hidden = [str(p["steam_id"]) for p in players if p.get("redacted") and p.get("steam_id")]
+    if not hidden:
+        return {}
+    try:
+        rows = db.execute(
+            "select steam_id, pseudonym from redacted_pseudonyms where steam_id = any(%s)",
+            (hidden,)).fetchall()
+    except psycopg.Error:          # an older database without migration 0003: no mapping
+        logger.exception("redacted_pseudonyms is not available")
+        return {}
+    return {str(r["steam_id"]): str(r["pseudonym"]) for r in rows}
 
 
 def _artifacts(db: psycopg.Connection, match: dict) -> dict[str, dict]:
@@ -226,8 +246,7 @@ def _event_tables(reader: ParquetReader | None, match: dict, arts: dict) -> dict
 
 @router.get("/matches/{match_id}/replay/{round_no}")
 def get_replay_round(match_id: str, round_no: int, db=Depends(get_db),
-                     reader: ParquetReader = Depends(get_reader),
-                     settings=Depends(get_settings)) -> dict:
+                     reader: ParquetReader = Depends(get_reader)) -> dict:
     """One round of the 8 Hz replay for the 2D player (§C): positions, bomb, kills, utility.
 
     One request per round; no steam id (redacted players are just a dot without a name).
@@ -258,7 +277,7 @@ def get_replay_round(match_id: str, round_no: int, db=Depends(get_db),
         """select steam_id, name, team, kills, redacted from match_players
             where match_id = %s order by kills desc nulls last""",
         (match["match_id"],)).fetchall()]
-    label_of = label_map(rows, settings.redaction_salt.get_secret_value())
+    label_of = label_map(rows, _pseudonyms(db, rows))
     players = []
     for i, p in enumerate(rows):
         redacted = bool(p.get("redacted"))

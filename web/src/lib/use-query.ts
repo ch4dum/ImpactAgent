@@ -6,9 +6,10 @@ import { useCallback, useSyncExternalStore } from "react";
  * Query-string state for the match page (`?tab=replay&round=6&t=34`).
  *
  * The page is a client component and every tab must be linkable, so we read `window.location`
- * and update it with `history.replaceState` — no server round trip, and back/forward still works
- * (`popstate`). `replaceState` does not fire an event, so the hooks share a module-level
- * subscriber list (`useSyncExternalStore`, which also keeps them in sync with each other).
+ * and update it through the History API — no server round trip. A tab or round change pushes a
+ * history entry (back/forward walks them); a seek (the `t` second) replaces the current entry so
+ * scrubbing does not flood the history. `replaceState` does not fire an event, so the hooks share
+ * a module-level subscriber list (`useSyncExternalStore`), which also keeps them in sync.
  */
 const EVENT = "ia-query";
 const listeners = new Set<() => void>();

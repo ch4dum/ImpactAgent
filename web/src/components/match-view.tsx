@@ -210,7 +210,8 @@ export function MatchView({ matchId }: Props) {
   const openReplay = (roundNo: number, seconds?: number) => {
     setSelectedRound(roundNo);
     setCoachOpen(false);
-    setTabParam("replay");
+    // one write: the tab, the round and the time land in a single history entry (back returns
+    // to the page as it was, not to an intermediate "replay without a round")
     writeQuery({ tab: "replay", round: String(roundNo),
                  t: seconds === undefined ? null : String(Math.max(0, Math.round(seconds))), },
                { push: true });
