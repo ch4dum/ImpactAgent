@@ -168,6 +168,38 @@ export function UploadPanel() {
         When it is ready the match opens by itself.
       </p>
 
+      <div className="mt-8 grid gap-6 border-t border-line pt-5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <div>
+          <p className="num text-[11px] text-dim">Step 1</p>
+          <h2 className="mt-1 text-[15px] text-ink">Get the demo file</h2>
+          <ul className="mt-2 space-y-1.5 text-[13px] leading-relaxed text-muted">
+            <li>
+              <span className="text-ink">In the game:</span> open the scoreboard, choose{" "}
+              <span className="text-ink">Watch</span> → <span className="text-ink">Download</span> for
+              the match you just played. The file is saved to your game folder as{" "}
+              <span className="num text-[12px]">.dem</span>.
+            </li>
+            <li>
+              <span className="text-ink">FACEIT:</span> the match room has a{" "}
+              <span className="text-ink">Download demo</span> link. The download is a{" "}
+              <span className="num text-[12px]">.dem.gz</span> or <span className="num text-[12px]">.dem.bz2</span>;
+              upload it as it is.
+            </li>
+            <li>Zipped archives are fine too (bzip2, gzip, zstd) — no need to unpack anything.</li>
+          </ul>
+          {/* owner: drop a screenshot of the in-game download step here */}
+        </div>
+        <div>
+          <p className="num text-[11px] text-dim">Step 2</p>
+          <h2 className="mt-1 text-[15px] text-ink">Drop it below</h2>
+          <p className="mt-2 text-[13px] leading-relaxed text-muted">
+            One file per match, up to the upload limit. The same file uploaded twice opens the
+            existing match instead of parsing it again. You do not need to keep the page open, but
+            the match appears the moment the parse finishes.
+          </p>
+        </div>
+      </div>
+
       <div
         onDragOver={(event) => {
           event.preventDefault();

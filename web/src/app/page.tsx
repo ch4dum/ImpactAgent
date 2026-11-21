@@ -1,11 +1,5 @@
-import { Hero } from "@/components/hero";
-import { HomeSections } from "@/components/home-sections";
+import { HomeSwitch } from "@/components/home-switch";
 
 export default function HomePage() {
-  return (
-    <div>
-      <Hero />
-      <HomeSections />
-    </div>
-  );
+  return <HomeSwitch />;
 }

@@ -55,6 +55,7 @@ export const SAMPLE_PLAYERS: Player[] = NAMES.map(([name, team, rating, impact],
   kast_pct: 0.75,
   hs_pct: 0.42,
   impact,
+  aim_score: 78 - index * 3,
   metrics: {
     all: {
       hltv_rating: [rating, null, null],

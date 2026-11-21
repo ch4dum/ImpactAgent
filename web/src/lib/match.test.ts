@@ -17,6 +17,7 @@ function player(steamId: string | null, name: string, team: "a" | "b" = "a"): Pl
     kast_pct: 0,
     hs_pct: 0,
     impact: 0,
+    aim_score: null,
     metrics: {},
   };
 }

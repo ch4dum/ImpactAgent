@@ -1,9 +1,8 @@
 import type { Metadata } from "next";
 import { Bricolage_Grotesque, Instrument_Sans, JetBrains_Mono } from "next/font/google";
 
+import { AppShell } from "@/components/app-shell";
 import { AuthProvider } from "@/components/auth-provider";
-import { SiteFooter } from "@/components/site-footer";
-import { SiteHeader } from "@/components/site-header";
 import { PRODUCT_NAME } from "@/lib/env";
 
 import "./globals.css";
@@ -26,7 +25,7 @@ const mono = JetBrains_Mono({
 
 export const metadata: Metadata = {
   title: `${PRODUCT_NAME} — match review`,
-  description: "Upload a match demo. See the rounds that decided it, and ask why.",
+  description: "Upload a match demo. See the rounds that decided it, replay them, and ask why.",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
@@ -34,9 +33,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
     <html lang="en" className={`${display.variable} ${body.variable} ${mono.variable}`}>
       <body className="min-h-screen">
         <AuthProvider>
-          <SiteHeader />
-          <main className="shell pb-28 pt-8 sm:pt-12">{children}</main>
-          <SiteFooter />
+          <AppShell>{children}</AppShell>
         </AuthProvider>
       </body>
     </html>

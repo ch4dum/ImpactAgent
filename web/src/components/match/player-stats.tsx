@@ -93,6 +93,11 @@ export function PlayerStats({ player, registry, players, isYou }: Props) {
       value: kd.toFixed(2),
       context: null,
     },
+    {
+      label: "Aim",
+      value: player.aim_score === null ? "–" : player.aim_score.toFixed(0),
+      context: "0–100 · this match",
+    },
   ];
 
   return (

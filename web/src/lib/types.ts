@@ -43,6 +43,8 @@ export type Player = {
   kast_pct: number | null;
   hs_pct: number | null;
   impact: number | null;
+  /** §F: 0–100 aim score for this match (our formula), null when there is too little evidence. */
+  aim_score: number | null;
   metrics: { all?: MetricValues; CT?: MetricValues; T?: MetricValues };
 };
 
@@ -61,6 +63,27 @@ export type Match = {
 };
 
 export type MatchResponse = { match: Match; players: Player[] };
+
+/** One row of `GET /players/{steam_id}/matches` (the player's side of the match). */
+export type PlayerMatch = {
+  match_id: string;
+  name: string;
+  team: "a" | "b";
+  played_at: string;
+  map: string;
+  rounds_played: number;
+  kills: number;
+  deaths: number;
+  assists: number;
+  adr: number | null;
+  kast_pct: number | null;
+  hs_pct: number | null;
+  impact: number | null;
+  aim_score: number | null;
+  score_a: number;
+  score_b: number;
+  winner: "a" | "b" | "draw";
+};
 
 export type Round = {
   round_no: number;

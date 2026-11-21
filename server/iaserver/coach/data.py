@@ -98,17 +98,21 @@ class MatchData:
                        key=lambda i: (str(players[i].get("team") or "z"),
                                       -(players[i].get("kills") or 0)))
         label_of = cls.label_map(players)
+        from impactagent.metrics.aim_score import aim_score
+
         out_players = []
         for n, i in enumerate(order):
             p = players[i]
             label = f"P{n + 1}"
             redacted = bool(p.get("redacted"))
             metrics = (p.get("metrics") or {}).get("all", {})
+            score = aim_score(metrics)
             out_players.append({
                 "label": label,
                 "name": anon[i] if redacted else clean_name(p.get("name")),
                 "team": p.get("team"),
                 **{k: _num(p.get(k)) for k in SCORE_KEYS},
+                "aim_score": None if score is None else score["score"],
                 "metrics": {mid: [_num(x) for x in (vals if isinstance(vals, list) else [vals])]
                             for mid, vals in metrics.items()},
                 "redacted": redacted,

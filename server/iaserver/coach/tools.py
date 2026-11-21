@@ -40,7 +40,7 @@ def scoreboard(data: MatchData) -> dict:
         row = {"label": p["label"], "name": p["name"], "team": p["team"],
                "kills": p["kills"], "deaths": p["deaths"], "assists": p["assists"],
                "adr": p["adr"], "kast_pct": _pct(p["kast_pct"]), "hs_pct": _pct(p["hs_pct"]),
-               "impact": p["impact"]}
+               "impact": p["impact"], "aim_score": p.get("aim_score")}
         for mid in SCOREBOARD_METRICS:
             row[mid] = data.metric_value(p, mid)
         rows.append(row)

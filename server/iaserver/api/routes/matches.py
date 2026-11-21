@@ -156,6 +156,8 @@ def get_match(match_id: str, db=Depends(get_db)) -> dict:
 
     rows = [dict(p) for p in players]
     label_of = MatchData.label_map(rows)
+    from impactagent.metrics.aim_score import aim_score
+
     out_players = []
     for i, p in enumerate(rows):
         label = label_of.get(str(p.get("steam_id")))
@@ -163,6 +165,9 @@ def get_match(match_id: str, db=Depends(get_db)) -> dict:
             p["steam_id"] = None
             p["name"] = f"Player {i + 1}"
         p["label"] = label
+        # §F: our own 0-100 aim score for this match (None when there is too little evidence)
+        score = aim_score((p.get("metrics") or {}).get("all") or {})
+        p["aim_score"] = None if score is None else score["score"]
         out_players.append(p)
     return {"match": _public_match(match), "players": out_players}
 

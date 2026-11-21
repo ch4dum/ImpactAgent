@@ -374,12 +374,13 @@ export function MatchView({ matchId }: Props) {
                   <Scoreboard
                     rows={rows}
                     rounds={rounds}
+                    winner={match.winner as "a" | "b" | "draw"}
                     activeKey={activeRow?.key ?? null}
                     youSteam={me?.steam_id ?? null}
                     onSelect={setSelectedPlayer}
                   />
                   <p className="mt-1 text-[11px] text-dim sm:hidden">
-                    swipe the table for ADR, KAST, HS, rating and impact
+                    swipe the table for K/D, ADR, KAST, HS, rating, impact and the aim score
                   </p>
                 </div>
               </section>
