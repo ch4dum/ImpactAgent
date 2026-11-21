@@ -257,7 +257,7 @@ export function CoachPanel({ matchId, roundsPlayed, suggestions, open, onOpen, o
         <button
           type="button"
           onClick={onOpen}
-          className="fixed inset-x-0 bottom-0 z-40 flex items-center justify-between gap-3 border-t border-line bg-paper px-5 py-3.5 text-left"
+          className="fixed inset-x-0 bottom-[56px] z-40 flex items-center justify-between gap-3 border-t border-line bg-paper px-5 py-3.5 text-left"
           style={{ paddingBottom: "calc(0.9rem + env(safe-area-inset-bottom))" }}
         >
           <span className="text-[14px] text-ink">Ask {COACH_NAME}</span>
