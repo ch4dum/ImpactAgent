@@ -51,6 +51,21 @@ def test_unknown_evidence_returns_nothing_not_a_guess():
     assert labels == {1: "A"}
 
 
+def test_one_centroid_is_not_enough():
+    """Only A callouts in the kill feed: every plant would look like A, so publish nothing."""
+    only_a = _kills()[_kills()["attacker_place"] != "BombsiteB"]
+    only_a = only_a[only_a["victim_place"] != "BombsiteB"]
+    assert site_labels({1: "180", 2: "179"}, only_a, _bomb(), scale=1.0) == {}
+
+
+def test_conflicting_labels_for_one_raw_id_are_not_published():
+    """The same raw id on both sites means at least one plant was placed wrong: no result."""
+    kills = _kills()
+    # round 3 is a planted frame near A but its raw id is 179, which round 2 used for B
+    labels = site_labels({1: "180", 2: "179", 3: "179"}, kills, _bomb(), scale=1.0)
+    assert labels == {1: "A"}
+
+
 def test_scale_is_applied():
     # the replay stores quantized coordinates; scale 0.09 turns 13333 into 1200
     bomb = _bomb().assign(x=[13333, -13333, 14444, 0], y=[0, 0, 111, 0])

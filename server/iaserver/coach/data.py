@@ -116,11 +116,13 @@ class MatchData:
         for r in out_rounds:
             for k in ("winner_side", "ct_team", "plant_site", "ct_buy_type", "t_buy_type"):
                 r[k] = None if r[k] is None else str(r[k])
-        if site_labels:
-            # the raw bomb-target id is never shown or talked about: A / B, or nothing
-            for r in out_rounds:
-                if r["plant_site"] is not None:
-                    r["plant_site"] = site_labels.get(int(r["round_no"]))
+        # A raw bomb-target entity id never leaves this object, even when the site could not be
+        # resolved (no replay / no bomb parquet / an ambiguous match): it becomes None instead.
+        for r in out_rounds:
+            value = r["plant_site"]
+            if value is None or value in ("A", "B"):
+                continue
+            r["plant_site"] = (site_labels or {}).get(int(r["round_no"]))
         out_pr = []
         for r in player_rounds:
             label = label_of.get(str(r.get("steam_id")))

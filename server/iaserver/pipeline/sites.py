@@ -80,6 +80,9 @@ def site_labels(raw_sites: dict[int, str] | None, kills: pd.DataFrame | None,
     if not raw_sites:
         return {}
     centroids = _centroids(kills)
+    if set(centroids) != {"A", "B"}:
+        # with only one site's callout in the kill feed every plant would be forced onto it
+        return {}
     positions = _planted_positions(bomb, scale or 1.0)
     votes: dict[str, Counter] = {}
     per_round: dict[int, str] = {}
@@ -94,9 +97,9 @@ def site_labels(raw_sites: dict[int, str] | None, kills: pd.DataFrame | None,
         votes.setdefault(str(raw), Counter())[label] += 1
     resolved: dict[str, str] = {}
     for raw, counter in votes.items():
-        label, count = counter.most_common(1)[0]
-        other = sum(n for name, n in counter.items() if name != label)
-        if count > other:                  # a tie between A and B is not published
-            resolved[raw] = label
+        # one raw id must mean one site for the whole match; A and B in the same counter is
+        # evidence that at least one plant was placed wrong, so neither label is published
+        if len(counter) == 1:
+            resolved[raw] = next(iter(counter))
     return {round_no: resolved[str(raw)] for round_no, raw in raw_sites.items()
             if str(raw) in resolved and round_no in per_round}

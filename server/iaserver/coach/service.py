@@ -76,7 +76,7 @@ def chat_events(data: MatchData, provider: LLMProvider, message: str,
     deadline = time.monotonic() + limits.timeout
     yield "meta", {"coach": name, "model": provider.model, "you": data.you}
     try:
-        for round_no in range(limits.max_tool_rounds + 1):
+        for round_no in range(max(0, limits.max_tool_rounds) + 1):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise ProviderError("provider_timeout", "deadline passed")

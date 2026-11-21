@@ -31,7 +31,7 @@ def _player(steam: str, name: str, team: str, kills: int, deaths: int, **metrics
     }
 
 
-def _data() -> MatchData:
+def _data(site_labels: dict | None = None) -> MatchData:
     players = [
         _player("1", "Alpha", "a", 20, 10, rating=1.3, impact=5.0, opening=0.6),
         _player("2", "Bravo", "a", 10, 14, rating=0.8, impact=-2.0, opening=0.2),
@@ -71,8 +71,7 @@ def _data() -> MatchData:
     return MatchData.build(
         {"map": "de_mirage", "rounds_played": 12, "score_a": 8, "score_b": 4, "winner": "a"},
         players, rounds, prs, you_steam_id="2", deaths=deaths, wp_rounds=wp_rounds,
-        site_labels={6: "A"},
-    )
+        site_labels={6: "A"} if site_labels is None else site_labels,    )
 
 
 def test_three_findings_per_player_and_no_raw_site():
@@ -90,6 +89,13 @@ def test_three_findings_per_player_and_no_raw_site():
     # the raw demo id is replaced by A, never shown
     assert data.rounds[5]["plant_site"] == "A"
     assert all("180" not in finding["sentence"] for finding in p1["findings"])
+
+
+def test_raw_site_is_dropped_when_it_cannot_be_resolved():
+    """R152: no replay / no label mapping must not leak the demo's entity id to the coach."""
+    data = _data({})
+    assert data.rounds[5]["plant_site"] is None
+    assert all(r["plant_site"] in (None, "A", "B") for r in data.rounds)
 
 
 def test_you_is_the_signed_in_player():

@@ -305,11 +305,6 @@ def player_findings(data: MatchData, label: str) -> dict:
                                    c.get("wp") if c.get("wp") is not None else 0,
                                    c["priority"]))
     chosen = candidates[:3]
-    # display in the same order as the cost: the most negative ΔWP first (the coach brief is
-    # ordered this way too); non-death findings keep their priority order after them
-    chosen.sort(key=lambda c: (c.get("wp") is None,
-                               c.get("wp") if c.get("wp") is not None else 0,
-                               c["priority"]))
     keys = ("id", "sentence", "value", "value_label", "side", "round_no")
     findings = [{k: c[k] for k in keys if k in c} for c in chosen]
     return {
@@ -325,6 +320,8 @@ def player_findings(data: MatchData, label: str) -> dict:
 
 def all_findings(data: MatchData) -> dict:
     """Every labelled player's findings, computed from one MatchData (one API round trip)."""
+    if not data.players:
+        return {"players": {}, "mvp": None, "you": data.you}
     players = {p["label"]: player_findings(data, p["label"]) for p in data.players}
     mvp = max(data.players, key=lambda p: (_f(p.get("impact")) or -99,
                                            _metric(p, "hltv_rating") or -99))
@@ -354,6 +351,8 @@ def match_brief(data: MatchData, label: str | None = None) -> dict:
     Target: a general question is answerable with 0–1 tool calls.
     """
     label = label or data.you
+    if not data.players:
+        return {}
     if label is None or data.player(label) is None:
         label = max(data.players, key=lambda p: _f(p.get("impact")) or -99)["label"]
     player = data.player(label)
