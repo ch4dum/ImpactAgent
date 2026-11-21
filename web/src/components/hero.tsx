@@ -67,12 +67,12 @@ export function Hero() {
                   <FindingsList
                     findings={SAMPLE_FINDINGS.slice(0, 2)}
                     onRound={jumpToRounds}
-                    playerName="ch4dum"
+                    playerName="Vex"
                   />
                 </div>
               </div>
               <div className="hidden border-t border-line pt-3 sm:block sm:border-l sm:border-t-0 sm:pl-6 sm:pt-0">
-                <p className="text-[12px] text-dim">ch4dum · you</p>
+                <p className="text-[12px] text-dim">Vex · you</p>
                 <p className="num mt-1 text-[30px] leading-none text-ink">
                   {SAMPLE_MATCH.score_a}
                   <span className="text-[18px] text-dim"> : </span>

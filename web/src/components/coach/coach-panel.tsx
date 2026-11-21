@@ -5,10 +5,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useAuth } from "@/components/auth-provider";
 import { AuthButtons } from "@/components/auth-buttons";
-import { RichText, citedRounds } from "@/components/coach/rich-text";
+import { RichText } from "@/components/coach/rich-text";
 import { api } from "@/lib/api";
 import { buildHistory, ChatError, streamChat } from "@/lib/chat";
 import { COACH_NAME } from "@/lib/env";
+import { citedRounds } from "@/lib/rounds";
 import type { CoachUsage } from "@/lib/types";
 
 type Turn = {
@@ -21,6 +22,7 @@ const MAX_MESSAGE = 2000;
 
 type Props = {
   matchId: string;
+  roundsPlayed: number;
   suggestions: string[];
   open: boolean;
   onOpen: () => void;
@@ -30,7 +32,7 @@ type Props = {
   onRound: (round: number) => void;
 };
 
-export function CoachPanel({ matchId, suggestions, open, onOpen, onClose, draft, onDraft, onRound }: Props) {
+export function CoachPanel({ matchId, roundsPlayed, suggestions, open, onOpen, onClose, draft, onDraft, onRound }: Props) {
   const { me, loading } = useAuth();
   const [turns, setTurns] = useState<Turn[]>([]);
   const [busy, setBusy] = useState(false);
@@ -177,9 +179,9 @@ export function CoachPanel({ matchId, suggestions, open, onOpen, onClose, draft,
                   {turn.text ? (
                     <>
                       <div className="answer">
-                        <RichText text={turn.text} onRound={onRound} />
+                        <RichText text={turn.text} onRound={onRound} maxRound={roundsPlayed} />
                       </div>
-                      <Sources text={turn.text} />
+                      <Sources text={turn.text} maxRound={roundsPlayed} />
                     </>
                   ) : turn.error ? null : busy ? (
                     <span className="flex items-center gap-2 text-[12px] text-dim">
@@ -284,8 +286,8 @@ export function CoachPanel({ matchId, suggestions, open, onOpen, onClose, draft,
   );
 }
 
-function Sources({ text }: { text: string }) {
-  const rounds = citedRounds(text);
+function Sources({ text, maxRound }: { text: string; maxRound: number }) {
+  const rounds = citedRounds(text, maxRound);
   if (!rounds.length) return null;
   return (
     <p className="mt-1.5 text-[11px] text-dim">

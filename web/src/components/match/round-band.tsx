@@ -25,10 +25,15 @@ type Props = {
  * K/D, the plant/defuse and a small ΔWP bar. The half break is a rule, not a second grid.
  */
 export function RoundBand({ rounds, selected, onSelect }: Props) {
+  // the half break follows the actual side swap (works for overtime too), not a fixed round 13
+  const breakAt = rounds.findIndex((round, index) =>
+    index > 0 && round.side !== null && rounds[index - 1].side !== null
+    && round.side !== rounds[index - 1].side,
+  );
   return (
     <div className="-mx-1 overflow-x-auto px-1 pb-1 no-scrollbar">
       <div className="flex min-w-[720px] items-stretch gap-[3px]" role="list" aria-label="Rounds">
-        {rounds.map((round) => {
+        {rounds.map((round, index) => {
           const active = round.round_no === selected;
           const background = round.won === true
             ? "rgba(143,214,160,0.14)"
@@ -42,7 +47,7 @@ export function RoundBand({ rounds, selected, onSelect }: Props) {
             <div
               key={round.round_no}
               role="listitem"
-              className={round.round_no === 13 ? "ml-2 border-l border-line-strong pl-2" : ""}
+              className={index === breakAt ? "ml-2 border-l border-line-strong pl-2" : ""}
             >
               <button
                 type="button"

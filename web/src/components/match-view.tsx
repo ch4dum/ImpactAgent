@@ -192,8 +192,8 @@ export function MatchView({ matchId }: Props) {
     };
   });
   const selected = rounds.find((round) => round.round_no === selectedRound) ?? rounds[0] ?? null;
-  const rating = activeRow?.player.metrics.all?.hltv_rating?.[0] ?? null;
-  const impact = activeRow?.player.impact ?? null;
+  const rating = youRow?.player.metrics.all?.hltv_rating?.[0] ?? null;
+  const impact = youRow?.player.impact ?? null;
 
   const openRound = (roundNo: number) => {
     setSelectedRound(roundNo);
@@ -304,7 +304,7 @@ export function MatchView({ matchId }: Props) {
                 />
               ) : (
                 <p className="border-t border-line py-5 text-[13px] text-muted">
-                  No findings for this player: the replay for this match is not stored.
+                  Findings are not available for this match.
                 </p>
               )}
             </div>
@@ -314,7 +314,9 @@ export function MatchView({ matchId }: Props) {
             <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line pb-3">
               <h2 className="text-[16px] font-medium text-ink">Rounds</h2>
               <p className="text-[11px] text-dim">
-                from {teamName(activeTeam)}&apos;s side · your K/D · the bar is your ΔWP
+                from {teamName(activeTeam)}&apos;s side ·{" "}
+                {activeIsYou ? "your K/D" : `${activeRow?.player.name ?? "player"}'s K/D`} · the bar is
+                ΔWP
               </p>
             </div>
             <div className="mt-3">
@@ -364,6 +366,7 @@ export function MatchView({ matchId }: Props) {
 
         <CoachPanel
           matchId={match.match_id}
+          roundsPlayed={match.rounds_played}
           suggestions={activeFindings?.suggestions ?? []}
           open={coachOpen}
           onOpen={() => setCoachOpen(true)}

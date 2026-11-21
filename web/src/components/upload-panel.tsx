@@ -20,7 +20,7 @@ const STEPS: { key: Phase[]; label: string }[] = [
   { key: ["processing", "done"], label: "parse" },
 ];
 
-const ACCEPT = ".dem,.dem.bz2,.dem.gz,.dem.zst,.bz2,.gz,.zst";
+const ACCEPT = ".dem,.dem.bz2,.dem.gz,.dem.zst";
 
 function humanError(exc: unknown): string {
   if (exc instanceof ApiError) {

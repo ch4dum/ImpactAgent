@@ -97,7 +97,8 @@ export function RoundDetail({ round, wp, kills, players, yourTeam, onAsk }: Prop
           <dt className="text-[11px] text-dim">Plant</dt>
           <dd className="mt-0.5 text-[13px] text-ink">
             {round.plant_tick
-              ? `${siteLabel(round.plant_site)}${plantSecond !== null ? ` · second ${plantSecond}` : ""}`
+              ? `${round.plant_site ? siteLabel(round.plant_site) : "Planted"}${
+                  plantSecond !== null ? ` · second ${plantSecond}` : ""}`
               : "No plant"}
           </dd>
         </div>

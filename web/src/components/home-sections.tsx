@@ -76,7 +76,7 @@ export function HomeSections() {
             </p>
           </div>
           <div>
-            <FindingsList findings={SAMPLE_FINDINGS} onRound={openRound} playerName="ch4dum" />
+            <FindingsList findings={SAMPLE_FINDINGS} onRound={openRound} playerName="Vex" />
           </div>
         </div>
       </section>
@@ -128,7 +128,7 @@ export function HomeSections() {
             <p className="mt-1 text-[15px] text-ink">How did my T half go?</p>
             <div className="mt-5 text-[14px] leading-relaxed text-ink/90">
               <div className="answer">
-                <RichText text={SAMPLE_COACH_ANSWER} onRound={openRound} />
+                <RichText text={SAMPLE_COACH_ANSWER} onRound={openRound} maxRound={24} />
               </div>
               <p className="mt-2 text-[11px] text-dim">from rounds 6, 9, 19</p>
             </div>

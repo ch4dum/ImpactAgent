@@ -20,8 +20,19 @@ function valueOf(player: Player, id: string): number | null {
 }
 
 function average(players: Player[], id: string): number | null {
-  const values = players
-    .map((p) => valueOf(p, id))
+  // Counts and percentages aggregate as Σnum/Σden (data-model §1), never as a mean of ratios.
+  // Metrics without num/den (impact, rating) fall back to the mean of the values.
+  const entries = players
+    .map((p) => p.metrics.all?.[id])
+    .filter((v): v is [number | null, number | null, number | null] => Array.isArray(v));
+  if (!entries.length) return null;
+  if (entries.every((v) => typeof v[1] === "number" && typeof v[2] === "number")) {
+    const num = entries.reduce((sum, v) => sum + (v[1] ?? 0), 0);
+    const den = entries.reduce((sum, v) => sum + (v[2] ?? 0), 0);
+    return den > 0 ? num / den : null;
+  }
+  const values = entries
+    .map((v) => v[0])
     .filter((v): v is number => typeof v === "number");
   if (!values.length) return null;
   return values.reduce((sum, v) => sum + v, 0) / values.length;

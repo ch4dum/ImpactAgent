@@ -1,22 +1,20 @@
 import { Fragment } from "react";
 
-/** Every explicit round reference in an answer, e.g. "round 9", "รอบ 9". */
-export function citedRounds(text: string): number[] {
-  const out = new Set<number>();
-  const pattern = /(?:round|Round|รอบ)\s*(\d{1,2})/g;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(text)) !== null) {
-    const value = Number(match[1]);
-    if (Number.isFinite(value) && value > 0) out.add(value);
-  }
-  return [...out].sort((a, b) => a - b);
-}
+import { roundFromToken, splitRoundRefs } from "@/lib/rounds";
 
 /**
- * Render the coach's plain text: paragraphs, `- ` bullets, **bold**, `code`, and every round
- * reference as a link that opens that round. Never HTML.
+ * Render the coach's plain text: paragraphs, `- ` bullets, **bold**, `code`, and every explicit
+ * round reference (inside this match) as a link that opens that round. Never HTML.
  */
-export function RichText({ text, onRound }: { text: string; onRound?: (round: number) => void }) {
+export function RichText({
+  text,
+  onRound,
+  maxRound = 99,
+}: {
+  text: string;
+  onRound?: (round: number) => void;
+  maxRound?: number;
+}) {
   const blocks: { kind: "p" | "ul"; lines: string[] }[] = [];
   for (const line of text.split("\n")) {
     const trimmed = line.trim();
@@ -38,7 +36,7 @@ export function RichText({ text, onRound }: { text: string; onRound?: (round: nu
         block.kind === "ul" ? (
           <ul key={index}>
             {block.lines.map((line, lineIndex) => (
-              <li key={lineIndex}>{inline(line, onRound)}</li>
+              <li key={lineIndex}>{inline(line, onRound, maxRound)}</li>
             ))}
           </ul>
         ) : (
@@ -46,7 +44,7 @@ export function RichText({ text, onRound }: { text: string; onRound?: (round: nu
             {block.lines.map((line, lineIndex) => (
               <Fragment key={lineIndex}>
                 {lineIndex > 0 ? " " : null}
-                {inline(line, onRound)}
+                {inline(line, onRound, maxRound)}
               </Fragment>
             ))}
           </p>
@@ -56,7 +54,7 @@ export function RichText({ text, onRound }: { text: string; onRound?: (round: nu
   );
 }
 
-function inline(text: string, onRound?: (round: number) => void) {
+function inline(text: string, onRound?: (round: number) => void, maxRound = 99) {
   // split on **bold** and `code`; plain runs stay text nodes (no dangerouslySetInnerHTML)
   const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
   return parts.map((part, index) => {
@@ -66,26 +64,27 @@ function inline(text: string, onRound?: (round: number) => void) {
     if (part.startsWith("`") && part.endsWith("`")) {
       return <code key={index}>{part.slice(1, -1)}</code>;
     }
-    return <RoundText key={index} text={part} onRound={onRound} />;
+    return <RoundText key={index} text={part} onRound={onRound} maxRound={maxRound} />;
   });
 }
 
-function RoundText({ text, onRound }: { text: string; onRound?: (round: number) => void }) {
+function RoundText({
+  text,
+  onRound,
+  maxRound,
+}: {
+  text: string;
+  onRound?: (round: number) => void;
+  maxRound: number;
+}) {
   if (!onRound) return <>{text}</>;
-  const pieces = text.split(/((?:round|Round|รอบ)\s*\d{1,2})/g);
   return (
     <>
-      {pieces.map((piece, index) => {
-        const match = /^(?:round|Round|รอบ)\s*(\d{1,2})$/.exec(piece);
-        if (!match) return <Fragment key={index}>{piece}</Fragment>;
-        const round = Number(match[1]);
+      {splitRoundRefs(text).map((piece, index) => {
+        const round = roundFromToken(piece, maxRound);
+        if (round === null) return <Fragment key={index}>{piece}</Fragment>;
         return (
-          <button
-            key={index}
-            type="button"
-            className="round-link"
-            onClick={() => onRound(round)}
-          >
+          <button key={index} type="button" className="round-link" onClick={() => onRound(round)}>
             {piece}
           </button>
         );

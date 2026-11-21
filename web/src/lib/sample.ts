@@ -16,16 +16,16 @@ import type {
 const ID = (n: number) => `sample-${n}`;
 
 const NAMES = [
-  ["yyh", "a", 1.56, 6.3],
-  ["ch4dum", "a", 1.42, 4.8],
-  ["o2donggg", "a", 0.97, -3.2],
-  ["idontgiveafaq", "a", 0.83, -0.2],
-  ["Boonrywaa", "a", 1.12, 4.4],
-  ["W", "b", 1.61, 0.6],
-  ["V", "b", 1.15, -0.6],
-  ["PeterGooners", "b", 0.92, 1.0],
-  ["J", "b", 0.9, 0.1],
-  ["B", "b", 0.28, -8.8],
+  ["Nova", "a", 1.28, 5.1],
+  ["Vex", "a", 1.19, 3.6],
+  ["Kite", "a", 0.94, -2.1],
+  ["Ash", "a", 0.88, -0.3],
+  ["Piper", "a", 1.05, 3.9],
+  ["Moth", "b", 1.34, 0.7],
+  ["Ivy", "b", 1.12, -0.5],
+  ["Dune", "b", 0.91, 0.8],
+  ["Rook", "b", 0.86, 0.2],
+  ["Cinder", "b", 0.41, -7.4],
 ] as const;
 
 export const SAMPLE_MATCH: Match = {

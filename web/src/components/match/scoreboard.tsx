@@ -86,6 +86,14 @@ export function Scoreboard({ rows, rounds, activeKey, youSteam, onSelect }: Prop
                   <tr
                     key={row.key}
                     onClick={() => onSelect(row.key)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        onSelect(row.key);
+                      }
+                    }}
+                    tabIndex={0}
+                    aria-current={active ? "true" : undefined}
                     className={`cursor-pointer text-[13px] transition-colors ${
                       active ? "bg-white/[0.055]" : "hover:bg-white/[0.03]"
                     }`}
