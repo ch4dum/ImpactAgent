@@ -1,8 +1,8 @@
 "use client";
 
-import { ArrowLeft, Loader2, TriangleAlert } from "lucide-react";
+import { ArrowLeft, Loader2, MessageSquare, TriangleAlert } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { useAuth } from "@/components/auth-provider";
 import { CoachPanel } from "@/components/coach/coach-panel";
@@ -15,7 +15,7 @@ import { RoundDetail } from "@/components/match/round-detail";
 import { Scoreboard } from "@/components/match/scoreboard";
 import { TeamHighlights, TeamView } from "@/components/match/team-view";
 import { api, ApiError } from "@/lib/api";
-import { API_URL } from "@/lib/env";
+import { API_URL, COACH_NAME } from "@/lib/env";
 import { matchDate, teamName } from "@/lib/format";
 import { playerRows } from "@/lib/match";
 import type {
@@ -29,7 +29,7 @@ import type {
   Round,
   WpResponse,
 } from "@/lib/types";
-import { useQueryParam, writeQuery } from "@/lib/use-query";
+import { readQuery, subscribeQuery, useQueryParam, writeQuery } from "@/lib/use-query";
 
 type Props = { matchId: string };
 
@@ -51,11 +51,43 @@ type PlayerRound = {
   side: string | null;
 };
 
+/** The coach drawer remembers whether you left it open; `?coach=1` is the shareable version. */
+const COACH_OPEN_KEY = "ia.coach.open";
+
+function readCoachOpen(): boolean {
+  const param = readQuery("coach");
+  if (param !== null) return param === "1";
+  try {
+    return window.localStorage.getItem(COACH_OPEN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function subscribeCoach(onChange: () => void): () => void {
+  const unsubscribe = subscribeQuery(onChange);
+  window.addEventListener("popstate", onChange);
+  window.addEventListener("storage", onChange);
+  return () => {
+    unsubscribe();
+    window.removeEventListener("popstate", onChange);
+    window.removeEventListener("storage", onChange);
+  };
+}
+
+function rememberCoach(open: boolean): void {
+  try {
+    window.localStorage.setItem(COACH_OPEN_KEY, open ? "1" : "0");
+  } catch {
+    // private mode / storage disabled: the drawer still works for this visit
+  }
+}
+
 function Skeleton() {
   return (
     <div className="space-y-6">
       <div className="h-36 animate-pulse bg-white/[0.03]" />
-      <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_340px]">
+      <div className="grid gap-section lg:grid-cols-[minmax(0,1fr)_340px]">
         <div className="space-y-6">
           <div className="h-52 animate-pulse bg-white/[0.03]" />
           <div className="h-40 animate-pulse bg-white/[0.03]" />
@@ -78,12 +110,21 @@ export function MatchView({ matchId }: Props) {
   const [selectedPlayer, setSelectedPlayer] = useState<string | null>(null);
   const [selectedRound, setSelectedRound] = useState<number | null>(null);
   const [coachDraft, setCoachDraft] = useState("");
-  const [coachOpen, setCoachOpen] = useState(false);
+  // `useSyncExternalStore` keeps the drawer in step with the URL and with other tabs without a
+  // setState-in-effect; the server snapshot is always closed.
+  const coachOpen = useSyncExternalStore(subscribeCoach, readCoachOpen, () => false);
   const [roundsByPlayer, setRoundsByPlayer] = useState<Record<string, PlayerRound[]>>({});
   const detailRef = useRef<HTMLDivElement>(null);
   const [tabParam, setTabParam] = useQueryParam("tab", { push: true });
   const tab: TabId = MATCH_TABS.some((item) => item.id === tabParam)
     ? (tabParam as TabId) : "overview";
+
+  const setCoach = useCallback((next: boolean) => {
+    rememberCoach(next);
+    writeQuery({ coach: next ? "1" : null });
+  }, []);
+  const openCoach = useCallback(() => setCoach(true), [setCoach]);
+  const closeCoach = useCallback(() => setCoach(false), [setCoach]);
 
   useEffect(() => {
     let cancelled = false;
@@ -165,10 +206,10 @@ export function MatchView({ matchId }: Props) {
   if (error) {
     return (
       <div className="mx-auto max-w-md py-24 text-center">
-        <TriangleAlert className="mx-auto text-signal" size={22} />
-        <h1 className="mt-4 text-[20px] text-ink">Match not available</h1>
-        <p className="mt-2 text-[14px] text-muted">{error.message}</p>
-        <Link href="/" className="btn-line mt-6 text-[13px]">
+        <TriangleAlert className="mx-auto text-bad" size={22} />
+        <h1 className="mt-4 text-heading text-ink">Match not available</h1>
+        <p className="mt-2 text-body-lg text-muted">{error.message}</p>
+        <Link href="/" className="btn-line mt-block text-body">
           <ArrowLeft size={14} /> Back
         </Link>
       </div>
@@ -177,7 +218,7 @@ export function MatchView({ matchId }: Props) {
   if (!data) {
     return (
       <div>
-        <p className="mb-5 flex items-center gap-2 text-[12px] text-dim">
+        <p className="mb-5 flex items-center gap-2 text-caption text-dim">
           <Loader2 size={13} className="animate-spin" /> loading the match
         </p>
         <Skeleton />
@@ -215,36 +256,40 @@ export function MatchView({ matchId }: Props) {
   /** Every round / second reference on the page opens the replay at that moment (§0). */
   const openReplay = (roundNo: number, seconds?: number) => {
     setSelectedRound(roundNo);
-    setCoachOpen(false);
+    setCoach(false);
+    rememberCoach(false);
     // one write: the tab, the round and the time land in a single history entry (back returns
-    // to the page as it was, not to an intermediate "replay without a round")
-    writeQuery({ tab: "replay", round: String(roundNo),
+    // to the page as it was, not to an intermediate "replay without a round"); closing the
+    // drawer belongs to the same entry
+    writeQuery({ tab: "replay", round: String(roundNo), coach: null,
                  t: seconds === undefined ? null : String(Math.max(0, Math.round(seconds))), },
                { push: true });
     if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
   };
+  /** "Ask the coach about round N" fills the question and opens the drawer on every screen. */
   const askRound = (question: string) => {
     setCoachDraft(question);
-    if (typeof window !== "undefined" && window.innerWidth < 1024) setCoachOpen(true);
+    setCoach(true);
   };
   const selectTab = (id: TabId) => {
     setTabParam(id === "overview" ? null : id);
-    setCoachOpen(false);
+    setCoach(false);
+    rememberCoach(false);
   };
 
   return (
     <div>
-      <div className="flex items-center justify-between gap-3 text-[12px] text-dim">
+      <div className="flex items-center justify-between gap-3 text-caption text-dim">
         <Link href="/" className="flex items-center gap-1.5 transition-colors hover:text-ink">
           <ArrowLeft size={13} /> Home
         </Link>
         <details className="relative">
-          <summary className="cursor-pointer list-none text-[12px] text-muted hover:text-ink [&_summary::-webkit-details-marker]:hidden">
+          <summary className="cursor-pointer list-none text-caption text-muted hover:text-ink [&_summary::-webkit-details-marker]:hidden">
             Export
           </summary>
           <div className="absolute right-0 z-20 mt-2 w-40 border border-line bg-paper p-1">
             <a
-              className="block px-2 py-1.5 text-[12px] text-muted hover:bg-white/5 hover:text-ink"
+              className="block px-2 py-1.5 text-caption text-muted hover:bg-white/5 hover:text-ink"
               href={`${API_URL}/matches/${match.match_id}/export?format=md`}
               target="_blank"
               rel="noreferrer"
@@ -252,7 +297,7 @@ export function MatchView({ matchId }: Props) {
               Markdown
             </a>
             <a
-              className="block px-2 py-1.5 text-[12px] text-muted hover:bg-white/5 hover:text-ink"
+              className="block px-2 py-1.5 text-caption text-muted hover:bg-white/5 hover:text-ink"
               href={`${API_URL}/matches/${match.match_id}/export?format=json`}
               target="_blank"
               rel="noreferrer"
@@ -263,25 +308,50 @@ export function MatchView({ matchId }: Props) {
         </details>
       </div>
 
-      <header className="mt-4 flex flex-wrap items-end justify-between gap-x-10 gap-y-5 pb-4">
+      <header className="mt-4 flex flex-wrap items-end justify-between gap-x-block-lg gap-y-5 pb-5">
         <div className="min-w-0">
-          <h1 className="display text-[40px] capitalize text-ink sm:text-[52px]">
+          <h1 className="display text-display capitalize text-ink sm:text-display-lg">
             {match.map.replace(/^de_/, "")}
           </h1>
-          <p className="mt-1 text-[12px] text-dim">
+          <p className="mt-1 text-caption text-dim">
             {date.uploaded ? "uploaded " : ""}{date.label} · {match.rounds_played} rounds
           </p>
         </div>
-        <div className="flex items-end gap-3">
-          <span className="num text-[56px] leading-none text-ink sm:text-[68px]">{match.score_a}</span>
-          <span className="num pb-2 text-[22px] leading-none text-dim">:</span>
-          <span className="num text-[56px] leading-none text-ink sm:text-[68px]">{match.score_b}</span>
+
+        {/* the score, with the team name and its result on each side, so "ours" is never a guess */}
+        <div className="flex items-end gap-3 sm:gap-5">
+          {(["a", "b"] as const).map((team, index) => {
+            const ours = yourTeam === team;
+            const won = match.winner === team;
+            const drawn = match.winner !== "a" && match.winner !== "b";
+            const tone = drawn ? "text-ink" : won ? "text-good" : "text-bad";
+            const result = drawn ? "draw" : won ? "won" : "lost";
+            return (
+              <div key={team} className={`text-center ${index === 1 ? "order-3" : "order-1"}`}>
+                <p className="flex items-center justify-center gap-1.5 text-caption">
+                  <span className={`inline-block h-1.5 w-1.5 rounded-full ${ours ? "bg-ink" : "bg-dim"}`}
+                    aria-hidden />
+                  <span className={ours ? "font-medium text-ink" : "text-muted"}>{teamName(team)}</span>
+                </p>
+                <p className={`num mt-0.5 text-display-lg leading-none sm:text-display-xl ${tone}`}>
+                  {team === "a" ? match.score_a : match.score_b}
+                </p>
+                <p className={`mt-1 text-micro ${tone}`}>
+                  {result}
+                  {ours ? <span className="text-muted"> · your team</span> : null}
+                </p>
+              </div>
+            );
+          })}
+          <span className="num order-2 mb-5 text-heading-lg leading-none text-dim" aria-hidden>:</span>
         </div>
-        <div className="text-[13px] leading-relaxed">
+
+        <div className="max-w-full text-body leading-relaxed">
           {yourTeam ? (
             <>
               <p className={teamWon(yourTeam) ? "text-good" : "text-bad"}>
-                {teamName(yourTeam)} {teamWon(yourTeam) ? "won" : "lost"}
+                {teamWon(yourTeam) ? "You won" : "You lost"}
+                <span className="text-muted"> · {teamName(yourTeam)}</span>
               </p>
               <p className="mt-1 text-muted">
                 your rating <span className="num text-ink">{typeof rating === "number" ? rating.toFixed(2) : "–"}</span>
@@ -293,7 +363,7 @@ export function MatchView({ matchId }: Props) {
             </>
           ) : (
             <>
-              <p className="text-good">
+              <p className={match.winner === "a" || match.winner === "b" ? "text-good" : "text-muted"}>
                 {match.winner === "a" || match.winner === "b"
                   ? `${teamName(match.winner)} won`
                   : "Draw"}
@@ -311,14 +381,14 @@ export function MatchView({ matchId }: Props) {
       </header>
 
       <nav aria-label="Match tabs"
-        className="sticky top-16 z-30 -mx-5 border-y border-line bg-paper/95 px-5 backdrop-blur sm:-mx-8 sm:px-8">
-        <div className="flex items-stretch gap-5 overflow-x-auto no-scrollbar">
+        className="sticky top-16 z-30 flex items-stretch -mx-4 border-y border-line bg-paper/95 px-4 backdrop-blur sm:-mx-7 sm:px-7">
+        <div className="flex min-w-0 flex-1 items-stretch gap-2.5 overflow-x-auto no-scrollbar sm:gap-5">
           {MATCH_TABS.map((item) => {
             const active = tab === item.id;
             return (
               <button key={item.id} type="button" onClick={() => selectTab(item.id)}
                 aria-current={active ? "page" : undefined}
-                className={`relative shrink-0 py-3 text-[13px] transition-colors ${active ? "text-ink" : "text-muted hover:text-ink"}`}>
+                className={`relative shrink-0 py-3 text-body transition-colors ${active ? "text-ink" : "text-muted hover:text-ink"}`}>
                 {item.label}
                 <span className="absolute inset-x-0 bottom-0 h-[2px]"
                   style={{ background: active ? "var(--color-signal)" : "transparent" }} />
@@ -326,9 +396,21 @@ export function MatchView({ matchId }: Props) {
             );
           })}
         </div>
+        {/* one clear way into the drawer, in the sticky bar at every width: nothing covers the page */}
+        {coachOpen ? null : (
+          <div className="flex shrink-0 items-center border-l border-line pl-2 sm:pl-3">
+            <button type="button" onClick={openCoach} aria-controls="coach-drawer"
+              className="btn-primary !gap-1.5 !px-2 !py-1 text-caption sm:!px-3">
+              <MessageSquare size={12} />
+              <span className="hidden sm:inline">Ask {COACH_NAME}</span>
+              <span className="sm:hidden">Ask</span>
+            </button>
+          </div>
+        )}
       </nav>
 
-      <div className="mt-6 grid gap-x-12 gap-y-10 lg:grid-cols-[minmax(0,1fr)_340px]">
+      {/* The coach is an overlay drawer, not a third column: Replay and Team get the full width. */}
+      <div className="mt-block">
         <div className="min-w-0">
           {tab === "replay" ? (
             <ReplayView matchId={match.match_id} rounds={rounds} yourTeam={yourTeam ?? activeTeam}
@@ -345,18 +427,18 @@ export function MatchView({ matchId }: Props) {
             <>
               <section>
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <h2 className="display text-[28px] text-ink sm:text-[34px]">Three things that decided it</h2>
-                  <span className="text-[12px] text-dim">team level · from the replay</span>
+                  <h2 className="display text-display-sm text-ink sm:text-display-sm">Three things that decided it</h2>
+                  <span className="text-caption text-dim">team level · from the replay</span>
                 </div>
                 <div className="mt-3">
                   <TeamHighlights matchId={match.match_id} onReplay={openReplay} />
                 </div>
               </section>
 
-              <section className="mt-10">
+              <section className="mt-section">
                 <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line pb-3">
-                  <h2 className="text-[16px] font-medium text-ink">Rounds</h2>
-                  <p className="text-[11px] text-dim">
+                  <h2 className="text-title font-medium text-ink">Rounds</h2>
+                  <p className="text-caption text-dim">
                     from {teamName(activeTeam)}&apos;s side ·{" "}
                     {activeIsYou ? "your K/D" : `${activeRow?.player.name ?? "player"}'s K/D`} · the bar is
                     ΔWP
@@ -367,7 +449,7 @@ export function MatchView({ matchId }: Props) {
                 </div>
               </section>
 
-              <div ref={detailRef} className="mt-8 scroll-mt-24 border-t border-line pt-6">
+              <div ref={detailRef} className="mt-block-lg scroll-mt-24 border-t border-line pt-6">
                 <RoundDetail
                   round={selected}
                   wp={wp}
@@ -379,8 +461,8 @@ export function MatchView({ matchId }: Props) {
                 />
               </div>
 
-              <section className="mt-12">
-                <h2 className="border-b border-line pb-3 text-[16px] font-medium text-ink">Scoreboard</h2>
+              <section className="mt-section-lg">
+                <h2 className="border-b border-line pb-3 text-title font-medium text-ink">Scoreboard</h2>
                 <div className="mt-2">
                   <Scoreboard
                     rows={rows}
@@ -390,14 +472,14 @@ export function MatchView({ matchId }: Props) {
                     youSteam={me?.steam_id ?? null}
                     onSelect={setSelectedPlayer}
                   />
-                  <p className="mt-1 text-[11px] text-dim sm:hidden">
+                  <p className="mt-1 text-caption text-dim sm:hidden">
                     swipe the table for K/D, ADR, KAST, HS, rating, impact and the aim score
                   </p>
                 </div>
               </section>
 
-              <section className="mt-10">
-                <h2 className="border-b border-line pb-3 text-[16px] font-medium text-ink">Player</h2>
+              <section className="mt-section">
+                <h2 className="border-b border-line pb-3 text-title font-medium text-ink">Player</h2>
                 <div className="mt-3">
                   <PlayerStats
                     player={activeRow?.player ?? null}
@@ -410,19 +492,18 @@ export function MatchView({ matchId }: Props) {
             </>
           )}
         </div>
-
-        <CoachPanel
-          matchId={match.match_id}
-          roundsPlayed={match.rounds_played}
-          suggestions={activeFindings?.suggestions ?? []}
-          open={coachOpen}
-          onOpen={() => setCoachOpen(true)}
-          onClose={() => setCoachOpen(false)}
-          draft={coachDraft}
-          onDraft={setCoachDraft}
-          onRound={openReplay}
-        />
       </div>
+
+      <CoachPanel
+        matchId={match.match_id}
+        roundsPlayed={match.rounds_played}
+        suggestions={activeFindings?.suggestions ?? []}
+        open={coachOpen}
+        onClose={closeCoach}
+        draft={coachDraft}
+        onDraft={setCoachDraft}
+        onRound={openReplay}
+      />
     </div>
   );
 }

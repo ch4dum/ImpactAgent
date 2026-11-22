@@ -25,14 +25,13 @@ type Props = {
   roundsPlayed: number;
   suggestions: string[];
   open: boolean;
-  onOpen: () => void;
   onClose: () => void;
   draft: string;
   onDraft: (value: string) => void;
   onRound: (round: number) => void;
 };
 
-export function CoachPanel({ matchId, roundsPlayed, suggestions, open, onOpen, onClose, draft, onDraft, onRound }: Props) {
+export function CoachPanel({ matchId, roundsPlayed, suggestions, open, onClose, draft, onDraft, onRound }: Props) {
   const { me, loading } = useAuth();
   const [turns, setTurns] = useState<Turn[]>([]);
   const [busy, setBusy] = useState(false);
@@ -41,6 +40,25 @@ export function CoachPanel({ matchId, roundsPlayed, suggestions, open, onOpen, o
   const [anonymousSample, setAnonymousSample] = useState(false);
   const abort = useRef<AbortController | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+
+  // Escape closes the drawer; when it opens, the cursor is already in the question box. The page
+  // behind stops scrolling, so the map / table does not move under the drawer on a phone.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const timer = window.setTimeout(() => input.current?.focus(), 40);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = previous;
+      window.clearTimeout(timer);
+    };
+  }, [open, onClose]);
 
   useEffect(() => {
     if (!me) return;
@@ -159,7 +177,7 @@ export function CoachPanel({ matchId, roundsPlayed, suggestions, open, onOpen, o
     </div>
   ) : !me && !anonymousSample ? (
     <div className="py-6">
-      <p className="text-[13px] leading-relaxed text-muted">
+      <p className="text-body leading-relaxed text-muted">
         Sign in to ask about this match. The coach answers the uploader, a player in the match, or
         an admin.
       </p>
@@ -172,11 +190,11 @@ export function CoachPanel({ matchId, roundsPlayed, suggestions, open, onOpen, o
       <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto" aria-live="polite">
         {turns.length === 0 ? (
           <div>
-            <p className="text-[13px] leading-relaxed text-muted">
+            <p className="text-body leading-relaxed text-muted">
               Ask about a round, a death or a buy. Start here:
             </p>
             {!me ? (
-              <p className="mt-1 text-[11px] leading-relaxed text-dim">
+              <p className="mt-1 text-caption leading-relaxed text-dim">
                 Public sample match: a few questions per day work without signing in.
               </p>
             ) : null}
@@ -186,7 +204,7 @@ export function CoachPanel({ matchId, roundsPlayed, suggestions, open, onOpen, o
                   key={suggestion}
                   type="button"
                   onClick={() => void send(suggestion)}
-                  className="flex w-full items-start justify-between gap-3 border-t border-line py-2.5 text-left text-[13px] text-ink transition-colors hover:text-signal"
+                  className="flex w-full items-start justify-between gap-3 border-t border-line py-2.5 text-left text-body text-ink transition-colors hover:text-signal"
                 >
                   <span>{suggestion}</span>
                   <span aria-hidden className="text-dim">→</span>
@@ -198,11 +216,11 @@ export function CoachPanel({ matchId, roundsPlayed, suggestions, open, onOpen, o
           <div className="space-y-4 py-1">
             {turns.map((turn, index) =>
               turn.role === "user" ? (
-                <p key={index} className="border-l-2 border-signal/70 pl-3 text-[13px] leading-relaxed text-muted">
+                <p key={index} className="border-l-2 border-line-strong pl-3 text-body leading-relaxed text-muted">
                   {turn.text}
                 </p>
               ) : (
-                <div key={index} className="text-[13px] leading-relaxed text-ink/90">
+                <div key={index} className="text-body leading-relaxed text-ink/90">
                   {turn.text ? (
                     <>
                       <div className="answer">
@@ -211,11 +229,11 @@ export function CoachPanel({ matchId, roundsPlayed, suggestions, open, onOpen, o
                       <Sources text={turn.text} maxRound={roundsPlayed} />
                     </>
                   ) : turn.error ? null : busy ? (
-                    <span className="flex items-center gap-2 text-[12px] text-dim">
+                    <span className="flex items-center gap-2 text-caption text-dim">
                       <Loader2 size={12} className="animate-spin" /> reading the match…
                     </span>
                   ) : null}
-                  {turn.error ? <p className="mt-1 text-[12px] text-bad">{turn.error}</p> : null}
+                  {turn.error ? <p className="mt-1 text-caption text-bad">{turn.error}</p> : null}
                 </div>
               ),
             )}
@@ -224,15 +242,16 @@ export function CoachPanel({ matchId, roundsPlayed, suggestions, open, onOpen, o
       </div>
 
       <div className="mt-3 border-t border-line pt-3">
-        {notice ? <p className="mb-2 text-[12px] text-bad">{notice}</p> : null}
+        {notice ? <p className="mb-2 text-caption text-bad">{notice}</p> : null}
         <div className="flex items-end gap-2">
           <textarea
+            ref={input}
             value={draft}
             onChange={(event) => onDraft(event.target.value.slice(0, MAX_MESSAGE))}
             onKeyDown={onKeyDown}
             rows={2}
             placeholder="Ask about a round, a death, a buy…"
-            className="min-h-[46px] w-full resize-none border border-line bg-transparent px-2.5 py-2 text-[13px] text-ink outline-none transition-colors placeholder:text-dim focus:border-line-strong"
+            className="min-h-[46px] w-full resize-none border border-line bg-transparent px-2.5 py-2 text-body text-ink outline-none transition-colors placeholder:text-dim focus:border-line-strong"
             disabled={busy}
             aria-label="Ask the coach"
           />
@@ -240,7 +259,7 @@ export function CoachPanel({ matchId, roundsPlayed, suggestions, open, onOpen, o
             <button
               type="button"
               onClick={() => abort.current?.abort()}
-              className="btn-line mb-0.5 !px-3 !py-2 text-[12px]"
+              className="btn-line mb-0.5 !px-3 !py-2 text-caption"
               title="Stop the answer"
             >
               <Square size={12} /> Stop
@@ -250,13 +269,13 @@ export function CoachPanel({ matchId, roundsPlayed, suggestions, open, onOpen, o
               type="button"
               onClick={() => void send(draft)}
               disabled={!draft.trim()}
-              className="btn-primary mb-0.5 !px-3.5 !py-2 text-[12px]"
+              className="btn-primary mb-0.5 !px-3.5 !py-2 text-caption"
             >
               <Send size={12} /> Ask
             </button>
           )}
         </div>
-        <p className="mt-1.5 flex justify-between text-[10px] text-dim">
+        <p className="mt-1.5 flex justify-between text-micro text-dim">
           <span>Enter sends · Shift+Enter for a new line</span>
           <span>{draft.length}/{MAX_MESSAGE}</span>
         </p>
@@ -268,47 +287,38 @@ export function CoachPanel({ matchId, roundsPlayed, suggestions, open, onOpen, o
 
   return (
     <>
-      {/* desktop: always visible, sticky */}
-      <aside className="hidden lg:block">
-        <div className="sticky top-20 flex h-[calc(100vh-7rem)] flex-col">
-          <div className="flex items-baseline justify-between gap-2 border-b border-line pb-3">
-            <h2 className="text-[16px] font-medium text-ink">Ask {COACH_NAME}</h2>
-            {quota ? <span className="text-[11px] text-dim">{quota}</span> : null}
-          </div>
-          <div className="flex min-h-0 flex-1 flex-col pt-4">{body}</div>
-        </div>
-      </aside>
-
-      {/* mobile: a fixed bar that opens a sheet */}
-      <div className="lg:hidden">
-        <button
-          type="button"
-          onClick={onOpen}
-          className="fixed inset-x-0 bottom-[56px] z-40 flex items-center justify-between gap-3 border-t border-line bg-paper px-5 py-3.5 text-left"
-          style={{ paddingBottom: "calc(0.9rem + env(safe-area-inset-bottom))" }}
-        >
-          <span className="text-[14px] text-ink">Ask {COACH_NAME}</span>
-          <span className="text-[11px] text-dim">{quota ?? "open"} ↑</span>
-        </button>
-
-        {open ? (
-          <div className="fixed inset-0 z-50 flex flex-col bg-paper">
-            <div className="flex items-center justify-between border-b border-line px-5 py-3">
-              <span className="text-[15px] text-ink">Ask {COACH_NAME}</span>
-              <span className="ml-auto mr-3 text-[11px] text-dim">{quota}</span>
+      {open ? (
+        <>
+          <div
+            className="fixed inset-0 z-40 bg-black/50 backdrop-blur-[1px] lg:hidden"
+            onClick={onClose}
+            aria-hidden
+          />
+          <aside
+            id="coach-drawer"
+            aria-label={`Ask ${COACH_NAME}`}
+            className="drawer-in fixed inset-y-0 right-0 z-50 flex w-full flex-col border-l border-line bg-paper shadow-[-24px_0_60px_rgba(0,0,0,0.55)] sm:max-w-[440px]"
+          >
+            <div className="flex items-baseline gap-3 border-b border-line px-5 py-4">
+              <div className="min-w-0">
+                <h2 className="text-title font-medium text-ink">Ask {COACH_NAME}</h2>
+                <p className="mt-0.5 text-micro text-dim">
+                  {quota ?? "one match · the replay and the numbers"}
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={onClose}
-                className="flex items-center gap-1 text-[12px] text-muted"
+                className="ml-auto flex items-center gap-1 text-caption text-muted transition-colors hover:text-ink"
                 aria-label="Close the coach"
               >
                 <X size={15} /> close
               </button>
             </div>
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-5 pb-4 pt-3">{body}</div>
-          </div>
-        ) : null}
-      </div>
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-5 pb-4 pt-4">{body}</div>
+          </aside>
+        </>
+      ) : null}
     </>
   );
 }
@@ -317,7 +327,7 @@ function Sources({ text, maxRound }: { text: string; maxRound: number }) {
   const rounds = citedRounds(text, maxRound);
   if (!rounds.length) return null;
   return (
-    <p className="mt-1.5 text-[11px] text-dim">
+    <p className="mt-1.5 text-caption text-dim">
       from {rounds.length === 1 ? "round" : "rounds"} {rounds.join(", ")}
     </p>
   );

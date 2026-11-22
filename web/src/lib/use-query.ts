@@ -14,6 +14,14 @@ import { useCallback, useSyncExternalStore } from "react";
 const EVENT = "ia-query";
 const listeners = new Set<() => void>();
 
+/** Other client state (the coach drawer) can subscribe to the same query updates. */
+export function subscribeQuery(onChange: () => void): () => void {
+  listeners.add(onChange);
+  return () => {
+    listeners.delete(onChange);
+  };
+}
+
 function emit(): void {
   for (const listener of listeners) listener();
 }
