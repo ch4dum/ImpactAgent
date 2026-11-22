@@ -112,10 +112,24 @@ def test_the_anonymous_coach_also_has_a_global_daily_cap(sample_env, pg):
     assert "busy today" in blocked.json()["detail"]
 
 
+def test_a_per_ip_blocked_request_does_not_drain_the_global_cap(sample_env, pg):
+    """Review R174: budgets are checked before either counter is incremented."""
+    env = sample_env.env
+    env.fake.turns = [FakeTurn(text=["ok"], input_tokens=1, output_tokens=1)] * 3
+    env.app.state.sample_coach_total = DailyLimiter(2)
+    env.app.state.sample_coach_limiter = DailyLimiter(1)
+    assert _chat(env, sample_env.match_id).status_code == 200
+    assert _chat(env, sample_env.match_id).status_code == 429     # this IP's budget
+    # a different /64 gets its own per-IP budget; the global counter must be only 1 of 2
+    env.app.state.sample_coach_limiter = DailyLimiter(1)
+    assert _chat(env, sample_env.match_id).status_code == 200
+
+
 def test_rate_key_groups_ipv6_by_64():
     assert rate_key("203.0.113.7") == "203.0.113.7"
     assert rate_key("2001:db8::1") == "2001:db8::/64"
     assert rate_key("2001:db8::ffff") == "2001:db8::/64"
+    assert rate_key("::ffff:203.0.113.7") == "203.0.113.7"   # IPv4-mapped, not ::/64
     assert rate_key("not-an-ip") == "not-an-ip"
 
 

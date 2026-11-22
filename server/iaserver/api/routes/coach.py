@@ -75,25 +75,29 @@ def chat(match_id: str, body: ChatIn, request: Request,
             return JSONResponse({"detail": service.ERROR_TEXT.get(exc.code, "coach error"),
                                  "code": exc.code}, status_code=503)
         if anonymous:
-            # The landing's sample match is readable without an account. The coach budget is
-            # per IP (IPv6 by /64) per day plus a global daily ceiling, and leaves no
-            # `coach_usage` row (there is no user to key it on).
+            # The landing's sample match is readable without an account; every other match needs
+            # a signed-in player / uploader. The budget leaves no `coach_usage` row.
             if not _is_sample_match(match["match_id"], s):
                 raise HTTPException(status_code=401, detail="not logged in")
-            total_allowed, _total = request.app.state.sample_coach_total.allow("total")
-            if not total_allowed:
+            # Check every budget BEFORE recording any hit: a request rejected by the per-IP limit
+            # must not drain the global ceiling (review R174). The two `check`s are separate
+            # locks, so a race can let a couple of messages through, never overrun the ceiling.
+            key = rate_key(client_ip(request, s))
+            per_ok, used = request.app.state.sample_coach_limiter.check(key)
+            if not per_ok:
+                return JSONResponse(
+                    {"detail": "daily sample coach limit reached", "code": "quota_exceeded",
+                     "used": used, "limit": s.sample_coach_messages_per_day},
+                    status_code=429)
+            total_ok, _total = request.app.state.sample_coach_total.check("total")
+            if not total_ok:
                 return JSONResponse(
                     {"detail": "the sample coach is busy today", "code": "quota_exceeded",
                      "used": s.sample_coach_messages_per_day_total,
                      "limit": s.sample_coach_messages_per_day_total},
                     status_code=429)
-            allowed, used = request.app.state.sample_coach_limiter.allow(
-                rate_key(client_ip(request, s)))
-            if not allowed:
-                return JSONResponse(
-                    {"detail": "daily sample coach limit reached", "code": "quota_exceeded",
-                     "used": used, "limit": s.sample_coach_messages_per_day},
-                    status_code=429)
+            request.app.state.sample_coach_limiter.record(key)
+            request.app.state.sample_coach_total.record("total")
             usage_id: int | None = None
         else:
             if not _can_chat(db, user, match["match_id"]):

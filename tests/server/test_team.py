@@ -12,7 +12,7 @@ import pandas as pd
 import pytest
 
 from iaserver.analysis.team import (
-    COMMIT_UNITS, _commit_seconds, _control, _first_contact, _hold_summary, _site_hit,
+    COMMIT_UNITS, _clusters, _commit_seconds, _control, _first_contact, _hold_summary, _site_hit,
     _utility_summary, _zones_from_events, zone_at, zone_owners,
 )
 
@@ -85,9 +85,15 @@ def test_a_site_hit_needs_three_players_near_the_site_centroid():
                 ("a", "PalaceAlley", 400.0, 0.0), ("b", "BombsiteB", 5000.0, 5000.0)]}
     hit = _site_hit(tracks(rows), freeze_end=0, tickrate=64, side_team="a", zones=zones)
     assert hit == {"site": "A", "second": 0, "players": 3}
+    # the first bucket that reaches 3 wins, not the later bucket with five players (R173)
+    rows[320] = [("a", "BombsiteA", 0.0, 0.0), ("a", "BombsiteA", 100.0, 0.0),
+                 ("a", "BombsiteA", 200.0, 0.0), ("a", "BombsiteA", 300.0, 0.0),
+                 ("a", "BombsiteA", 400.0, 0.0)]
+    later = _site_hit(tracks(rows), 0, 64, "a", zones)
+    assert later == {"site": "A", "second": 0, "players": 3}
     # two players only: no hit (the plant fallback is applied by the caller, not here)
     rows[0] = [("a", "BombsiteA", 0.0, 0.0), ("a", "BombsiteA", 200.0, 0.0)]
-    assert _site_hit(tracks(rows), 0, 64, "a", zones) is None
+    assert _site_hit(tracks({0: rows[0]}), 0, 64, "a", zones) is None
 
 
 def test_repeated_utility_is_one_spot_per_type_in_three_rounds():
@@ -108,6 +114,15 @@ def test_a_ct_hold_needs_the_same_player_in_the_same_spot_three_rounds():
     out = _hold_summary(points, {"Middle": {"x": 0.0, "y": 0.0, "count": 4}})
     assert [(row["label"], row["rounds"]) for row in out] == [("P1", 3)]
     assert out[0]["zone"] == "Middle" and out[0]["refs"][0]["second"] == 15
+
+
+def test_clusters_are_anchored_on_the_first_point_not_a_drifting_mean():
+    # 0, 290, 440 in a line: 290 is within 300 of 0, but 440 is 440 from the anchor -> two spots
+    points = [{"round_no": 1, "second": 1.0, "x": 0.0, "y": 0.0},
+              {"round_no": 2, "second": 1.0, "x": 290.0, "y": 0.0},
+              {"round_no": 3, "second": 1.0, "x": 440.0, "y": 0.0}]
+    clusters = _clusters(points, 300.0)
+    assert [cluster["n"] for cluster in clusters] == [2, 1]
 
 
 def test_first_contact_uses_the_attacker_position_when_the_enemy_pushes():

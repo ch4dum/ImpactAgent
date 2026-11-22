@@ -167,8 +167,9 @@ def team_patterns(data: MatchData, team: str | None = None) -> dict:
                 "page opens the replay there. A zone belongs to the team with more players in "
                 "it; a control loss has to last at least 5 s. Commitment = the seconds until "
                 "three players are 13 m from where they stood at the first contact. patterns: "
-                "t_sites = the site the T side hit (3+ players in the callout, or the plant) "
-                "with its rounds; utility = the same landing spot (within 6 m) in 3+ rounds; "
+                "t_sites = the site the T side hit (3+ players within 13 m of the site, or the "
+                "plant) with the first bucket that reached 3; utility = the same landing spot "
+                "(within 6 m) in 3+ rounds; "
                 "ct_holds = the same player within 6 m at second 15 of 3+ CT rounds. 'ours' is "
                 "the analysed team, 'theirs' the opponent.",
     }

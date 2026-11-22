@@ -341,7 +341,7 @@ def get_replay_round(match_id: str, round_no: int, db=Depends(get_db),
 def get_team(match_id: str, team: str | None = Query(default=None, pattern="^[ab]$"),
              db=Depends(get_db), reader: ParquetReader = Depends(get_reader),
              user: dict | None = Depends(optional_user)) -> dict:
-    """Team analysis (next-phase §D1–D3): zone control, entries, commitment after contact.
+    """Team analysis (next-phase §D1–D5): zone control, entries, commitment, patterns.
 
     `team` defaults to the signed-in player's team, else the uploader's team, else the loser.
     """

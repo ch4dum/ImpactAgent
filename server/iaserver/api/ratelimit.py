@@ -50,7 +50,9 @@ def rate_key(ip: str) -> str:
     except ValueError:
         return ip
     if isinstance(addr, ipaddress.IPv6Address):
-        network = ipaddress.ip_network(f"{ip}/64", strict=False)
+        if addr.ipv4_mapped is not None:      # ::ffff:1.2.3.4 is an IPv4 client
+            return str(addr.ipv4_mapped)
+        network = ipaddress.ip_network((addr, 64), strict=False)
         return f"{network.network_address}/64"
     return str(addr)
 
@@ -110,21 +112,38 @@ class DailyLimiter:
 
     def allow(self, key: str, now: float | None = None) -> tuple[bool, int]:
         """-> (allowed, used). `used` is the count after the call when allowed, else the count."""
+        allowed, used = self.check(key, now)
+        if not allowed:
+            return False, used
+        return True, self.record(key, now)
+
+    def check(self, key: str, now: float | None = None) -> tuple[bool, int]:
+        """Would `key` still fit? Never records a hit (call `record` after every check passes)."""
         if self.per_day <= 0:
             return False, 0
+        now = time.monotonic() if now is None else now
+        window = now - self.WINDOW_S
+        with self._lock:
+            hits = self._hits.get(key)
+            if hits is None:
+                return True, 0
+            while hits and hits[0] < window:
+                hits.popleft()
+            return len(hits) < self.per_day, len(hits)
+
+    def record(self, key: str, now: float | None = None) -> int:
+        """Record one hit for `key` (the caller has already checked every limiter)."""
         now = time.monotonic() if now is None else now
         window = now - self.WINDOW_S
         with self._lock:
             hits = self._hits.setdefault(key, deque())
             while hits and hits[0] < window:
                 hits.popleft()
-            if len(hits) >= self.per_day:
-                return False, len(hits)
             hits.append(now)
             if len(self._hits) > self.MAX_KEYS:
                 for old in [k for k, v in self._hits.items() if not v or v[-1] < window]:
                     del self._hits[old]
-            return True, len(hits)
+            return len(hits)
 
     def reset(self) -> None:
         with self._lock:

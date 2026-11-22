@@ -307,6 +307,7 @@ export type TeamUtilityPattern = {
 
 export type TeamHoldPattern = {
   label: string;
+  name?: string | null;
   zone: string;
   x: number;
   y: number;

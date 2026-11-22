@@ -385,7 +385,7 @@ function PatternColumn({ title, patterns, onReplay }: {
           <ul className="mt-1.5 space-y-2">
             {patterns.ct_holds.slice(0, 4).map((hold) => (
               <li key={`${hold.label}-${hold.x}-${hold.y}`} className="text-[12px] text-muted">
-                <span className="text-ink">{hold.label}</span>
+                <span className="text-ink">{hold.label}{hold.name ? ` · ${hold.name}` : ""}</span>
                 {` at ${hold.zone}`}
                 {" · "}{hold.rounds} CT rounds
                 <span className="mt-0.5 block">

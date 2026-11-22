@@ -1,4 +1,4 @@
-"""Team-level analysis from the 8 Hz replay (next-phase §D1–D3, docs/design/team-analysis.md).
+"""Team-level analysis from the 8 Hz replay (next-phase §D1–D5, docs/design/team-analysis.md).
 
 Deterministic: no LLM, no heuristic score. Every statement comes with the rounds and the second
 inside the round, so the page can open the replay at that moment.
@@ -9,6 +9,9 @@ inside the round, so the page can open the replay at that moment.
 - **entries** (§D2): the first contact of the round (earliest enemy damage) and where it happened.
 - **commitment** (§D3): after the first contact, the seconds until three players of a team are at
   least `COMMIT_UNITS` from where they stood then — the reactive rotation, ours vs theirs.
+- **patterns** (§D4–D5): the T site each side hits (3+ players within 13 m of the site, or the
+  plant), the utility landing spots repeated in 3+ rounds, and each player's CT hold spot at
+  second 15 repeated in 3+ rounds — for the analysed team (`ours`) and the opponent (`theirs`).
 
 Players the API cannot label (a redacted player without a recorded pseudonym) are left out of the
 positions: their zone would have to be guessed, and a wrong team is worse than a missing player.
@@ -31,8 +34,8 @@ MIN_COMMIT_PLAYERS = 3
 UNIT_M = 0.01905
 
 # §D4-D5 (their patterns / ours)
-SITE_HIT_PLAYERS = 3       # a T round is a hit on a site when 3 players are in its callout
-SITE_HIT_UNITS = 700.0     # ...or within 13 m of the site centroid (executes spread over the site)
+SITE_HIT_PLAYERS = 3       # a T round is a hit on a site when 3 players are within 13 m of it
+SITE_HIT_UNITS = 700.0     # ...measured from the site centroid (executes spread over the site)
 CT_HOLD_SECOND = 15.0      # the hold spot is sampled at second 15 after freeze end
 PATTERN_MIN_ROUNDS = 3     # a "repeated" spot needs this many distinct rounds
 PATTERN_CLUSTER_UNITS = 300.0   # ~6 m: the same corner, not merely the same zone
@@ -301,7 +304,6 @@ def _site_hit(tracks: dict[int, dict], freeze_end: float, tickrate: float,
         if second < 0:
             continue
         last_sample[int(second // BUCKET_S) * int(BUCKET_S)] = tick
-    best: tuple[tuple[int, int], str, int, int] | None = None
     for bucket in sorted(last_sample):
         frame = tracks[last_sample[bucket]]
         counts = {name: 0 for name in sites}
@@ -311,15 +313,13 @@ def _site_hit(tracks: dict[int, dict], freeze_end: float, tickrate: float,
             for name, centroid in sites.items():
                 if math.hypot(centroid["x"] - x, centroid["y"] - y) <= SITE_HIT_UNITS:
                     counts[name] += 1
-        for name, count in counts.items():
-            if count >= SITE_HIT_PLAYERS:
-                key = (count, -bucket)
-                if best is None or key > best[0]:
-                    best = (key, name, bucket, count)
-    if best is None:
-        return None
-    _key, name, bucket, count = best
-    return {"site": _site_name(name), "second": bucket, "players": count}
+        reached = {name: count for name, count in counts.items() if count >= SITE_HIT_PLAYERS}
+        if reached:
+            # the FIRST bucket that reaches 3 (the earliest second); if both sites reach it in
+            # the same bucket, the one with more players, then A before B
+            name = max(reached, key=lambda site: (reached[site], -list(sites).index(site)))
+            return {"site": _site_name(name), "second": bucket, "players": reached[name]}
+    return None
 
 
 def _ct_hold_points(tracks: dict[int, dict], freeze_end: float, tickrate: float,
@@ -415,7 +415,8 @@ def _utility_summary(points: list[dict], zones: dict[str, dict]) -> list[dict]:
     return sorted(out, key=lambda row: (-row["rounds"], row["type"]))[:PATTERN_LIMIT]
 
 
-def _hold_summary(points: list[dict], zones: dict[str, dict]) -> list[dict]:
+def _hold_summary(points: list[dict], zones: dict[str, dict],
+                  name_of: dict[str, str] | None = None) -> list[dict]:
     by_label: dict[str, list[dict]] = defaultdict(list)
     for point in points:
         by_label[str(point["label"])].append(point)
@@ -429,7 +430,8 @@ def _hold_summary(points: list[dict], zones: dict[str, dict]) -> list[dict]:
             if zone is None:
                 continue
             out.append({
-                "label": label, "zone": zone, "x": round(cluster["x"], 1),
+                "label": label, "name": (name_of or {}).get(label),
+                "zone": zone, "x": round(cluster["x"], 1),
                 "y": round(cluster["y"], 1), "rounds": len(rounds),
                 "refs": [{"round_no": round_no, "second": int(CT_HOLD_SECOND)}
                          for round_no in rounds],
@@ -447,6 +449,8 @@ def build_team_analysis(*, replay: dict, rounds: list[dict], players: list[dict]
     frames = replay.get("rounds") or {}
     tickrate = float(meta.get("tickrate") or 64) or 64.0
     team_of = {label_of.get(str(p.get("steam_id"))): p.get("team")
+               for p in players if label_of.get(str(p.get("steam_id")))}
+    name_of = {label_of.get(str(p.get("steam_id"))): (None if p.get("redacted") else p.get("name"))
                for p in players if label_of.get(str(p.get("steam_id")))}
     zones = _zones_from_events(kills, damages)
     opponent = "b" if team == "a" else "a"
@@ -475,6 +479,7 @@ def build_team_analysis(*, replay: dict, rounds: list[dict], players: list[dict]
     # §D4-D5: the T hits and the CT hold spots are collected inside the same round loop
     t_hits: dict[str, list[dict]] = {team: [], opponent: []}
     hold_points: dict[str, list[dict]] = {team: [], opponent: []}
+    analysed_t_rounds: dict[str, int] = {team: 0, opponent: 0}
     for r in rounds:
         round_no = int(r["round_no"])
         frame = frames.get(round_no)
@@ -482,6 +487,10 @@ def build_team_analysis(*, replay: dict, rounds: list[dict], players: list[dict]
         if frame is None or start is None or side_of.get(round_no) is None:
             continue
         tracks = _tracks(frame, meta, label_of, team_of, zones)
+        if side_of.get(round_no) == "T":
+            analysed_t_rounds[team] += 1
+        else:
+            analysed_t_rounds[opponent] += 1
         timeline, losses = _control(tracks, start, tickrate, team)
         for zone, bucket in losses.items():
             zone_losses.append({"round_no": round_no, "zone": zone, "second": bucket,
@@ -603,8 +612,7 @@ def build_team_analysis(*, replay: dict, rounds: list[dict], players: list[dict]
                               tickrate=tickrate, side_team=side)
         for side in (team, opponent)
     }
-    t_rounds = {team: sum(1 for side in side_of.values() if side == "T"),
-                opponent: sum(1 for side in side_of.values() if side == "CT")}
+    t_rounds = analysed_t_rounds
     patterns = {}
     for side, key in ((team, "ours"), (opponent, "theirs")):
         patterns[key] = {
@@ -612,7 +620,7 @@ def build_team_analysis(*, replay: dict, rounds: list[dict], players: list[dict]
             "t_rounds": t_rounds[side],
             "t_sites": _site_summary(t_hits[side]),
             "utility": _utility_summary(utility_points[side], zones),
-            "ct_holds": _hold_summary(hold_points[side], zones),
+            "ct_holds": _hold_summary(hold_points[side], zones, name_of),
         }
     return {
         "team": team,
