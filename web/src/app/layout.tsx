@@ -1,5 +1,10 @@
 import type { Metadata } from "next";
-import { Bricolage_Grotesque, Instrument_Sans, JetBrains_Mono } from "next/font/google";
+import {
+  Bricolage_Grotesque,
+  IBM_Plex_Sans_Thai,
+  Instrument_Sans,
+  JetBrains_Mono,
+} from "next/font/google";
 
 import { AppShell } from "@/components/app-shell";
 import { AuthProvider } from "@/components/auth-provider";
@@ -17,6 +22,15 @@ const body = Instrument_Sans({
   variable: "--font-instrument",
   display: "swap",
 });
+// Thai text (the coach answers, Thai UI strings) falls back to a face drawn for Thai: Plex Thai
+// shares Plex's x-height and stroke with JetBrains/Instrument, so a mixed line stays even. Every
+// Thai glyph in the product comes from here; the Latin faces above handle the rest.
+const thai = IBM_Plex_Sans_Thai({
+  weight: ["400", "500", "600"],
+  subsets: ["thai", "latin"],
+  variable: "--font-thai",
+  display: "swap",
+});
 const mono = JetBrains_Mono({
   subsets: ["latin"],
   variable: "--font-jetbrains",
@@ -30,7 +44,10 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className={`${display.variable} ${body.variable} ${mono.variable}`}>
+    <html
+      lang="en"
+      className={`${display.variable} ${body.variable} ${thai.variable} ${mono.variable}`}
+    >
       <body className="min-h-screen">
         <AuthProvider>
           <AppShell>{children}</AppShell>
