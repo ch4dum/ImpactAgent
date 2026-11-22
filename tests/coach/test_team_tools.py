@@ -7,7 +7,31 @@ import json
 from iaserver.analysis.findings import match_brief
 from iaserver.coach import persona, tools
 
-from .fixtures import make_data, make_team
+from .fixtures import REDACTED_NAME, TAG_NAME, make_data, make_team
+
+
+def test_team_block_cleans_player_names_before_the_coach(monkeypatch):
+    """R175: the name field of patterns.ct_holds is user-controlled and must be cleaned."""
+    from iaserver.coach.data import MatchData, clean_name
+
+    seen: dict = {}
+
+    def fake_build(**kwargs):
+        seen["players"] = kwargs["players"]
+        return {"team": kwargs["team"]}
+
+    monkeypatch.setattr("iaserver.analysis.team.build_team_analysis", fake_build)
+    players = [
+        {"steam_id": "1", "name": TAG_NAME, "team": "a", "redacted": False},
+        {"steam_id": "2", "name": REDACTED_NAME, "team": "a", "redacted": True},
+    ]
+    block = MatchData.team_block({"meta": {}, "rounds": {}}, [], players, {}, None, None, None)
+    assert block
+    names = {p["steam_id"]: p["name"] for p in seen["players"]}
+    expected = clean_name(TAG_NAME)
+    assert names["1"] == expected
+    assert "<" not in expected and ">" not in expected and len(expected) <= 32
+    assert names["2"] is None          # a redacted player never carries a name
 
 
 def test_team_patterns_default_to_the_users_team():

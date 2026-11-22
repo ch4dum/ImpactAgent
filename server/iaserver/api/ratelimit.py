@@ -98,8 +98,9 @@ class DailyLimiter:
     """A per-key 24 h counter for the anonymous sample coach.
 
     In-process like `RateLimiter`: one beta box means one counter, and a restart only gives the
-    demo back a few messages. Keys are pruned once their day has passed, so a stream of IPs
-    cannot grow the dict forever. The signed-in coach keeps its `coach_usage` rows instead.
+    demo back a few messages. Keys are pruned once their day has passed; `check` never creates a
+    key, so the map only grows with callers that passed every budget (`record` follows a check),
+    which the global ceiling bounds per day. The signed-in coach keeps its `coach_usage` rows.
     """
 
     MAX_KEYS = 4096

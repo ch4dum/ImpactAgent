@@ -80,8 +80,9 @@ def chat(match_id: str, body: ChatIn, request: Request,
             if not _is_sample_match(match["match_id"], s):
                 raise HTTPException(status_code=401, detail="not logged in")
             # Check every budget BEFORE recording any hit: a request rejected by the per-IP limit
-            # must not drain the global ceiling (review R174). The two `check`s are separate
-            # locks, so a race can let a couple of messages through, never overrun the ceiling.
+            # must not drain the global ceiling (review R174). The two `check`s use separate
+            # locks, so a concurrent burst can let one or two messages past a budget; the
+            # ceilings are a cost cap, not exact accounting.
             key = rate_key(client_ip(request, s))
             per_ok, used = request.app.state.sample_coach_limiter.check(key)
             if not per_ok:

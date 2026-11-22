@@ -192,10 +192,16 @@ class MatchData:
             return None
         from iaserver.analysis.team import build_team_analysis
 
+        # Player names are user-controlled (coach.md §4): the Team tab gets the raw rows, but the
+        # block that reaches the model / export carries only cleaned names (and none for a
+        # redacted player). review R175.
+        safe_players = [{**p, "name": None if p.get("redacted") else clean_name(p.get("name"))}
+                        for p in players]
         out: dict[str, dict] = {}
         for name in ("a", "b"):
             try:
-                out[name] = build_team_analysis(replay=replay, rounds=rounds, players=players,
+                out[name] = build_team_analysis(replay=replay, rounds=rounds,
+                                                players=safe_players,
                                                 label_of=label_of, team=name,
                                                 round_ticks=round_ticks, kills=kills,
                                                 damages=damages, detonations=detonations)
