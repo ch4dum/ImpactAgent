@@ -47,13 +47,13 @@ export function AuthButtons({ showDev = true }: { showDev?: boolean }) {
   if (me) {
     return (
       <div className="relative flex items-center gap-3">
-        <span className="hidden max-w-36 truncate text-[13px] text-muted sm:inline">
+        <span className="hidden max-w-36 truncate text-body text-muted sm:inline">
           {me.persona_name ?? "signed in"}
         </span>
         <button
           type="button"
           onClick={() => void signOut()}
-          className="text-[13px] text-dim underline-offset-4 transition-colors hover:text-ink hover:underline"
+          className="text-body text-dim underline-offset-4 transition-colors hover:text-ink hover:underline"
         >
           Sign out
         </button>
@@ -68,20 +68,19 @@ export function AuthButtons({ showDev = true }: { showDev?: boolean }) {
           type="button"
           onClick={() => void devLogin()}
           disabled={busy}
-          className="text-[11px] text-dim underline-offset-4 hover:text-ink hover:underline sm:text-[12px]"
+          className="hidden text-caption text-dim underline-offset-4 hover:text-ink hover:underline sm:inline-flex"
           title="Local development sign-in (never available in production)"
           aria-label="Dev sign-in"
         >
-          <span className="hidden sm:inline">Dev sign-in</span>
-          <span className="sm:hidden">Dev</span>
+          <span>Dev sign-in</span>
         </button>
       )}
-      <button type="button" onClick={steamLogin} className="btn-line !px-3.5 !py-1.5 text-[13px]">
+      <button type="button" onClick={steamLogin} className="btn-line !px-3.5 !py-1.5 text-body">
         <span className="hidden sm:inline">Sign in with Steam</span>
         <span className="sm:hidden">Sign in</span>
       </button>
       {error && (
-        <span className="absolute right-0 top-10 z-50 max-w-56 rounded border border-bad/40 bg-paper px-3 py-2 text-[12px] text-bad">
+        <span className="absolute right-0 top-10 z-50 max-w-56 rounded border border-bad/40 bg-paper px-3 py-2 text-caption text-bad">
           {error}
         </span>
       )}

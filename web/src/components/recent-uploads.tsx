@@ -10,7 +10,7 @@ import type { UploadRequest } from "@/lib/types";
 
 const STATUS: Record<string, { label: string; tone: string }> = {
   awaiting_upload: { label: "waiting for the file", tone: "text-dim" },
-  processing: { label: "parsing", tone: "text-signal" },
+  processing: { label: "parsing", tone: "text-muted" },
   done: { label: "ready", tone: "text-good" },
   failed: { label: "failed", tone: "text-bad" },
   canceled: { label: "canceled", tone: "text-dim" },
@@ -62,14 +62,14 @@ export function RecentUploads() {
   return (
     <section id="recent" className="mt-20 scroll-mt-24 border-t border-line pt-8">
       <div className="flex items-baseline justify-between gap-4">
-        <h2 className="text-[16px] font-medium text-ink">Your uploads</h2>
-        <span className="text-[11px] text-dim">unlisted</span>
+        <h2 className="text-title font-medium text-ink">Your uploads</h2>
+        <span className="text-caption text-dim">unlisted</span>
       </div>
 
       {!me ? (
-        <p className="mt-4 text-[13px] text-muted">Sign in to see your matches.</p>
+        <p className="mt-4 text-body text-muted">Sign in to see your matches.</p>
       ) : uploads.length === 0 ? (
-        <p className="mt-4 text-[13px] text-muted">Nothing here yet.</p>
+        <p className="mt-4 text-body text-muted">Nothing here yet.</p>
       ) : (
         <ul className="mt-2">
           {uploads.map((item) => {
@@ -77,19 +77,19 @@ export function RecentUploads() {
             return (
               <li
                 key={item.request_id}
-                className="flex items-center gap-4 border-t border-line py-3 text-[13px]"
+                className="flex items-center gap-4 border-t border-line py-3 text-body"
               >
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-ink">{item.filename}</p>
-                  <p className="mt-0.5 text-[11px] text-dim">
+                  <p className="mt-0.5 text-caption text-dim">
                     {relativeTime(item.created_at)} · {fileSize(item.declared_size)}
                   </p>
                 </div>
-                <span className={`text-[12px] ${status.tone}`}>{status.label}</span>
+                <span className={`text-caption ${status.tone}`}>{status.label}</span>
                 {item.match_id ? (
                   <Link
                     href={`/matches/${item.match_id}`}
-                    className="shrink-0 text-[12px] text-muted underline-offset-4 hover:text-ink hover:underline"
+                    className="shrink-0 text-caption text-muted underline-offset-4 hover:text-ink hover:underline"
                   >
                     open
                   </Link>
@@ -101,7 +101,7 @@ export function RecentUploads() {
           })}
         </ul>
       )}
-      {error ? <p className="mt-3 text-[12px] text-bad">{error}</p> : null}
+      {error ? <p className="mt-3 text-caption text-bad">{error}</p> : null}
     </section>
   );
 }

@@ -162,27 +162,27 @@ export function UploadPanel() {
 
   return (
     <section>
-      <h1 className="display text-[40px] text-ink sm:text-[56px]">Upload a demo</h1>
-      <p className="mt-2 max-w-[52ch] text-[16px] leading-relaxed text-muted">
+      <h1 className="display text-display text-ink sm:text-display-lg">Upload a demo</h1>
+      <p className="mt-2 max-w-[52ch] text-title leading-relaxed text-muted">
         One match file. It is hashed in your browser, uploaded once, then parsed on the worker.
         When it is ready the match opens by itself.
       </p>
 
-      <div className="mt-8 grid gap-6 border-t border-line pt-5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+      <div className="mt-block-lg grid gap-block border-t border-line pt-5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <div>
-          <p className="num text-[11px] text-dim">Step 1</p>
-          <h2 className="mt-1 text-[15px] text-ink">Get the demo file</h2>
-          <ul className="mt-2 space-y-1.5 text-[13px] leading-relaxed text-muted">
+          <p className="num text-caption text-dim">Step 1</p>
+          <h2 className="mt-1 text-lead text-ink">Get the demo file</h2>
+          <ul className="mt-2 space-y-1.5 text-body leading-relaxed text-muted">
             <li>
               <span className="text-ink">In the game:</span> open the scoreboard, choose{" "}
               <span className="text-ink">Watch</span> → <span className="text-ink">Download</span> for
               the match you just played. The file is saved to your game folder as{" "}
-              <span className="num text-[12px]">.dem</span>.
+              <span className="num text-caption">.dem</span>.
             </li>
             <li>
               <span className="text-ink">FACEIT:</span> the match room has a{" "}
               <span className="text-ink">Download demo</span> link. The download is a{" "}
-              <span className="num text-[12px]">.dem.gz</span> or <span className="num text-[12px]">.dem.bz2</span>;
+              <span className="num text-caption">.dem.gz</span> or <span className="num text-caption">.dem.bz2</span>;
               upload it as it is.
             </li>
             <li>Zipped archives are fine too (bzip2, gzip, zstd) — no need to unpack anything.</li>
@@ -190,9 +190,9 @@ export function UploadPanel() {
           {/* owner: drop a screenshot of the in-game download step here */}
         </div>
         <div>
-          <p className="num text-[11px] text-dim">Step 2</p>
-          <h2 className="mt-1 text-[15px] text-ink">Drop it below</h2>
-          <p className="mt-2 text-[13px] leading-relaxed text-muted">
+          <p className="num text-caption text-dim">Step 2</p>
+          <h2 className="mt-1 text-lead text-ink">Drop it below</h2>
+          <p className="mt-2 text-body leading-relaxed text-muted">
             One file per match, up to the upload limit. The same file uploaded twice opens the
             existing match instead of parsing it again. You do not need to keep the page open, but
             the match appears the moment the parse finishes.
@@ -207,17 +207,17 @@ export function UploadPanel() {
         }}
         onDragLeave={() => setDragging(false)}
         onDrop={onDrop}
-        className="mt-8 flex min-h-[380px] flex-col items-center justify-center border border-dashed px-6 py-16 text-center transition-colors sm:min-h-[440px]"
+        className="mt-block-lg flex min-h-[380px] flex-col items-center justify-center border border-dashed px-6 py-16 text-center transition-colors sm:min-h-[440px]"
         style={{
           borderColor: dragging ? "var(--color-signal)" : "var(--color-line-strong)",
-          background: dragging ? "rgba(255,90,31,0.05)" : "transparent",
+          background: dragging ? "var(--color-signal-soft)" : "transparent",
         }}
       >
         {phase === "done" && matchId ? (
           <>
-            <p className="text-[22px] text-ink">Match ready</p>
-            <p className="mt-1 text-[13px] text-muted">Opening the match…</p>
-            <Link href={`/matches/${matchId}`} className="btn-line mt-5 text-[13px]">
+            <p className="text-heading-lg text-ink">Match ready</p>
+            <p className="mt-1 text-body text-muted">Opening the match…</p>
+            <Link href={`/matches/${matchId}`} className="btn-line mt-5 text-body">
               Open it now
             </Link>
           </>
@@ -226,8 +226,8 @@ export function UploadPanel() {
         ) : !me ? (
           <>
             <CloudUpload size={26} className="text-dim" />
-            <p className="mt-4 text-[20px] text-ink">Sign in to upload</p>
-            <p className="mt-1 max-w-[44ch] text-[13px] leading-relaxed text-muted">
+            <p className="mt-4 text-heading text-ink">Sign in to upload</p>
+            <p className="mt-1 max-w-[44ch] text-body leading-relaxed text-muted">
               The file is tied to your account. Sign in, then drop it here.
             </p>
             <div className="mt-5">
@@ -241,8 +241,8 @@ export function UploadPanel() {
             </span>
             {busy ? (
               <>
-                <p className="mt-5 max-w-[36ch] truncate text-[16px] text-ink">{fileName}</p>
-                <p className="mt-1 text-[12px] text-dim">
+                <p className="mt-5 max-w-[36ch] truncate text-title text-ink">{fileName}</p>
+                <p className="mt-1 text-caption text-dim">
                   {phase === "hashing"
                     ? `hashing · ${Math.round(progress * 100)}%`
                     : phase === "uploading"
@@ -262,11 +262,11 @@ export function UploadPanel() {
               </>
             ) : (
               <>
-                <p className="mt-5 text-[20px] text-ink">Drop your demo here</p>
-                <p className="mt-1 text-[13px] text-muted">
+                <p className="mt-5 text-heading text-ink">Drop your demo here</p>
+                <p className="mt-1 text-body text-muted">
                   .dem, .dem.bz2, .dem.gz or .dem.zst · one file at a time
                 </p>
-                <label className="btn-primary mt-6 cursor-pointer text-[13px]">
+                <label className="btn-primary mt-block cursor-pointer text-body">
                   Choose a file
                   <input
                     type="file"
@@ -285,11 +285,11 @@ export function UploadPanel() {
         )}
 
         {phase === "error" && error ? (
-          <p className="mt-4 max-w-[48ch] text-[13px] leading-relaxed text-bad">{error}</p>
+          <p className="mt-4 max-w-[48ch] text-body leading-relaxed text-bad">{error}</p>
         ) : null}
       </div>
 
-      <ol className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-2 text-[12px]">
+      <ol className="mt-4 flex flex-wrap items-center gap-x-block gap-y-2 text-caption">
         {STEPS.map((step, index) => {
           const state = phase === "done" || index < activeStep
             ? "done"
@@ -315,7 +315,7 @@ export function UploadPanel() {
         })}
       </ol>
 
-      <p className="mt-3 max-w-[62ch] text-[11px] leading-relaxed text-dim">
+      <p className="mt-3 max-w-[62ch] text-caption leading-relaxed text-dim">
         Parsing runs on the server. You can close this tab; the match stays in your list. A demo
         you already uploaded links to the same match instead of a second copy.
       </p>

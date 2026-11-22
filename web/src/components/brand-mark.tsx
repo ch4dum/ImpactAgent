@@ -8,7 +8,7 @@ export function BrandMark({ size = 22 }: { size?: number }) {
       <svg width={size * 0.62} height={size * 0.62} viewBox="0 0 24 24" fill="none">
         <path
           d="M4 18 9 7l3.6 6.4L16 9l4 9"
-          stroke="#160a03"
+          stroke="var(--color-on-signal)"
           strokeWidth="2.6"
           strokeLinecap="square"
           strokeLinejoin="miter"

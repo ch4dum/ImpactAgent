@@ -10,12 +10,12 @@ import { SteamSignIn } from "@/components/steam-sign-in";
 export function Hero() {
   return (
     <section className="pt-6 sm:pt-10">
-      <h1 className="display max-w-[15ch] text-[clamp(3.4rem,9.2vw,7rem)] text-ink">
+      <h1 className="display max-w-[15ch] text-hero text-ink">
         Every round has a reason.
       </h1>
 
-      <div className="mt-7 flex flex-col gap-6 border-b border-line pb-8 sm:flex-row sm:items-end sm:justify-between">
-        <p className="max-w-[46ch] text-[18px] leading-relaxed text-muted sm:text-[19px]">
+      <div className="mt-7 flex flex-col gap-block border-b border-line pb-8 sm:flex-row sm:items-end sm:justify-between">
+        <p className="max-w-[46ch] text-title-lg leading-relaxed text-muted sm:text-title-lg">
           Sign in with Steam, upload one demo, and see the three things that decided your match.
         </p>
         <div className="flex shrink-0 flex-wrap items-center gap-3">

@@ -64,19 +64,19 @@ export function MatchesView({ initialQuery = "" }: { initialQuery?: string }) {
   }, [matches, filter, query]);
 
   if (loading || matches === null) {
-    return <div className="mt-6 h-64 animate-pulse bg-white/[0.03]" />;
+    return <div className="mt-block h-64 animate-pulse bg-white/[0.03]" />;
   }
   if (error) {
-    return <p className="mt-6 text-[13px] text-bad">{error}</p>;
+    return <p className="mt-block text-body text-bad">{error}</p>;
   }
   if (!matches.length) {
     return (
-      <div className="mt-10 border-t border-line pt-10">
-        <h1 className="display text-[36px] text-ink">No matches yet</h1>
-        <p className="mt-2 max-w-lg text-[14px] text-muted">
+      <div className="mt-section border-t border-line pt-10">
+        <h1 className="display text-display text-ink">No matches yet</h1>
+        <p className="mt-2 max-w-lg text-body-lg text-muted">
           Upload a demo and the match appears here with its replay, team analysis and coach.
         </p>
-        <Link href="/upload" className="btn-primary mt-6 text-[13px]">Upload a demo</Link>
+        <Link href="/upload" className="btn-primary mt-block text-body">Upload a demo</Link>
       </div>
     );
   }
@@ -85,29 +85,31 @@ export function MatchesView({ initialQuery = "" }: { initialQuery?: string }) {
     <div>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="display text-[34px] text-ink sm:text-[44px]">Matches</h1>
-          <p className="mt-1 text-[12px] text-dim">{rows.length} of {matches.length} matches</p>
+          <h1 className="display text-display-sm text-ink sm:text-display-md">Matches</h1>
+          <p className="mt-1 text-caption text-dim">
+            {rows.length} of {matches.length} {matches.length === 1 ? "match" : "matches"}
+          </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2 text-[12px] text-muted">
+        <div className="flex flex-wrap items-center gap-2 text-caption text-muted">
           <Filter size={13} className="text-dim" />
           <input value={query} onChange={(event) => setQuery(event.target.value)}
             placeholder="map or score" aria-label="Filter matches"
-            className="h-8 w-28 border border-line bg-transparent px-2 text-[12px] text-ink outline-none placeholder:text-dim focus:border-line-strong" />
+            className="h-8 w-28 border border-line bg-transparent px-2 text-caption text-ink outline-none placeholder:text-dim focus:border-line-strong" />
           <select value={filter.map} onChange={(event) => setFilter((current) => ({ ...current, map: event.target.value }))}
-            aria-label="Map" className="h-8 border border-line bg-transparent px-2 text-[12px] text-ink outline-none">
+            aria-label="Map" className="h-8 border border-line bg-transparent px-2 text-caption text-ink outline-none">
             <option value="all" className="bg-paper">All maps</option>
             {maps.map((map) => (
               <option key={map} value={map} className="bg-paper">{map.replace(/^de_/, "")}</option>
             ))}
           </select>
           <select value={filter.result} onChange={(event) => setFilter((current) => ({ ...current, result: event.target.value as Filter["result"] }))}
-            aria-label="Result" className="h-8 border border-line bg-transparent px-2 text-[12px] text-ink outline-none">
+            aria-label="Result" className="h-8 border border-line bg-transparent px-2 text-caption text-ink outline-none">
             <option value="all" className="bg-paper">Win or loss</option>
             <option value="win" className="bg-paper">Wins</option>
             <option value="loss" className="bg-paper">Losses</option>
           </select>
           <select value={filter.days} onChange={(event) => setFilter((current) => ({ ...current, days: event.target.value as Filter["days"] }))}
-            aria-label="Time" className="h-8 border border-line bg-transparent px-2 text-[12px] text-ink outline-none">
+            aria-label="Time" className="h-8 border border-line bg-transparent px-2 text-caption text-ink outline-none">
             <option value="all" className="bg-paper">All time</option>
             <option value="30" className="bg-paper">Last 30 days</option>
             <option value="7" className="bg-paper">Last 7 days</option>
@@ -118,7 +120,7 @@ export function MatchesView({ initialQuery = "" }: { initialQuery?: string }) {
       <div className="mt-4 overflow-x-auto">
         <table className="w-full min-w-[720px] border-collapse text-left">
           <thead>
-            <tr className="text-[11px] text-dim">
+            <tr className="text-caption text-dim">
               <th className="pb-2 pr-3 font-normal">Map</th>
               <th className="px-2 pb-2 font-normal">Date</th>
               <th className="px-2 pb-2 text-right font-normal">Score</th>
@@ -137,12 +139,12 @@ export function MatchesView({ initialQuery = "" }: { initialQuery?: string }) {
               const date = new Date(match.played_at).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
               const kd = match.deaths ? match.kills / match.deaths : match.kills;
               return (
-                <tr key={match.match_id} className="border-t border-line text-[13px] hover:bg-white/[0.03]">
+                <tr key={match.match_id} className="border-t border-line text-body hover:bg-white/[0.03]">
                   <td className="py-2.5 pr-3 capitalize text-ink">{match.map.replace(/^de_/, "")}</td>
                   <td className="px-2 py-2.5 text-muted">{date}</td>
                   <td className="num px-2 py-2.5 text-right">
                     <span className={result === "win" ? "text-good" : "text-bad"}>{match.score_a} : {match.score_b}</span>
-                    <span className="ml-2 text-[10px] text-dim">{teamName(match.team)}</span>
+                    <span className="ml-2 text-micro text-dim">{teamName(match.team)}</span>
                   </td>
                   <td className="num px-2 py-2.5 text-right text-ink">
                     {match.impact === null ? "–" : `${match.impact > 0 ? "+" : ""}${match.impact.toFixed(1)}`}
@@ -153,7 +155,7 @@ export function MatchesView({ initialQuery = "" }: { initialQuery?: string }) {
                   <td className="num px-2 py-2.5 text-right text-ink">
                     {match.aim_score === null || match.aim_score === undefined ? "–" : match.aim_score.toFixed(0)}
                   </td>
-                  <td className="px-2 py-2.5 text-right text-[11px]">
+                  <td className="px-2 py-2.5 text-right text-caption">
                     <span className={result === "win" ? "text-good" : result === "loss" ? "text-bad" : "text-dim"}>
                       {result === "win" ? "win" : result === "loss" ? "loss" : "draw"}
                     </span>

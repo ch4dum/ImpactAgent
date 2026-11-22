@@ -10,7 +10,7 @@ export function SiteHeader() {
       <div className="shell relative flex h-16 items-center justify-between gap-4">
         <Link href="/" className="flex min-w-0 items-center gap-2.5" aria-label={PRODUCT_NAME}>
           <BrandMark />
-          <span className="display truncate text-[17px] font-semibold">{PRODUCT_NAME}</span>
+          <span className="display truncate text-title-lg font-semibold">{PRODUCT_NAME}</span>
         </Link>
 
         <nav
@@ -20,13 +20,13 @@ export function SiteHeader() {
           <div className="flex items-center gap-0.5 rounded-full border border-line px-1.5 py-1.5">
             <Link
               href="/#how"
-              className="rounded-full px-3.5 py-1 text-[13px] text-muted transition-colors hover:bg-white/[0.06] hover:text-ink"
+              className="rounded-full px-3.5 py-1 text-body text-muted transition-colors hover:bg-white/[0.06] hover:text-ink"
             >
               How it works
             </Link>
             <Link
               href="/upload"
-              className="rounded-full px-3.5 py-1 text-[13px] text-muted transition-colors hover:bg-white/[0.06] hover:text-ink"
+              className="rounded-full px-3.5 py-1 text-body text-muted transition-colors hover:bg-white/[0.06] hover:text-ink"
             >
               Upload
             </Link>
@@ -36,7 +36,7 @@ export function SiteHeader() {
         <div className="flex items-center gap-3">
           <Link
             href="/upload"
-            className="text-[13px] text-muted transition-colors hover:text-ink md:hidden"
+            className="hidden text-body text-muted transition-colors hover:text-ink sm:block"
           >
             Upload
           </Link>

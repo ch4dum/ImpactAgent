@@ -67,24 +67,24 @@ export function HomeSections() {
         <section
           key={section.id}
           id={section.id}
-          className={`mt-24 grid gap-x-14 gap-y-8 border-t border-line pt-12 sm:mt-32 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] ${
+          className={`mt-24 grid gap-x-14 gap-y-block-lg border-t border-line pt-12 sm:mt-32 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] ${
             index === 0 ? "scroll-mt-24" : ""
           }`}
         >
           <div className="lg:sticky lg:top-24 lg:self-start">
-            <h2 className="display text-[36px] leading-[1.04] text-ink sm:text-[46px]">
+            <h2 className="display text-display leading-[1.04] text-ink sm:text-[46px]">
               {section.title}
             </h2>
-            <p className="mt-4 max-w-[40ch] text-[16px] leading-relaxed text-muted">{section.intro}</p>
+            <p className="mt-4 max-w-[40ch] text-title leading-relaxed text-muted">{section.intro}</p>
             <ul className="mt-5 space-y-2.5">
               {section.bullets.map((bullet) => (
-                <li key={bullet} className="flex gap-3 text-[14px] leading-snug text-muted">
-                  <span aria-hidden className="mt-[7px] h-px w-3 shrink-0 bg-signal" />
+                <li key={bullet} className="flex gap-3 text-body-lg leading-snug text-muted">
+                  <span aria-hidden className="mt-[7px] h-px w-3 shrink-0 bg-muted" />
                   <span>{bullet}</span>
                 </li>
               ))}
             </ul>
-            <Link href="#sample" className="btn-line mt-6 !px-3.5 !py-1.5 text-[12px]">
+            <Link href="#sample" className="btn-line mt-block !px-3.5 !py-1.5 text-caption">
               See it in the sample match
             </Link>
           </div>
@@ -99,18 +99,18 @@ export function HomeSections() {
                 className="h-auto w-full border border-line/60"
               />
             </div>
-            <figcaption className="mt-3 text-[11px] text-dim">{section.caption}</figcaption>
+            <figcaption className="mt-3 text-caption text-dim">{section.caption}</figcaption>
           </figure>
         </section>
       ))}
 
       <section className="mt-24 border-t border-line pt-12 sm:mt-32">
-        <div className="flex flex-wrap items-end justify-between gap-x-12 gap-y-6">
+        <div className="flex flex-wrap items-end justify-between gap-x-section-lg gap-y-block">
           <div>
-            <h2 className="display max-w-[18ch] text-[36px] leading-[1.04] text-ink sm:text-[46px]">
+            <h2 className="display max-w-[18ch] text-display leading-[1.04] text-ink sm:text-[46px]">
               Start with the demo you already have.
             </h2>
-            <p className="mt-3 max-w-[46ch] text-[15px] leading-relaxed text-muted">
+            <p className="mt-3 max-w-[46ch] text-lead leading-relaxed text-muted">
               In the game: scoreboard → watch → download. Drop the file and the match page,
               replay, team analysis and coach are waiting on the other side.
             </p>
