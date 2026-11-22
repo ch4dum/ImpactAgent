@@ -102,7 +102,7 @@ def test_finish_job_scoreboard_matches_compute_match_metrics(pg, bundle_dir):
         assert pr_n == payload["match"]["rounds_played"] * 10
         arts = pg.execute("select layer, version from match_artifacts where match_id = %s",
                           (match_id,)).fetchall()
-        assert {a["layer"] for a in arts} == {"events", "snapshot", "derived", "replay"}
+        assert {a["layer"] for a in arts} == {"events", "snapshot", "derived", "replay", "analysis"}
 
         req = pg.execute("select * from upload_requests where job_id = %s", (job_id,)).fetchone()
         assert req["status"] == "done" and str(req["match_id"]) == match_id

@@ -21,7 +21,10 @@ pytestmark = pytest.mark.integration
 
 
 def _new_app(settings, pg, bundle_dir, **overrides):
-    s = settings.model_copy(update=overrides)
+    # Pin the two values a developer's `.env` usually changes: these tests must not depend on it
+    # (the CSRF guard compares Origin, and the Steam callback compares PUBLIC_API_URL).
+    s = settings.model_copy(update={"frontend_origins": ORIGIN,
+                                    "public_api_url": "http://localhost:8000", **overrides})
     store = FakeStore()
     pool = open_pool(s.database_url_api.get_secret_value(), "api_role", min_size=1, max_size=3)
     app = create_app(s, pool=pool, store=store, reader=StubReader(bundle_dir))
@@ -414,3 +417,4 @@ def test_admin_retry_and_recompute(app_env, pg):
         pg.execute("delete from jobs where job_id = %s", (job,))
         pg.execute("delete from matches where match_id = %s", (match_id,))
         dbutil.drop_user(pg, admin["user_id"])
+

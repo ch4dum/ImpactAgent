@@ -26,7 +26,10 @@ def test_meta_endpoints(app_env):
     version = app_env.client.get("/version").json()
     assert version["pipeline_version"].startswith("p2-")
     registry = app_env.client.get("/registry").json()["metrics"]
-    assert len(registry) == 57
+    # the endpoint serves the registry itself: compare with the registry, not a hand-kept count
+    from impactagent.metrics.registry import load_registry
+
+    assert len(registry) == len(load_registry())
     assert {"id", "label", "unit", "direction"} <= set(registry[0])
 
 

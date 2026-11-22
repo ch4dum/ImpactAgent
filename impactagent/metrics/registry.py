@@ -19,11 +19,13 @@ AGGREGATIONS = {"ratio", "median", "sum", "mean"}
 # hltv_rating is a formula over summed inputs (recompute).
 #   sum_numden = Σ numerator / Σ denominator (metric_values carries num/den)
 #   sum        = add the values (counts)
+#   mean       = mean of the per-match values (0-100 scores and ± rating components, which are
+#                not ratios and must not be summed)
 #   recompute  = recompute from the event / derived tables; num/den stay null
-CROSS_MATCHES = {"sum_numden", "sum", "recompute"}
+CROSS_MATCHES = {"sum_numden", "sum", "mean", "recompute"}
 # allowed `cross_match` per `aggregation`
 CROSS_MATCH_ALLOWED = {"ratio": {"sum_numden"}, "median": {"recompute"}, "sum": {"sum"},
-                       "mean": {"sum_numden", "recompute"}}
+                       "mean": {"sum_numden", "recompute", "mean"}}
 STATUSES = {"exact", "calibrating", "custom"}
 SCOPES = {"all", "CT", "T"}
 

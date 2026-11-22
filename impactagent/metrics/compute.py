@@ -24,6 +24,7 @@ from impactagent.constants import (
 from impactagent.metrics import numden
 from impactagent.metrics.aim_score import aim_score_value
 from impactagent.metrics.aim import aim_metrics
+from impactagent.metrics.ratings import rating_scores
 from impactagent.metrics.rws import rws_metrics
 from impactagent.parse.demo import ParsedDemo
 
@@ -432,6 +433,9 @@ def match_tables(p: ParsedDemo, events: pd.DataFrame | None = None) -> dict[str,
     impact = impact_metrics(replace(p, kills=all_kills), events)
     names = p.players.set_index("steam_id")[["name", "team"]]
     metrics = names.join(gen).join(util).join(trades).join(clutch).join(aim).join(rws).join(impact).copy()
+    # Our own four ratings (docs/design/ratings.md): Utility / Positioning 0-100, Clutching /
+    # Opening Duels ±. They read the columns above, so they are joined after every group.
+    metrics = metrics.join(rating_scores(metrics, clutches))
     # Aim 0-100 (§F): a composite of the aim columns above, written like every other metric so the
     # registry, metric_values and the scoreboard read one value (docs/design/aim-score.md).
     metrics["aim_score"] = pd.Series(

@@ -813,3 +813,62 @@
   ref: docs/design/aim-score.md
   note: our own composite metric; the per-match value is the weighted mean of the component points, and across matches it is recomputed per match and averaged (docs/design/aim-score.md#cross-match-profile)
   status: custom
+- id: utility_score
+  label: Utility Score
+  category: utility
+  unit: score
+  format: "0"
+  direction: higher_better
+  aggregation: mean
+  cross_match: mean
+  source: weighted 0-100 over enemies_flashed_per_flash / flash_assist_pct / he_damage_per_he / flash_blind_duration_avg / unused_utility_on_death_avg (docs/design/ratings.md)
+  scopes: [all]
+  coach_hint: 0-100 utility score for this match; it rises with grenades that hit and blind enemies and falls with utility wasted on death.
+  ref: docs/design/ratings.md
+  note: our own composite metric (not a Leetify formula); the profile shows the mean of the per-match values, the score is not a ratio
+  status: custom
+
+- id: positioning_score
+  label: Positioning Score
+  category: positioning
+  unit: score
+  format: "0"
+  direction: higher_better
+  aggregation: mean
+  cross_match: mean
+  source: weighted 0-100 over opening_success_pct / trade success / traded-death success / kast / rounds_survived_pct (docs/design/ratings.md)
+  scopes: [all]
+  coach_hint: 0-100 positioning score for this match; it rewards winning the first duel, trading and being tradeable.
+  ref: docs/design/ratings.md
+  note: our own composite metric (not a Leetify formula); the trade ratios are score inputs, the counts stay in the registry
+  status: custom
+
+- id: clutch_rating
+  label: Clutching
+  category: rating
+  unit: pt
+  format: "+0.0"
+  direction: higher_better
+  aggregation: mean
+  cross_match: mean
+  source: Σ clutch points / rounds played; won = +enemies left, lost = -1, saved = -0.5 (docs/design/ratings.md)
+  scopes: [all]
+  coach_hint: Points per round from clutch situations; winning a 1v3 is worth three times a 1v1.
+  ref: docs/design/ratings.md
+  note: our own rating component, signed like the impact rating; 0 when the player had no clutch
+  status: custom
+
+- id: opening_rating
+  label: Opening Duels
+  category: rating
+  unit: pt
+  format: "+0.0"
+  direction: higher_better
+  aggregation: mean
+  cross_match: mean
+  source: (opening wins - untraded opening deaths - 0.5 x traded opening deaths) / rounds played (docs/design/ratings.md)
+  scopes: [all]
+  coach_hint: Points per round from the first duel of the round; an opening death that gets traded costs less.
+  ref: docs/design/ratings.md
+  note: our own rating component, signed like the impact rating
+  status: custom

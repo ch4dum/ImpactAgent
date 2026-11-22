@@ -90,7 +90,9 @@ def test_redact_table_keeps_dtype_and_nulls(bundle_dir, tmp_path):
     # only the redacted player's rows carry the pseudonym; the rest are untouched strings
     assert ticks["steamid"].astype(str).str.startswith("7656119").sum() > 0
 
-    meta_text = (copy / "replay" / "r2" / "meta.json").read_text(encoding="utf-8")
+    manifest = json.loads((copy / "manifest.json").read_text(encoding="utf-8"))
+    meta_text = (copy / manifest["layers"]["replay"]["prefix"] / "meta.json").read_text(
+        encoding="utf-8")
     assert steam_id not in meta_text and name not in meta_text
 
     manifest = json.loads((copy / "manifest.json").read_text(encoding="utf-8"))
@@ -145,7 +147,8 @@ def test_redact_job_rewrites_the_bundle_in_storage(settings, pg, bundle_dir):
             store.get_bytes(f"{store.bundle_prefix(dem_sha)}/events/p2/kills.parquet")))
         assert steam_id not in set(kills["attacker_id"].astype(str))
         assert not store.list(f"{store.bundle_prefix(dem_sha)}/derived/{old_version}/")
-        meta = store.get_json(f"{store.bundle_prefix(dem_sha)}/replay/r2/meta.json")
+        meta = store.get_json(
+            f"{store.bundle_prefix(dem_sha)}/{manifest['layers']['replay']['prefix']}/meta.json")
         assert steam_id not in json.dumps(meta)
         # R161: the worker records the id -> hash mapping the API uses to label the hidden player
         mapping = pg.execute("select pseudonym from redacted_pseudonyms where steam_id = %s",
@@ -214,7 +217,8 @@ def test_ingest_after_redaction_redacts_before_upload(settings, pg, bundle_dir):
         assert steam_id not in set(ticks["steamid"].astype(str))
         assert name not in set(ticks["name"].astype(str))
 
-        meta = store.get_json(f"{prefix}/replay/r2/meta.json")
+        stored = store.bundle_manifest(row["dem_sha256"])
+        meta = store.get_json(f"{prefix}/{stored['layers']['replay']['prefix']}/meta.json")
         assert steam_id not in json.dumps(meta) and name not in json.dumps(meta)
         player = pg.execute("select redacted from match_players where match_id = %s and "
                             "steam_id = %s", (row["match_id"], steam_id)).fetchone()
