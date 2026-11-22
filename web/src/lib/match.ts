@@ -24,10 +24,6 @@ export function matchClock(tick: number, tickrate: number | null | undefined): s
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-export function teamLabel(team: "a" | "b"): string {
-  return team === "a" ? "Team A" : "Team B";
-}
-
 export function difficultyLabel(value: number | null | undefined): string {
   if (value === null || value === undefined) return "–";
   return numberFormat.format(value);

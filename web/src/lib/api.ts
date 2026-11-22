@@ -19,8 +19,26 @@ function errorDetail(body: unknown): unknown {
   return body;
 }
 
-/** JSON call to the coach API. Cookies are sent on every request (session or nothing). */
-export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+/**
+ * GET responses are cached for the session, so switching a match tab (Overview → Replay → Team)
+ * does not refetch the scoreboard / findings / registry, and one in-flight request is shared by
+ * two components asking for the same URL. Writes never read or fill the cache; a failed GET is
+ * dropped immediately; `clearApiCache()` (sign-in / sign-out) empties it.
+ */
+const TTL_MS = 5 * 60_000;
+const MAX_ENTRIES = 80;
+const cache = new Map<string, { at: number; value: Promise<unknown> }>();
+
+export function clearApiCache(): void {
+  cache.clear();
+}
+
+/** Only for tests / diagnostics: how many GET responses are cached right now. */
+export function apiCacheSize(): number {
+  return cache.size;
+}
+
+async function request<T>(path: string, init: RequestInit): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
   const headers = new Headers(init.headers);
   if (init.body && typeof init.body === "string" && !headers.has("Content-Type")) {
@@ -45,6 +63,35 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
+}
+
+/**
+ * JSON call to the coach API. Cookies are sent on every request (session or nothing).
+ * `init.cache === "reload"` bypasses the in-memory cache (a manual refresh).
+ */
+export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const method = (init.method ?? "GET").toUpperCase();
+  const cacheable = method === "GET" && init.signal === undefined && init.cache !== "reload";
+  if (!cacheable) return request<T>(path, init);
+
+  const hit = cache.get(path);
+  if (hit && Date.now() - hit.at < TTL_MS) {
+    cache.delete(path);              // refresh the LRU order
+    cache.set(path, hit);
+    return hit.value as Promise<T>;
+  }
+  const value = request<T>(path, init);
+  cache.set(path, { at: Date.now(), value });
+  while (cache.size > MAX_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+  value.catch(() => {
+    // never cache a failure: the next caller retries
+    if (cache.get(path)?.value === value) cache.delete(path);
+  });
+  return value;
 }
 
 export function wsUrl(path: string): string {

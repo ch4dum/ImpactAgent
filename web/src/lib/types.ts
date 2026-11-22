@@ -60,6 +60,8 @@ export type Match = {
   played_at: string;
   pipeline_version: string;
   created_at: string;
+  /** Where the demo came from (detected from the demo header at parse). */
+  source?: "upload" | "mm" | "faceit" | null;
 };
 
 export type MatchResponse = { match: Match; players: Player[] };
@@ -80,9 +82,17 @@ export type PlayerMatch = {
   hs_pct: number | null;
   impact: number | null;
   aim_score: number | null;
+  /** 0–100 utility score of this match (our own formula, registry `utility_score`). */
+  utility_score?: number | null;
+  /** Rating 1.0 of this match. */
+  rating?: number | null;
+  /** Where the demo came from: `upload`, Valve `mm`, or `faceit`. */
+  source?: "upload" | "mm" | "faceit" | null;
   score_a: number;
   score_b: number;
   winner: "a" | "b" | "draw";
+  /** Highest-rated player on the player's own team in that match (team naming rule 3). */
+  team_top?: string | null;
 };
 
 export type Round = {
@@ -202,12 +212,24 @@ export type ReplayFramePlayer = {
   team: "a" | "b" | null;
   x: (number | null)[];
   y: (number | null)[];
+  z?: (number | null)[];
   yaw: (number | null)[];
+  pitch?: (number | null)[];
   hp: number[];
   armor: number[];
   weapon: number[];
   alive: number[];
+  /** flag bits: ducking 1 · scoped 2 · defusing 4 · blind 8 · bomb 16 · helmet 32 · defuser 64 ·
+   * airborne 128 · spotted 256 (pipeline/replay.py FLAG_BITS). */
   flags: number[];
+  /** money (r3) */
+  money?: (number | null)[];
+  flash?: (number | null)[];
+  smoke?: (number | null)[];
+  he?: (number | null)[];
+  molly?: (number | null)[];
+  /** who spotted this player: a bit per player index (r3, `approximate_spotted_by`) */
+  spotted_by?: (number | null)[];
 };
 
 export type ReplayRoundInfo = {
@@ -324,8 +346,7 @@ export type TeamPatterns = {
   ct_holds: TeamHoldPattern[];
 };
 
-export type TeamResponse = {
-  team: "a" | "b";
+export type TeamResponse = {  team: "a" | "b";
   team_name: string;
   opponent: "a" | "b";
   sides: { CT: number; T: number };
@@ -362,4 +383,62 @@ export type TeamResponse = {
     pattern_cluster_units?: number;
     pattern_cluster_metres?: number;
   };
+};
+
+/** One attacker -> victim pair of `GET /matches/{id}/head-to-head` (labels). */
+export type H2HPair = { attacker: string; victim: string; kills: number; damage: number };
+
+export type HeadToHeadResponse = {
+  players: { label: string; name: string; team: "a" | "b"; redacted: boolean }[];
+  pairs: H2HPair[];
+};
+
+/** One row of the Activity table (`GET /matches/{id}/activity`): a player across the rounds. */
+export type ActivityRow = {
+  label: string;
+  name: string;
+  team: "a" | "b";
+  kills: number;
+  deaths: number;
+  damage: number;
+  rounds: { round_no: number; kills: number; deaths: number; damage: number; survived: boolean }[];
+};
+
+export type ActivityResponse = {
+  rounds: { round_no: number; ct_team: "a" | "b" | null }[];
+  players: ActivityRow[];
+};
+
+/** `GET /matches/{id}/zones`: one callout with its share / K/D and the kills to click through. */
+export type ZoneEvent = {
+  round_no: number;
+  tick: number;
+  kind: "kill" | "death";
+  x: number | null;
+  y: number | null;
+  weapon: string | null;
+  headshot: boolean;
+};
+
+export type ZoneStat = {
+  name: string;
+  x: number;
+  y: number;
+  kills: number;
+  deaths: number;
+  events: number;
+  share: number;
+  kd: number | null;
+  tone: "good" | "bad" | "even" | "none";
+  points: ZoneEvent[];
+};
+
+export type ZonesResponse = {
+  zones: ZoneStat[];
+  kills: number;
+  deaths: number;
+  events: number;
+  scope: "me" | "team";
+  label: string | null;
+  filters: { side: string; phase: string; economy: string };
 };

@@ -2,16 +2,24 @@
 
 import { useMemo, useState } from "react";
 
+import { Activity } from "@/components/match/activity";
+import { Timeline } from "@/components/match/timeline";
 import { formatMetric } from "@/lib/metrics";
 import type { PlayerRow } from "@/lib/match";
-import { teamName } from "@/lib/format";
-import type { RegistryMetric } from "@/lib/types";
+import { useTeamLabel } from "@/components/team-names";
+import type { Kill, Player, RegistryMetric, Round } from "@/lib/types";
 
 type Props = {
   rows: PlayerRow[];
   registry: RegistryMetric[];
   winner: "a" | "b" | "draw";
   onSelect?: (key: string) => void;
+  matchId: string;
+  rounds: Round[];
+  kills: Kill[];
+  players: Player[];
+  tickrate: number;
+  onReplay: (roundNo: number, seconds?: number) => void;
 };
 
 const TABS = [
@@ -21,6 +29,8 @@ const TABS = [
   { id: "trades", label: "Trades" },
   { id: "opening", label: "Opening Duels" },
   { id: "clutch", label: "Clutches" },
+  { id: "timeline", label: "Timeline" },
+  { id: "activity", label: "Activity" },
 ] as const;
 type TabId = (typeof TABS)[number]["id"];
 
@@ -74,6 +84,8 @@ export function metricIds(tab: TabId, registry: RegistryMetric[]): string[] {
   }
   if (tab === "opening") return all.filter((id) => id.startsWith("opening"));
   if (tab === "clutch") return all.filter((id) => id.startsWith("clutch"));
+  // Timeline / Activity are event views, not metric tables
+  if (tab === "timeline" || tab === "activity") return [];
   return byCategory(tab);
 }
 
@@ -87,7 +99,9 @@ function tone(value: number | null, min: number, max: number, higher: boolean): 
 }
 
 /** Details (§B4): the full metric tables per group, two teams, best value starred, colour-scaled. */
-export function DetailsView({ rows, registry, winner, onSelect }: Props) {
+export function DetailsView({ rows, registry, winner, onSelect, matchId, rounds, kills, players,
+                             tickrate, onReplay }: Props) {
+  const label = useTeamLabel();
   const [tab, setTab] = useState<TabId>("general");
   const byId = useMemo(() => new Map(registry.map((metric) => [metric.id, metric])), [registry]);
   const ids = useMemo(() => metricIds(tab, registry), [tab, registry]);
@@ -124,7 +138,16 @@ export function DetailsView({ rows, registry, winner, onSelect }: Props) {
         ))}
       </div>
 
-      {columns.length === 0 ? (
+      {tab === "timeline" ? (
+        <div className="mt-4">
+          <Timeline rounds={rounds} kills={kills} players={players} tickrate={tickrate}
+            onReplay={onReplay} />
+        </div>
+      ) : tab === "activity" ? (
+        <div className="mt-4">
+          <Activity matchId={matchId} players={players} onReplay={onReplay} />
+        </div>
+      ) : columns.length === 0 ? (
         <p className="mt-5 text-body text-muted">No metrics in this group for this match.</p>
       ) : (
         <div className="mt-4 overflow-x-auto">
@@ -147,7 +170,7 @@ export function DetailsView({ rows, registry, winner, onSelect }: Props) {
                 <tr>
                   <th colSpan={columns.length + 1} className="border-t border-line-strong py-2 text-left">
                     <span className="flex items-baseline gap-2">
-                      <span className="text-caption font-semibold text-ink">{teamName(team)}</span>
+                      <span className="text-caption font-semibold text-ink">{label(team)}</span>
                       {winner === "a" || winner === "b" ? (
                         <span className={`text-micro ${winner === team ? "text-good" : "text-bad"}`}>
                           {winner === team ? "WIN" : "LOSS"}

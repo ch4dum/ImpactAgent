@@ -1,4 +1,5 @@
 import type { MapPlan, ReplayZoneControl } from "@/lib/types";
+import { weaponName as weaponText } from "@/lib/weapon-icons";
 
 /** A 2D point in game units. */
 export type Point = { x: number; y: number };
@@ -141,15 +142,12 @@ export function weaponName(weapons: { id: number; name: string | null }[], id: n
   return weapons.find((weapon) => weapon.id === id)?.name ?? "";
 }
 
-/** Short, human names for the weapons the HUD shows. */
+/**
+ * Short, human names for the weapons the HUD shows. One source with the icons:
+ * `lib/weapon-icons.ts` resolves both the display names of the replay frames ("flip knife") and
+ * the internal names of the kill table ("knife_flip") through `public/killicons/aliases.json`
+ * (the old hand-written map silently missed most of them — review of replay-standard §5).
+ */
 export function weaponLabel(name: string): string {
-  const map: Record<string, string> = {
-    ak47: "AK-47", m4a1: "M4A4", m4a1_silencer: "M4A1-S", awp: "AWP", ssg08: "SSG 08",
-    glock: "Glock", usp_silencer: "USP-S", hkp2000: "P2000", deagle: "Deagle", p250: "P250",
-    tec9: "Tec-9", fiveseven: "Five-SeveN", mp9: "MP9", mac10: "MAC-10", mp7: "MP7",
-    ump45: "UMP-45", p90: "P90", galilar: "Galil", famas: "FAMAS", aug: "AUG", sg556: "SG 553",
-    g3sg1: "G3SG1", scar20: "SCAR-20", nova: "Nova", xm1014: "XM1014", m249: "M249",
-    negev: "Negev", knife: "Knife", taser: "Zeus", c4: "C4",
-  };
-  return map[name] ?? (name ? name.replace(/_/g, " ") : "");
+  return weaponText(name);
 }

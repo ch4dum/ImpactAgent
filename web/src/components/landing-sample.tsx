@@ -6,9 +6,22 @@ import { useEffect, useState } from "react";
 
 import { FindingsList } from "@/components/match/findings";
 import { api } from "@/lib/api";
-import { matchDate, teamName } from "@/lib/format";
+import { matchDate } from "@/lib/format";
 import { SAMPLE_FINDINGS, SAMPLE_MATCH, SAMPLE_PLAYERS } from "@/lib/sample";
-import type { FindingsResponse, MatchResponse } from "@/lib/types";
+import { teamLabels } from "@/lib/teams";
+import type { FindingsResponse, MatchResponse, Player } from "@/lib/types";
+
+function labelsOf(players: Player[]) {
+  return teamLabels({
+    players: players.map((player) => ({
+      team: player.team,
+      name: player.name,
+      rating: player.metrics.all?.hltv_rating?.[0] ?? null,
+      impact: player.impact,
+      kills: player.kills,
+    })),
+  });
+}
 
 /**
  * The landing's real sample match (next-phase §A): `GET /sample` returns the one match the owner
@@ -52,6 +65,7 @@ export function LandingSample() {
   const three = (mvpLabel && findings?.players[mvpLabel]?.findings) || [];
   const round = three.find((finding) => finding.round_no)?.round_no ?? 1;
   const rating = mvp?.metrics?.all?.hltv_rating?.[0];
+  const labels = labelsOf(sample.players);
 
   const openRound = (roundNo: number) => {
     router.push(`/matches/${match.match_id}?tab=replay&round=${roundNo}&t=0`);
@@ -71,7 +85,7 @@ export function LandingSample() {
               </span>
             </div>
             <span className="text-caption text-dim">
-              {match.winner === "draw" ? "Draw" : `${teamName(match.winner)} won`} ·{" "}
+              {match.winner === "draw" ? "Draw" : `${labels[match.winner as "a" | "b"]} won`} ·{" "}
               {matchDate(match).label} · public sample
             </span>
           </div>
@@ -141,7 +155,7 @@ function StaticSample() {
                 {SAMPLE_MATCH.score_a} : {SAMPLE_MATCH.score_b}
               </span>
             </div>
-            <span className="text-caption text-dim">Team A won · sample data</span>
+            <span className="text-caption text-dim">{labelsOf(SAMPLE_PLAYERS).a} won · sample data</span>
           </div>
           <div className="grid gap-x-stack-lg gap-y-4 pt-4 sm:grid-cols-[minmax(0,1fr)_230px]">
             <div>

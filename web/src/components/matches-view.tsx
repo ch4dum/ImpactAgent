@@ -2,13 +2,13 @@
 
 import { ArrowUpRight, Filter } from "lucide-react";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useMemo, useState, useEffect } from "react";
 
 import { useAuth } from "@/components/auth-provider";
+import { SourceIcon } from "@/components/source-icon";
 import { api } from "@/lib/api";
-import { teamName } from "@/lib/format";
 import type { PlayerMatch } from "@/lib/types";
-import { useEffect } from "react";
 
 type Filter = { map: string; result: "all" | "win" | "loss"; days: "all" | "30" | "7" };
 
@@ -19,15 +19,68 @@ function resultOf(match: PlayerMatch): "win" | "loss" | "draw" {
   return match.winner === match.team ? "win" : "loss";
 }
 
+function kdOf(match: PlayerMatch): number {
+  return match.deaths ? match.kills / match.deaths : match.kills;
+}
+
+function scoreOf(match: PlayerMatch): number {
+  return match.team === "a" ? match.score_a : match.score_b;
+}
+
+type Column = {
+  id: string;
+  label: string;
+  title: string;
+  higher: boolean;
+  value: (match: PlayerMatch) => number | string | null;
+};
+
+/** ก้อน 2 (sitemap §3.3): Map · Date · Score · Rating · K · D · K/D · Aim · Utility · Source. */
+export const MATCH_COLUMNS: Column[] = [
+  { id: "map", label: "Map", title: "Map", higher: true, value: (m) => m.map },
+  { id: "date", label: "Date", title: "Date played", higher: true,
+    value: (m) => new Date(m.played_at).getTime() },
+  { id: "score", label: "Score", title: "Your score first", higher: true, value: scoreOf },
+  { id: "rating", label: "Rating", title: "Rating 1.0", higher: true,
+    value: (m) => m.rating ?? null },
+  { id: "kills", label: "K", title: "Kills", higher: true, value: (m) => m.kills },
+  { id: "deaths", label: "D", title: "Deaths", higher: false, value: (m) => m.deaths },
+  { id: "kd", label: "K/D", title: "Kill / death", higher: true, value: kdOf },
+  { id: "aim", label: "Aim", title: "Aim score 0–100", higher: true,
+    value: (m) => m.aim_score ?? null },
+  { id: "utility", label: "Utility", title: "Utility score 0–100", higher: true,
+    value: (m) => m.utility_score ?? null },
+  { id: "source", label: "Source", title: "Where the demo came from", higher: true,
+    value: (m) => m.source ?? "upload" },
+];
+
+function num(value: number | null | undefined, digits = 1): string {
+  return value === null || value === undefined || Number.isNaN(value)
+    ? "–" : value.toFixed(digits);
+}
+
+/** A 0–100 value as a value + a thin bar, so a column of them reads at a glance. */
+function MiniBar({ value }: { value: number | null | undefined }) {
+  const width = typeof value === "number" ? Math.max(0, Math.min(100, value)) : 0;
+  return (
+    <span className="flex flex-col items-end gap-1">
+      <span className="num leading-none">{typeof value === "number" ? value.toFixed(0) : "–"}</span>
+      <span className="h-[3px] w-9 bg-white/[0.07]" aria-hidden>
+        <span className="block h-full bg-ink/70" style={{ width: `${width}%` }} />
+      </span>
+    </span>
+  );
+}
+
 /** The matches table: our matches only (the product has no public match list, §9). */
 export function MatchesView({ initialQuery = "" }: { initialQuery?: string }) {
   const { me, loading } = useAuth();
+  const router = useRouter();
   const [matches, setMatches] = useState<PlayerMatch[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [filter, setFilter] = useState<Filter>({
-    map: "all", result: "all", days: "all",
-  });
+  const [filter, setFilter] = useState<Filter>({ map: "all", result: "all", days: "all" });
   const [query, setQuery] = useState(initialQuery);
+  const [sort, setSort] = useState<{ id: string; dir: 1 | -1 }>({ id: "date", dir: -1 });
 
   useEffect(() => {
     if (!me) return;
@@ -52,7 +105,7 @@ export function MatchesView({ initialQuery = "" }: { initialQuery?: string }) {
   const rows = useMemo(() => {
     const now = referenceTime(matches);
     const needle = query.trim().toLowerCase();
-    return (matches ?? []).filter((match) => {
+    const kept = (matches ?? []).filter((match) => {
       if (filter.map !== "all" && match.map !== filter.map) return false;
       if (filter.result !== "all" && resultOf(match) !== filter.result) return false;
       const age = (now - new Date(match.played_at).getTime()) / 86_400_000;
@@ -61,7 +114,19 @@ export function MatchesView({ initialQuery = "" }: { initialQuery?: string }) {
         && !`${match.score_a}:${match.score_b}`.includes(needle)) return false;
       return true;
     });
-  }, [matches, filter, query]);
+    const column = MATCH_COLUMNS.find((entry) => entry.id === sort.id) ?? MATCH_COLUMNS[1];
+    return [...kept].sort((a, b) => {
+      const left = column.value(a);
+      const right = column.value(b);
+      if (left === null && right === null) return 0;
+      if (left === null) return 1;
+      if (right === null) return -1;
+      if (typeof left === "string" || typeof right === "string") {
+        return String(left).localeCompare(String(right)) * sort.dir;
+      }
+      return (left - right) * sort.dir;
+    });
+  }, [matches, filter, query, sort]);
 
   if (loading || matches === null) {
     return <div className="mt-stack h-64 animate-pulse bg-white/[0.03]" />;
@@ -80,6 +145,10 @@ export function MatchesView({ initialQuery = "" }: { initialQuery?: string }) {
       </div>
     );
   }
+
+  const toggle = (column: Column) => setSort((current) => current.id === column.id
+    ? { id: column.id, dir: current.dir === 1 ? -1 : 1 }
+    : { id: column.id, dir: column.higher ? -1 : 1 });
 
   return (
     <div>
@@ -118,51 +187,70 @@ export function MatchesView({ initialQuery = "" }: { initialQuery?: string }) {
       </div>
 
       <div className="mt-4 overflow-x-auto">
-        <table className="w-full min-w-[720px] border-collapse text-left">
+        <table className="w-full min-w-[760px] border-collapse text-left">
           <thead>
             <tr className="text-caption text-dim">
-              <th className="pb-2 pr-3 font-normal">Map</th>
-              <th className="px-2 pb-2 font-normal">Date</th>
-              <th className="px-2 pb-2 text-right font-normal">Score</th>
-              <th className="px-2 pb-2 text-right font-normal">Impact</th>
-              <th className="px-2 pb-2 text-right font-normal">K</th>
-              <th className="px-2 pb-2 text-right font-normal">D</th>
-              <th className="px-2 pb-2 text-right font-normal">K/D</th>
-              <th className="px-2 pb-2 text-right font-normal">Aim</th>
-              <th className="px-2 pb-2 text-right font-normal">Status</th>
-              <th className="pb-2 pl-2" />
+              {MATCH_COLUMNS.map((column) => {
+                const active = sort.id === column.id;
+                return (
+                  <th key={column.id} scope="col"
+                    className="px-1.5 pb-2 text-right font-normal first:pl-0 first:text-left last:pr-0"
+                    aria-sort={active ? (sort.dir === 1 ? "ascending" : "descending") : "none"}>
+                    <button type="button" onClick={() => toggle(column)}
+                      title={`Sort by ${column.title}`}
+                      className={`inline-flex items-center gap-1 transition-colors hover:text-ink ${active ? "text-ink" : ""}`}>
+                      {column.label}
+                      <span aria-hidden className="text-micro">{active ? (sort.dir === 1 ? "↑" : "↓") : ""}</span>
+                    </button>
+                  </th>
+                );
+              })}
+              <th scope="col" className="w-6 pb-2"><span className="sr-only">Open</span></th>
             </tr>
           </thead>
           <tbody>
             {rows.map((match) => {
               const result = resultOf(match);
-              const date = new Date(match.played_at).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
-              const kd = match.deaths ? match.kills / match.deaths : match.kills;
+              const date = new Date(match.played_at).toLocaleDateString("en-GB", {
+                day: "2-digit", month: "short", year: "numeric",
+              });
+              const went = (event: React.MouseEvent | React.KeyboardEvent) => {
+                // let a real link / button do its own thing, and a ctrl-click open a new tab
+                if ((event.target as HTMLElement).closest("a,button")) return;
+                if (event.type === "click" && (event as React.MouseEvent).metaKey) return;
+                router.push(`/matches/${match.match_id}`);
+              };
               return (
-                <tr key={match.match_id} className="border-t border-line text-body hover:bg-white/[0.03]">
-                  <td className="py-2.5 pr-3 capitalize text-ink">{match.map.replace(/^de_/, "")}</td>
-                  <td className="px-2 py-2.5 text-muted">{date}</td>
-                  <td className="num px-2 py-2.5 text-right">
-                    <span className={result === "win" ? "text-good" : "text-bad"}>{match.score_a} : {match.score_b}</span>
-                    <span className="ml-2 text-micro text-dim">{teamName(match.team)}</span>
+                <tr key={match.match_id} onClick={went}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      router.push(`/matches/${match.match_id}`);
+                    }
+                  }}
+                  tabIndex={0}
+                  className="cursor-pointer border-t border-line text-body transition-colors hover:bg-white/[0.03] focus-visible:bg-white/[0.04]">
+                  <td className="py-2 pr-2 pl-0">
+                    <Link href={`/matches/${match.match_id}`}
+                      className="capitalize text-ink hover:text-signal">
+                      {match.map.replace(/^de_/, "")}
+                    </Link>
                   </td>
-                  <td className="num px-2 py-2.5 text-right text-ink">
-                    {match.impact === null ? "–" : `${match.impact > 0 ? "+" : ""}${match.impact.toFixed(1)}`}
-                  </td>
-                  <td className="num px-2 py-2.5 text-right text-ink">{match.kills}</td>
-                  <td className="num px-2 py-2.5 text-right text-muted">{match.deaths}</td>
-                  <td className="num px-2 py-2.5 text-right text-muted">{kd.toFixed(2)}</td>
-                  <td className="num px-2 py-2.5 text-right text-ink">
-                    {match.aim_score === null || match.aim_score === undefined ? "–" : match.aim_score.toFixed(0)}
-                  </td>
-                  <td className="px-2 py-2.5 text-right text-caption">
-                    <span className={result === "win" ? "text-good" : result === "loss" ? "text-bad" : "text-dim"}>
-                      {result === "win" ? "win" : result === "loss" ? "loss" : "draw"}
+                  <td className="num px-1.5 py-2 text-right text-muted">{date}</td>
+                  <td className="num px-1.5 py-2 text-right">
+                    <span className={result === "win" ? "text-good" : result === "loss" ? "text-bad" : "text-muted"}>
+                      {match.score_a} : {match.score_b}
                     </span>
                   </td>
-                  <td className="py-2.5 pl-2 text-right">
-                    <Link href={`/matches/${match.match_id}`} aria-label={`Open ${match.map}`}
-                      className="text-dim hover:text-ink"><ArrowUpRight size={14} /></Link>
+                  <td className="num px-1.5 py-2 text-right text-ink">{num(match.rating, 2)}</td>
+                  <td className="num px-1.5 py-2 text-right text-ink">{match.kills}</td>
+                  <td className="num px-1.5 py-2 text-right text-muted">{match.deaths}</td>
+                  <td className="num px-1.5 py-2 text-right text-muted">{num(kdOf(match), 2)}</td>
+                  <td className="num px-1.5 py-2 text-right text-ink"><MiniBar value={match.aim_score} /></td>
+                  <td className="num px-1.5 py-2 text-right text-ink"><MiniBar value={match.utility_score} /></td>
+                  <td className="px-1.5 py-2 text-right"><SourceIcon source={match.source} /></td>
+                  <td className="py-2 pl-2 pr-0 text-right">
+                    <ArrowUpRight size={14} className="ml-auto text-dim" aria-hidden />
                   </td>
                 </tr>
               );

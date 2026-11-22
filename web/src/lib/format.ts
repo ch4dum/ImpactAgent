@@ -44,12 +44,6 @@ export function sideShort(side: string | null | undefined): string {
   return side === "CT" || side === "T" ? side : "–";
 }
 
-export function teamName(team: string | null | undefined): string {
-  if (team === "a") return "Team A";
-  if (team === "b") return "Team B";
-  return "–";
-}
-
 export function siteLabel(site: string | null | undefined): string {
   if (site === "A" || site === "B") return `Site ${site}`;
   return "No plant";

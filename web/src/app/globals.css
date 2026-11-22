@@ -18,10 +18,19 @@
   --color-faint: #6e6a63;
   --color-line: rgba(243, 239, 230, 0.13);
   --color-line-strong: rgba(243, 239, 230, 0.24);
-  --color-signal: #ff5a1f;
-  --color-signal-strong: #ff7440;
-  --color-signal-soft: rgba(255, 90, 31, 0.12);
-  --color-on-signal: #160a03;
+  /*
+   * The primary hue is purple #8B5CF6. Orange is reserved for the T side only, blue is CT,
+   * green means won / positive and red means lost / negative. Contrast (checked in
+   * `lib/theme.test.ts`): --color-signal on paper 4.65:1, white on --color-signal-strong
+   * 5.70:1, --color-focus on paper 7.23:1.
+   */
+  --color-signal: #8b5cf6;          /* accent text / borders / active tab on paper */
+  --color-signal-strong: #7c3aed;   /* filled surface (a white label on it is AA) */
+  --color-signal-hover: #6d28d9;    /* filled surface, hover */
+  --color-signal-active: #5b21b6;   /* filled surface, pressed */
+  --color-signal-soft: rgba(139, 92, 246, 0.14);
+  --color-on-signal: #ffffff;
+  --color-focus: #a78bfa;           /* focus ring: 7.23:1 on paper */
   --color-ct: #6f9cff;
   --color-terror: #ff9a4d;
   --color-good: #8fd6a0;
@@ -101,7 +110,7 @@ body {
 }
 
 ::selection {
-  background: rgba(255, 90, 31, 0.3);
+  background: rgba(139, 92, 246, 0.35);
 }
 
 * {
@@ -110,7 +119,7 @@ body {
 }
 
 :focus-visible {
-  outline: 2px solid var(--color-signal);
+  outline: 2px solid var(--color-focus);
   outline-offset: 3px;
 }
 
@@ -154,14 +163,17 @@ body {
   font-weight: 600;
   font-size: var(--text-lead);
   color: var(--color-on-signal);
-  background: var(--color-signal);
+  background: var(--color-signal-strong);
   transition: background 140ms ease, color 140ms ease;
 }
 .btn-primary:hover:not(:disabled) {
-  background: var(--color-signal-strong);
+  background: var(--color-signal-hover);
+}
+.btn-primary:active:not(:disabled) {
+  background: var(--color-signal-active);
 }
 .btn-primary:focus-visible {
-  outline-color: var(--color-ink);
+  outline-color: var(--color-focus);
 }
 .btn-primary:disabled {
   opacity: 0.45;
@@ -211,7 +223,7 @@ body {
 .chip-round:hover,
 .chip-round:focus-visible {
   color: var(--color-signal);
-  border-color: rgba(255, 90, 31, 0.55);
+  border-color: var(--color-signal);
   background: var(--color-signal-soft);
 }
 

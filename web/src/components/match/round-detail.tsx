@@ -1,7 +1,8 @@
 "use client";
 
 import { WpChart } from "@/components/match/wp-chart";
-import { buyLabel, reasonLabel, secondInRound, siteLabel, teamName } from "@/lib/format";
+import { useTeamLabel } from "@/components/team-names";
+import { buyLabel, reasonLabel, secondInRound, siteLabel } from "@/lib/format";
 import type { Kill, Player, Round, WpResponse } from "@/lib/types";
 
 type Props = {
@@ -19,6 +20,7 @@ type Props = {
  * words, and the site. No raw ids, no second chart.
  */
 export function RoundDetail({ round, wp, kills, players, yourTeam, onAsk, onReplay }: Props) {
+  const label = useTeamLabel();
   if (!round) {
     return (
       <p className="border-t border-line py-8 text-body-lg text-muted">
@@ -50,7 +52,7 @@ export function RoundDetail({ round, wp, kills, players, yourTeam, onAsk, onRepl
       <div className="flex flex-wrap items-baseline justify-between gap-x-stack gap-y-1">
         <h2 className="display text-display-sm text-ink">Round {round.round_no}</h2>
         <p className="text-body text-muted">
-          {round.winner_team ? `${teamName(round.winner_team)} won` : "Result unknown"}
+          {round.winner_team ? `${label(round.winner_team)} won` : "Result unknown"}
           {yourResult ? (
             <>
               {" · "}
@@ -86,7 +88,7 @@ export function RoundDetail({ round, wp, kills, players, yourTeam, onAsk, onRepl
           const { buy, equip } = buyFor(team);
           return (
             <div key={team}>
-              <dt className="text-caption text-dim">{teamName(team)} buy</dt>
+              <dt className="text-caption text-dim">{label(team)} buy</dt>
               <dd className="mt-0.5 text-body text-ink">
                 {buyLabel(buy)}
                 {equip ? <span className="num text-muted"> · ${equip.toLocaleString("en-US")}</span> : null}

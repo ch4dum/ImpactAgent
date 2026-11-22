@@ -1,8 +1,8 @@
 "use client";
 
+import { useTeamLabel } from "@/components/team-names";
 import { formatMetric, metricGroups } from "@/lib/metrics";
 import { kdRatio, pctLabel, numLabel } from "@/lib/match";
-import { teamName } from "@/lib/format";
 import type { Player, RegistryMetric } from "@/lib/types";
 
 type Props = {
@@ -47,6 +47,7 @@ function fmt(value: number | null, digits = 2): string {
  * "All stats" by group. No card, no per-stat box: a definition list with rules.
  */
 export function PlayerStats({ player, registry, players, isYou }: Props) {
+  const label = useTeamLabel();
   if (!player) {
     return (
       <p className="border-t border-line py-6 text-body-lg text-muted">
@@ -108,7 +109,7 @@ export function PlayerStats({ player, registry, players, isYou }: Props) {
           {isYou ? <span className="tag ml-2">you</span> : null}
         </h2>
         <span className="text-caption text-dim">
-          {teamName(player.team)} · {player.rounds_played} rounds
+          {label(player.team)} · {player.rounds_played} rounds
         </span>
       </div>
 

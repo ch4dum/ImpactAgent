@@ -28,6 +28,54 @@ function pp(fraction: number | null | undefined, digits = 1): string {
   return `${value > 0 ? "+" : ""}${value.toFixed(digits)}`;
 }
 
+/** A half-circle gauge: the needle is the player's mean, the tick is the reference mean. */
+function Gauge({ label, value, reference, unit = "pp / round" }: {
+  label: string;
+  value: number | null;
+  reference: number | null;
+  unit?: string;
+}) {
+  const span = 40;               // the gauge covers -20 … +20 pp per round
+  const position = (number: number) => Math.max(0, Math.min(1, (number + span / 2) / span));
+  const needle = value === null ? null : position(value * 100);
+  const tick = reference === null ? null : position(reference * 100);
+  const angle = (fraction: number) => Math.PI * (1 - fraction);
+  const point = (fraction: number, radius: number) => ({
+    x: 60 + radius * Math.cos(angle(fraction)),
+    y: 58 - radius * Math.sin(angle(fraction)),
+  });
+  const needlePoint = needle === null ? null : point(needle, 38);
+  const tickPoint = tick === null ? null : point(tick, 46);
+  const label2 = value === null ? "no rounds" : reference === null ? "no reference"
+    : value >= reference * 1.05 ? "OVERPERFORMING"
+      : value <= reference * 0.95 ? "UNDERPERFORMING" : "ON PAR";
+  const tone = value === null ? "text-dim"
+    : value >= (reference ?? 0) ? "text-good" : "text-bad";
+  return (
+    <div>
+      <p className="text-caption text-dim">{label}</p>
+      <svg viewBox="0 0 120 66" className="mt-1 w-[120px]" role="img"
+        aria-label={`${label}: ${value === null ? "no value" : pp(value)} ${unit}`}>
+        <path d="M 12 58 A 48 48 0 0 1 108 58" fill="none" stroke="rgba(243,239,230,0.14)"
+          strokeWidth="5" />
+        {tickPoint ? (
+          <circle cx={tickPoint.x} cy={tickPoint.y} r="2.5" fill="var(--color-warn)" />
+        ) : null}
+        {needlePoint ? (
+          <line x1="60" y1="58" x2={needlePoint.x} y2={needlePoint.y}
+            stroke={value !== null && value >= (reference ?? 0) ? "var(--color-good)" : "var(--color-bad)"}
+            strokeWidth="2.5" strokeLinecap="round" />
+        ) : null}
+        <circle cx="60" cy="58" r="3" fill="var(--color-ink)" />
+      </svg>
+      <p className={`num mt-1 text-title leading-none ${tone}`}>
+        {value === null ? "–" : pp(value, 1)}
+      </p>
+      <p className="mt-1 text-micro text-dim">{label2}</p>
+    </div>
+  );
+}
+
 /** Impact (§B5): the player's credit, its categories, and one bar per round that opens the replay. */
 export function ImpactView({ matchId, rows, rounds, roundsPlayed, onReplay }: Props) {
   const [selected, setSelected] = useState<string | null>(null);
@@ -114,14 +162,22 @@ export function ImpactView({ matchId, rows, rounds, roundsPlayed, onReplay }: Pr
     if (!round?.ct_team) return null;
     return round.ct_team === activeRow.player.team ? "CT" : "T";
   };
+  // consistency: the mean of the per-round credit (same unit as the bars: a fraction of WP)
+  const meanOf = (rowsIn: typeof roundRows) => (rowsIn.length
+    ? rowsIn.reduce((sum, row) => sum + row.total, 0) / rowsIn.length : null);
+  const overall = meanOf(roundRows);
+  const sideMeans = {
+    T: meanOf(roundRows.filter((row) => sideOf(row.round_no) === "T")),
+    CT: meanOf(roundRows.filter((row) => sideOf(row.round_no) === "CT")),
+  };
 
   return (
     <div>
       <div className="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-3">
         <div>
-          <h2 className="display text-figure text-ink sm:text-display-sm">Impact</h2>
+          <h2 className="display text-figure text-ink sm:text-display-sm">Rating Breakdown</h2>
           <p className="mt-1 text-caption text-dim">
-            win-probability points this player added, from the replay events (not a formula on stats)
+            where this player&apos;s rating came from: the total, the categories and the rounds
           </p>
         </div>
         <label className="flex items-center gap-2 text-caption text-dim">
@@ -152,6 +208,18 @@ export function ImpactView({ matchId, rows, rounds, roundsPlayed, onReplay }: Pr
           <p className="num text-heading-lg leading-none text-ink">{roundsPlayed}</p>
         </div>
       </div>
+
+      <section className="mt-stack border-t border-line pt-4">
+        <h3 className="text-body text-ink">Consistency</h3>
+        <p className="mt-1 text-caption text-dim">
+          the mean credit per round on each side · the tick is the player&apos;s own match mean
+        </p>
+        <div className="mt-3 grid grid-cols-3 gap-x-stack">
+          <Gauge label="Rating" value={overall} reference={overall} />
+          <Gauge label="T side" value={sideMeans.T} reference={overall} />
+          <Gauge label="CT side" value={sideMeans.CT} reference={overall} />
+        </div>
+      </section>
 
       <section className="mt-stack">
         <h3 className="text-body text-ink">Where it came from</h3>

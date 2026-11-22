@@ -4,10 +4,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, ApiError } from "@/lib/api";
 import { API_URL } from "@/lib/env";
-import { teamName } from "@/lib/format";
 import { toPixels } from "@/lib/replay";
 import { alpha, token } from "@/lib/theme";
 import type { MapPlan, TeamItem, TeamPatterns, TeamResponse } from "@/lib/types";
+import { useTeamLabel } from "@/components/team-names";
 
 type Props = {
   matchId: string;
@@ -17,6 +17,7 @@ type Props = {
 
 /** "3 things that decided it" on the Overview: the strongest team items, each opens the replay. */
 export function TeamHighlights({ matchId, onReplay }: Omit<Props, "map">) {
+  const label = useTeamLabel();
   const [data, setData] = useState<TeamResponse | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -47,7 +48,7 @@ export function TeamHighlights({ matchId, onReplay }: Omit<Props, "map">) {
     <div>
       <ItemList items={data.items.slice(0, 3)} onReplay={onReplay} />
       <p className="mt-2 text-caption text-dim">
-        {data.you ? "your team" : teamName(data.team)} · {data.sides.CT} CT / {data.sides.T} T rounds
+        {data.you ? "your team" : label(data.team)} · {data.sides.CT} CT / {data.sides.T} T rounds
         {" · "}
         {data.zone_losses.length} zone control losses
       </p>
@@ -57,6 +58,7 @@ export function TeamHighlights({ matchId, onReplay }: Omit<Props, "map">) {
 
 /** The Team tab: the match map with our deaths / their entries, the items and the zone table. */
 export function TeamView({ matchId, map, onReplay }: Props) {
+  const label = useTeamLabel();
   const [data, setData] = useState<TeamResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [plan, setPlan] = useState<MapPlan | null>(null);
@@ -200,7 +202,7 @@ export function TeamView({ matchId, map, onReplay }: Props) {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="display text-display-sm text-ink">
-            {data.you ? "Your team" : teamName(data.team)}
+            {data.you ? "Your team" : label(data.team)}
           </h2>
           <p className="mt-1 text-caption text-dim">
             {data.rounds_played} rounds · {data.sides.CT} on CT · {data.sides.T} on T ·{" "}
@@ -272,12 +274,12 @@ export function TeamView({ matchId, map, onReplay }: Props) {
         </p>
         <div className="mt-5 grid gap-x-section gap-y-stack-lg lg:grid-cols-2">
           <PatternColumn
-            title={data.you ? "Your team" : teamName(data.team)}
+            title={data.you ? "Your team" : label(data.team)}
             patterns={data.patterns.ours}
             onReplay={onReplay}
           />
           <PatternColumn
-            title={teamName(data.opponent)}
+            title={label(data.opponent)}
             patterns={data.patterns.theirs}
             onReplay={onReplay}
           />

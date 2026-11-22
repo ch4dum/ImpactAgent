@@ -3,9 +3,14 @@
 import { ArrowUpRight, Crosshair } from "lucide-react";
 import Link from "next/link";
 
-import { teamName } from "@/lib/format";
 import type { Insight } from "@/lib/insight";
 import type { PlayerMatch } from "@/lib/types";
+
+/** "Your Team" on your own pages; "Team <best player>" on someone else's (lib/teams.ts). */
+export function teamLine(match: PlayerMatch, isYou: boolean): string {
+  if (isYou) return "Your Team";
+  return match.team_top ? `Team ${match.team_top}` : "Team";
+}
 
 export function resultOf(match: PlayerMatch): "win" | "loss" | "draw" {
   if (match.winner === "draw") return "draw";
@@ -16,7 +21,11 @@ export function resultOf(match: PlayerMatch): "win" | "loss" | "draw" {
  * The latest match as a card: map, score and the three numbers a player checks first. Shared by
  * Home and Profile so the low-data state looks the same on both.
  */
-export function LatestMatchCard({ match, eyebrow = "Latest match" }: { match: PlayerMatch; eyebrow?: string }) {
+export function LatestMatchCard({ match, eyebrow = "Latest match", isYou = true }: {
+  match: PlayerMatch;
+  eyebrow?: string;
+  isYou?: boolean;
+}) {
   const result = resultOf(match);
   const tone = result === "win" ? "text-good" : result === "loss" ? "text-bad" : "text-ink";
   const date = new Date(match.played_at).toLocaleDateString("en-GB", {
@@ -39,7 +48,7 @@ export function LatestMatchCard({ match, eyebrow = "Latest match" }: { match: Pl
               {result === "win" ? "WIN" : result === "loss" ? "LOSS" : "DRAW"}
             </span>
             <span className="num text-ink">{match.score_a} : {match.score_b}</span>
-            <span className="text-dim">{teamName(match.team)} · {match.rounds_played} rounds</span>
+            <span className="text-dim">{teamLine(match, isYou)} · {match.rounds_played} rounds</span>
           </p>
         </div>
         <div className="flex items-end gap-5">

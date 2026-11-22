@@ -6,13 +6,15 @@ import { useEffect, useMemo, useState } from "react";
 
 import { useAuth } from "@/components/auth-provider";
 import {
-  AimPanel,
   InsightBlock,
   LatestMatchCard,
   MatchRow,
 } from "@/components/match-summary";
+import { RatingBars } from "@/components/ratings";
 import { api } from "@/lib/api";
+import { countLabel } from "@/lib/format";
 import { useMatchInsight } from "@/lib/insight";
+import { ratingValuesFrom } from "@/lib/ratings";
 import type { PlayerMatch, UploadRequest } from "@/lib/types";
 
 /**
@@ -24,6 +26,7 @@ export function HomeFeed() {
   const { me } = useAuth();
   const [matches, setMatches] = useState<PlayerMatch[] | null>(null);
   const [uploads, setUploads] = useState<UploadRequest[]>([]);
+  const [cross, setCross] = useState<{ matches: number; metrics: Record<string, number | null> } | null>(null);
 
   useEffect(() => {
     if (!me) return;
@@ -34,6 +37,15 @@ export function HomeFeed() {
       })
       .catch(() => {
         if (!cancelled) setMatches([]);
+      });
+    // ก้อน 4: the five ratings on top of Home are the profile means (cross_match: mean)
+    api<{ matches: number; metrics: Record<string, number | null> }>(
+      `/players/${me.steam_id}/metrics?last_n=30`)
+      .then((body) => {
+        if (!cancelled) setCross({ matches: body.matches, metrics: body.metrics });
+      })
+      .catch(() => {
+        if (!cancelled) setCross(null);
       });
     api<{ uploads: UploadRequest[] }>("/me/uploads")
       .then((body) => {
@@ -48,6 +60,10 @@ export function HomeFeed() {
   const latest = matches?.[0] ?? null;
   const earlier = useMemo(() => (matches ?? []).slice(1), [matches]);
   const insight = useMatchInsight(latest?.match_id ?? null);
+  const ratings = useMemo(() => ratingValuesFrom((id) => {
+    const value = cross?.metrics?.[id];
+    return typeof value === "number" ? value : null;
+  }), [cross]);
 
   const pending = uploads.filter((upload) => ["processing", "queued", "uploading", "created"].includes(upload.status));
   const failed = uploads.filter((upload) => upload.status === "failed");
@@ -77,6 +93,20 @@ export function HomeFeed() {
           </Link>
         ) : null}
       </header>
+
+      {matches.length ? (
+        <section className="mt-stack border-t border-line pt-4" aria-label="Your ratings">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-caption text-dim">
+              Your ratings{cross ? ` · mean of ${countLabel(cross.matches, "match", "matches")}` : ""}
+            </h2>
+            <p className="text-micro text-dim">0–100 · ± points per round · our own formulas</p>
+          </div>
+          <div className="mt-3">
+            <RatingBars ratings={ratings} />
+          </div>
+        </section>
+      ) : null}
 
       {pending.length ? (
         <div className="mt-4 border border-line px-4 py-3">
@@ -117,7 +147,6 @@ export function HomeFeed() {
             <LatestMatchCard match={latest} />
             <aside className="flex flex-col gap-stack">
               <InsightBlock match={latest} insight={insight} />
-              <AimPanel match={latest} />
               <div className="border-t border-line pt-4">
                 <p className="text-caption text-dim">Next demo</p>
                 <Link href="/upload" className="btn-primary mt-2 w-full text-caption">

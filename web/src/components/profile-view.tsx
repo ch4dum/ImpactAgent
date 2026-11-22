@@ -1,14 +1,16 @@
 "use client";
 
-import { Crosshair, Upload } from "lucide-react";
+import { Upload } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
 import { useAuth } from "@/components/auth-provider";
-import { AimPanel, InsightBlock, LatestMatchCard } from "@/components/match-summary";
+import { AimPanel, InsightBlock, LatestMatchCard, teamLine } from "@/components/match-summary";
+import { RatingBars } from "@/components/ratings";
 import { api, ApiError } from "@/lib/api";
-import { countLabel, teamName } from "@/lib/format";
+import { countLabel } from "@/lib/format";
 import { useMatchInsight } from "@/lib/insight";
+import { ratingValuesFrom } from "@/lib/ratings";
 import type { PlayerMatch } from "@/lib/types";
 
 type Teammate = {
@@ -105,10 +107,14 @@ export function ProfileView({ steamId }: Props) {
   const wins = history.filter((match) => match.winner === match.team).length;
   const winRate = history.length ? wins / history.length : null;
   const kd = totals && totals.deaths ? totals.kills / totals.deaths : null;
-  const aim = metrics?.metrics.aim_score ?? null;
   const impact = metrics?.metrics.impact ?? null;
   const kast = metrics?.metrics.kast ?? null;
   const adr = metrics?.metrics.adr ?? null;
+  // ก้อน 1: the five ratings as bars, the mean of the per-match scores (`cross_match: mean`)
+  const ratings = useMemo(() => ratingValuesFrom((id) => {
+    const value = metrics?.metrics[id];
+    return typeof value === "number" ? value : null;
+  }), [metrics]);
 
   const byMap = useMemo(() => {
     const groups = new Map<string, PlayerMatch[]>();
@@ -162,19 +168,22 @@ export function ProfileView({ steamId }: Props) {
           <Stat label="Win rate" value={pct(winRate)} />
           <Stat label="K/D" value={num(kd, 2)} />
           <Stat label="Impact" value={impact === null ? "–" : `${impact > 0 ? "+" : ""}${num(impact, 1)}`} />
-          <div className="border-t border-line pt-3 sm:border-l sm:border-t-0 sm:pl-5 sm:pt-0">
-            <p className="flex items-center gap-1.5 text-micro text-dim">
-              <Crosshair size={12} /> Aim score
-            </p>
-            <p className="num mt-1 text-display-sm leading-none text-ink">{num(aim, 0)}</p>
-            <p className="mt-1 text-micro text-dim">
-              {metrics.metrics.aim_score_matches
-                ? `mean of ${countLabel(metrics.metrics.aim_score_matches, "match", "matches")}`
-                : "needs a match with gunfights"}
-            </p>
-          </div>
         </div>
       </header>
+
+      {(totals?.matches ?? 0) > 0 ? (
+        <section className="mt-stack border-t border-line pt-4" aria-label="Ratings">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-caption text-dim">
+              Ratings · mean of {countLabel(metrics.matches, "match", "matches")}
+            </h2>
+            <p className="text-micro text-dim">0–100 · ± points per round · our own formulas</p>
+          </div>
+          <div className="mt-3">
+            <RatingBars ratings={ratings} />
+          </div>
+        </section>
+      ) : null}
 
       <nav className="mt-4 flex gap-5 border-b border-line" aria-label="Profile tabs">
         {TABS.map((item) => (
@@ -199,7 +208,7 @@ export function ProfileView({ steamId }: Props) {
             <div>
               <h2 className="text-body text-ink">Last 30 matches</h2>
               <dl className="mt-3 grid grid-cols-2 gap-x-stack-lg gap-y-4 sm:grid-cols-3">
-                <Figure label="Aim score" value={num(aim, 0)} hint={metrics.metrics.aim_score_matches ? `mean of ${countLabel(metrics.metrics.aim_score_matches, "match", "matches")}` : "not enough evidence"} />
+                <Figure label="Aim score" value={num(metrics.metrics.aim_score ?? null, 0)} hint={metrics.metrics.aim_score_matches ? `mean of ${countLabel(metrics.metrics.aim_score_matches, "match", "matches")}` : "not enough evidence"} />
                 <Figure label="Impact / round" value={impact === null ? "–" : `${impact > 0 ? "+" : ""}${num(impact, 2)}`} hint="win probability points" />
                 <Figure label="KAST" value={pct(kast)} hint="kill, assist, survive or trade" />
                 <Figure label="ADR" value={num(adr, 0)} hint="damage per round" />
@@ -207,9 +216,9 @@ export function ProfileView({ steamId }: Props) {
                 <Figure label="Win rate" value={pct(winRate)} hint={`${wins} of ${countLabel(history.length, "match", "matches")}`} />
               </dl>
               <p className="mt-stack text-caption leading-relaxed text-dim">
-                Averages over the last 30 matches with a value; the aim score is the mean of the
-                per-match scores. Percentages combine every round behind them, never an average of
-                averages.
+                Averages over the last 30 matches with a value; the ratings above are the mean of
+                the per-match scores. Percentages combine every round behind them, never an average
+                of averages.
               </p>
             </div>
             <div>
@@ -234,7 +243,7 @@ export function ProfileView({ steamId }: Props) {
       ) : null}
 
       {tab === "history" ? (
-        <History rows={history} />
+        <History rows={history} isYou={isMe} />
       ) : null}
 
       {tab === "maps" ? (
@@ -302,7 +311,7 @@ function LowDataProfile({ latest, insight, isMe, kd, winRate, wins, adr, kast, i
   return (
     <div className="mt-stack grid gap-stack lg:grid-cols-[minmax(0,1fr)_320px] lg:gap-stack-lg">
       <div className="flex flex-col gap-stack">
-        <LatestMatchCard match={latest}
+        <LatestMatchCard match={latest} isYou={isMe}
           eyebrow={isMe && matches === 1 ? "Your match" : "Latest match"} />
         <dl className="grid grid-cols-2 gap-x-stack-lg gap-y-4 sm:grid-cols-4">
           <Figure label="K/D (career)" value={num(kd, 2)} hint="all matches so far" />
@@ -371,7 +380,7 @@ function Figure({ label, value, hint }: { label: string; value: string; hint: st
   );
 }
 
-function History({ rows }: { rows: PlayerMatch[] }) {
+function History({ rows, isYou }: { rows: PlayerMatch[]; isYou: boolean }) {
   if (!rows.length) {
     return <p className="mt-stack text-body text-muted">No matches yet.</p>;
   }
@@ -404,7 +413,9 @@ function History({ rows }: { rows: PlayerMatch[] }) {
               <td className={`num px-2 py-2 text-right ${match.winner === match.team ? "text-good" : "text-bad"}`}>
                 {match.score_a} : {match.score_b}
               </td>
-              <td className="px-2 py-2 text-right text-caption text-dim">{teamName(match.team)}</td>
+              <td className="px-2 py-2 text-right text-caption text-dim">
+                {teamLine(match, isYou)}
+              </td>
               <td className="num px-2 py-2 text-right text-ink">{match.kills}</td>
               <td className="num px-2 py-2 text-right text-muted">{match.deaths}</td>
               <td className="num px-2 py-2 text-right text-muted">{match.assists}</td>

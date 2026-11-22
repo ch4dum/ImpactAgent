@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 
-import { api } from "@/lib/api";
+import { api, clearApiCache } from "@/lib/api";
 import type { Me } from "@/lib/types";
 
 type AuthState = {
@@ -20,7 +20,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refresh = useCallback(async () => {
     try {
-      setMe(await api<Me>("/me"));
+      clearApiCache();
+      setMe(await api<Me>("/me", { cache: "reload" }));
     } catch {
       setMe(null);
     } finally {
@@ -34,6 +35,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // already signed out
     }
+    clearApiCache();
     setMe(null);
   }, []);
 
