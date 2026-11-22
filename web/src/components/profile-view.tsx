@@ -1,11 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { Crosshair, Upload } from "lucide-react";
 import Link from "next/link";
+import { useEffect, useMemo, useState } from "react";
 
 import { useAuth } from "@/components/auth-provider";
+import { AimPanel, InsightBlock, LatestMatchCard } from "@/components/match-summary";
 import { api, ApiError } from "@/lib/api";
 import { teamName } from "@/lib/format";
+import { useMatchInsight } from "@/lib/insight";
 import type { PlayerMatch } from "@/lib/types";
 
 type Teammate = {
@@ -38,6 +41,10 @@ function pct(value: number | null | undefined, digits = 0): string {
 
 function num(value: number | null | undefined, digits = 1): string {
   return value === null || value === undefined || Number.isNaN(value) ? "–" : value.toFixed(digits);
+}
+
+function count(value: number, noun: string): string {
+  return `${value} ${noun}${value === 1 ? "" : "s"}`;
 }
 
 /** Profile (§A): Overview / Match History / Maps / Teammates, from the player API. */
@@ -92,6 +99,9 @@ export function ProfileView({ steamId }: Props) {
   }, [steamId, tab, teammates]);
 
   const history = useMemo(() => matches ?? [], [matches]);
+  const latest = history[0] ?? null;
+  const insight = useMatchInsight(latest?.match_id ?? null);
+  const isMe = me?.steam_id === steamId;
   const wins = history.filter((match) => match.winner === match.team).length;
   const winRate = history.length ? wins / history.length : null;
   const kd = totals && totals.deaths ? totals.kills / totals.deaths : null;
@@ -119,10 +129,10 @@ export function ProfileView({ steamId }: Props) {
   }, [history]);
 
   if (error) {
-    return <p className="mt-8 text-[14px] text-muted">{error}</p>;
+    return <p className="mt-block-lg text-body-lg text-muted">{error}</p>;
   }
   if (!profile || !metrics || matches === null) {
-    return <div className="mt-6 h-64 animate-pulse bg-white/[0.03]" />;
+    return <div className="mt-block h-64 animate-pulse bg-white/[0.03]" />;
   }
 
   return (
@@ -133,23 +143,36 @@ export function ProfileView({ steamId }: Props) {
             // eslint-disable-next-line @next/next/no-img-element
             <img src={profile.avatar_url} alt="" className="h-14 w-14 rounded-full object-cover" />
           ) : (
-            <span className="flex h-14 w-14 items-center justify-center rounded-full bg-white/[0.06] text-[18px] text-ink">
+            <span className="flex h-14 w-14 items-center justify-center rounded-full bg-white/[0.06] text-title-lg text-ink">
               {(profile.persona_name ?? "?").slice(0, 1).toUpperCase()}
             </span>
           )}
           <div>
-            <h1 className="display text-[32px] text-ink sm:text-[40px]">{profile.persona_name ?? "Player"}</h1>
-            <p className="mt-1 text-[12px] text-dim">
-              {totals?.matches ?? 0} matches · {metrics.matches} in the last 30 ·{" "}
-              {me?.steam_id === steamId ? "this is you" : "profile"}
+            <h1 className="display text-display-sm text-ink sm:text-display">{profile.persona_name ?? "Player"}</h1>
+            <p className="mt-1 text-caption text-dim">
+              {count(totals?.matches ?? 0, "match")}
+              {metrics.matches !== (totals?.matches ?? 0)
+                ? ` · ${count(metrics.matches, "match")} in the last 30`
+                : null}
+              {" · "}{isMe ? "this is you" : "profile"}
             </p>
           </div>
         </div>
-        <div className="flex gap-6 text-[12px] text-muted">
+        <div className="flex flex-wrap items-end gap-block text-caption text-muted">
           <Stat label="Win rate" value={pct(winRate)} />
           <Stat label="K/D" value={num(kd, 2)} />
-          <Stat label="Aim" value={num(aim, 0)} />
           <Stat label="Impact" value={impact === null ? "–" : `${impact > 0 ? "+" : ""}${num(impact, 1)}`} />
+          <div className="border-t border-line pt-3 sm:border-l sm:border-t-0 sm:pl-5 sm:pt-0">
+            <p className="flex items-center gap-1.5 text-micro text-dim">
+              <Crosshair size={12} /> Aim score
+            </p>
+            <p className="num mt-1 text-display-sm leading-none text-ink">{num(aim, 0)}</p>
+            <p className="mt-1 text-micro text-dim">
+              {metrics.metrics.aim_score_matches
+                ? `mean of ${count(metrics.metrics.aim_score_matches, "match")}`
+                : "needs a match with gunfights"}
+            </p>
+          </div>
         </div>
       </header>
 
@@ -157,7 +180,7 @@ export function ProfileView({ steamId }: Props) {
         {TABS.map((item) => (
           <button key={item.id} type="button" onClick={() => setTab(item.id)}
             aria-current={tab === item.id ? "page" : undefined}
-            className={`-mb-px border-b-2 pb-2 text-[13px] transition-colors ${
+            className={`-mb-px border-b-2 pb-2 text-body transition-colors ${
               tab === item.id ? "border-signal text-ink" : "border-transparent text-muted hover:text-ink"}`}>
             {item.label}
           </button>
@@ -165,40 +188,49 @@ export function ProfileView({ steamId }: Props) {
       </nav>
 
       {tab === "overview" ? (
-        <div className="mt-6 grid gap-8 lg:grid-cols-[minmax(0,1fr)_320px]">
-          <div>
-            <h2 className="text-[13px] text-ink">Last 30 matches</h2>
-            <dl className="mt-3 grid grid-cols-2 gap-x-8 gap-y-4 sm:grid-cols-3">
-              <Figure label="Aim score" value={num(aim, 0)} hint={metrics.metrics.aim_score_matches ? `mean of ${metrics.metrics.aim_score_matches} matches` : "not enough evidence"} />
-              <Figure label="Impact / round" value={impact === null ? "–" : `${impact > 0 ? "+" : ""}${num(impact, 2)}`} hint="win probability points" />
-              <Figure label="KAST" value={pct(kast)} hint="kill, assist, survive or trade" />
-              <Figure label="ADR" value={num(adr, 0)} hint="damage per round" />
-              <Figure label="K/D (career)" value={num(kd, 2)} hint={`${totals?.kills ?? 0} kills · ${totals?.deaths ?? 0} deaths`} />
-              <Figure label="Win rate" value={pct(winRate)} hint={`${wins}/${history.length} matches`} />
-            </dl>
-            <p className="mt-6 text-[11px] leading-relaxed text-dim">
-              The averages are the last 30 matches with a value (Aim: the mean of the per-match
-              scores). Percentages never average across players: the API combines them as Σnum/Σden.
-            </p>
+        history.length === 0 ? (
+          <EmptyProfile isMe={isMe} />
+        ) : history.length < 3 ? (
+          <LowDataProfile latest={latest} insight={insight} isMe={isMe}
+            kd={kd} winRate={winRate} wins={wins} adr={adr} kast={kast} impact={impact}
+            matches={history.length} />
+        ) : (
+          <div className="mt-block grid gap-block-lg lg:grid-cols-[minmax(0,1fr)_320px]">
+            <div>
+              <h2 className="text-body text-ink">Last 30 matches</h2>
+              <dl className="mt-3 grid grid-cols-2 gap-x-block-lg gap-y-4 sm:grid-cols-3">
+                <Figure label="Aim score" value={num(aim, 0)} hint={metrics.metrics.aim_score_matches ? `mean of ${count(metrics.metrics.aim_score_matches, "match")}` : "not enough evidence"} />
+                <Figure label="Impact / round" value={impact === null ? "–" : `${impact > 0 ? "+" : ""}${num(impact, 2)}`} hint="win probability points" />
+                <Figure label="KAST" value={pct(kast)} hint="kill, assist, survive or trade" />
+                <Figure label="ADR" value={num(adr, 0)} hint="damage per round" />
+                <Figure label="K/D (career)" value={num(kd, 2)} hint={`${totals?.kills ?? 0} kills · ${totals?.deaths ?? 0} deaths`} />
+                <Figure label="Win rate" value={pct(winRate)} hint={`${wins}/${history.length} matches`} />
+              </dl>
+              <p className="mt-block text-caption leading-relaxed text-dim">
+                Averages over the last 30 matches with a value; the aim score is the mean of the
+                per-match scores. Percentages combine every round behind them, never an average of
+                averages.
+              </p>
+            </div>
+            <div>
+              <h2 className="text-body text-ink">Recent</h2>
+              <ul className="mt-2 divide-y divide-line">
+                {history.slice(0, 6).map((match) => (
+                  <li key={match.match_id}>
+                    <Link href={`/matches/${match.match_id}`}
+                      className="flex items-baseline justify-between gap-3 py-2 text-caption text-muted hover:text-ink">
+                      <span className="capitalize">{match.map.replace(/^de_/, "")}</span>
+                      <span className={`num ${match.winner === match.team ? "text-good" : "text-bad"}`}>
+                        {match.score_a} : {match.score_b}
+                      </span>
+                      <span className="num text-caption text-dim">{match.kills}/{match.deaths}</span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </div>
           </div>
-          <div>
-            <h2 className="text-[13px] text-ink">Recent</h2>
-            <ul className="mt-2 divide-y divide-line">
-              {history.slice(0, 6).map((match) => (
-                <li key={match.match_id}>
-                  <Link href={`/matches/${match.match_id}`}
-                    className="flex items-baseline justify-between gap-3 py-2 text-[12px] text-muted hover:text-ink">
-                    <span className="capitalize">{match.map.replace(/^de_/, "")}</span>
-                    <span className={`num ${match.winner === match.team ? "text-good" : "text-bad"}`}>
-                      {match.score_a} : {match.score_b}
-                    </span>
-                    <span className="num text-[11px] text-dim">{match.kills}/{match.deaths}</span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
+        )
       ) : null}
 
       {tab === "history" ? (
@@ -206,10 +238,10 @@ export function ProfileView({ steamId }: Props) {
       ) : null}
 
       {tab === "maps" ? (
-        <div className="mt-6 overflow-x-auto">
+        <div className="mt-block overflow-x-auto">
           <table className="w-full min-w-[520px] text-left">
             <thead>
-              <tr className="text-[11px] text-dim">
+              <tr className="text-caption text-dim">
                 <th className="pb-2 pr-3 font-normal">Map</th>
                 <th className="px-2 pb-2 text-right font-normal">Matches</th>
                 <th className="px-2 pb-2 text-right font-normal">Win rate</th>
@@ -219,7 +251,7 @@ export function ProfileView({ steamId }: Props) {
             </thead>
             <tbody>
               {byMap.map((row) => (
-                <tr key={row.map} className="border-t border-line text-[13px]">
+                <tr key={row.map} className="border-t border-line text-body">
                   <td className="py-2 pr-3 capitalize text-ink">{row.map.replace(/^de_/, "")}</td>
                   <td className="num px-2 py-2 text-right text-muted">{row.matches}</td>
                   <td className="num px-2 py-2 text-right text-ink">{pct(row.winPct)}</td>
@@ -234,15 +266,15 @@ export function ProfileView({ steamId }: Props) {
 
       {tab === "teammates" ? (
         teammates === null ? (
-          <div className="mt-6 h-32 animate-pulse bg-white/[0.03]" />
+          <div className="mt-block h-32 animate-pulse bg-white/[0.03]" />
         ) : teammates.length === 0 ? (
-          <p className="mt-6 text-[13px] text-muted">No teammates in the last 30 matches.</p>
+          <p className="mt-block text-body text-muted">No teammates in the last 30 matches.</p>
         ) : (
           <ul className="mt-4 divide-y divide-line">
             {teammates.map((mate) => (
-              <li key={mate.name} className="flex items-baseline justify-between gap-4 py-2.5 text-[13px]">
+              <li key={mate.name} className="flex items-baseline justify-between gap-4 py-2.5 text-body">
                 <span className="truncate text-ink">{mate.name}</span>
-                <span className="num shrink-0 text-[11px] text-dim">
+                <span className="num shrink-0 text-caption text-dim">
                   {mate.matches} matches · <span className={mate.win_pct >= 50 ? "text-good" : "text-muted"}>{mate.win_pct.toFixed(0)}%</span>
 
                 </span>
@@ -255,11 +287,75 @@ export function ProfileView({ steamId }: Props) {
   );
 }
 
+function LowDataProfile({ latest, insight, isMe, kd, winRate, wins, adr, kast, impact, matches }: {
+  latest: PlayerMatch;
+  insight: ReturnType<typeof useMatchInsight>;
+  isMe: boolean;
+  kd: number | null;
+  winRate: number | null;
+  wins: number;
+  adr: number | null;
+  kast: number | null;
+  impact: number | null;
+  matches: number;
+}) {
+  return (
+    <div className="mt-block grid gap-block lg:grid-cols-[minmax(0,1fr)_320px] lg:gap-block-lg">
+      <div className="flex flex-col gap-block">
+        <LatestMatchCard match={latest} eyebrow={matches === 1 ? "Your match" : "Latest match"} />
+        <dl className="grid grid-cols-2 gap-x-block-lg gap-y-4 sm:grid-cols-4">
+          <Figure label="K/D (career)" value={num(kd, 2)} hint="all matches so far" />
+          <Figure label="Win rate" value={pct(winRate)} hint={`${wins}/${matches} matches`} />
+          <Figure label="KAST" value={pct(kast)} hint="kill, assist, survive or trade" />
+          <Figure label="ADR" value={num(adr, 0)} hint="damage per round" />
+          <Figure label="Impact / round" value={impact === null ? "–" : `${impact > 0 ? "+" : ""}${num(impact, 1)}`} hint="win probability points" />
+        </dl>
+      </div>
+      <aside className="flex flex-col gap-block">
+        <InsightBlock match={latest} insight={insight} />
+        <AimPanel match={latest} note="this match · more matches make the profile mean something" />
+        {isMe ? (
+          <div className="border-t border-line pt-4">
+            <Link href="/upload" className="btn-primary w-full text-caption">
+              <Upload size={14} /> Upload another demo
+            </Link>
+            <p className="mt-2 text-micro leading-relaxed text-dim">
+              {matches === 1 ? "One match in." : `${matches} matches in.`} The summary across matches
+              appears at three.
+            </p>
+          </div>
+        ) : null}
+      </aside>
+    </div>
+  );
+}
+
+function EmptyProfile({ isMe }: { isMe: boolean }) {
+  return (
+    <div className="mt-block-lg border border-line px-6 py-8 sm:px-10 sm:py-12">
+      <p className="text-caption text-dim">No matches yet</p>
+      <h2 className="display mt-2 max-w-[20ch] text-display-sm text-ink sm:text-display">
+        {isMe ? "Your first demo fills this page" : "This player has no recorded matches"}
+      </h2>
+      <p className="mt-3 max-w-[52ch] text-lead leading-relaxed text-muted">
+        {isMe
+          ? "Upload one match and this page gets the aim score, the K/D, the maps and the teammates you win with."
+          : "When they upload a match, their aim score, K/D and map history appear here."}
+      </p>
+      {isMe ? (
+        <Link href="/upload" className="btn-primary mt-block text-caption">
+          <Upload size={14} /> Upload a demo
+        </Link>
+      ) : null}
+    </div>
+  );
+}
+
 function Stat({ label, value }: { label: string; value: string }) {
   return (
     <div>
-      <p className="num text-[20px] leading-none text-ink">{value}</p>
-      <p className="mt-1 text-[10px] text-dim">{label}</p>
+      <p className="num text-heading leading-none text-ink">{value}</p>
+      <p className="mt-1 text-micro text-dim">{label}</p>
     </div>
   );
 }
@@ -267,22 +363,22 @@ function Stat({ label, value }: { label: string; value: string }) {
 function Figure({ label, value, hint }: { label: string; value: string; hint: string }) {
   return (
     <div className="border-t border-line pt-2">
-      <dt className="text-[11px] text-dim">{label}</dt>
-      <dd className="num mt-1 text-[24px] leading-none text-ink">{value}</dd>
-      <p className="mt-1 text-[10px] text-dim">{hint}</p>
+      <dt className="text-caption text-dim">{label}</dt>
+      <dd className="num mt-1 text-heading-lg leading-none text-ink">{value}</dd>
+      <p className="mt-1 text-micro text-dim">{hint}</p>
     </div>
   );
 }
 
 function History({ rows }: { rows: PlayerMatch[] }) {
   if (!rows.length) {
-    return <p className="mt-6 text-[13px] text-muted">No matches yet.</p>;
+    return <p className="mt-block text-body text-muted">No matches yet.</p>;
   }
   return (
-    <div className="mt-6 overflow-x-auto">
+    <div className="mt-block overflow-x-auto">
       <table className="w-full min-w-[640px] text-left">
         <thead>
-          <tr className="text-[11px] text-dim">
+          <tr className="text-caption text-dim">
             <th className="pb-2 pr-3 font-normal">Map</th>
             <th className="px-2 pb-2 font-normal">Date</th>
             <th className="px-2 pb-2 text-right font-normal">Score</th>
@@ -295,7 +391,7 @@ function History({ rows }: { rows: PlayerMatch[] }) {
         </thead>
         <tbody>
           {rows.map((match) => (
-            <tr key={match.match_id} className="border-t border-line text-[13px] hover:bg-white/[0.03]">
+            <tr key={match.match_id} className="border-t border-line text-body hover:bg-white/[0.03]">
               <td className="py-2 pr-3 text-ink">
                 <Link href={`/matches/${match.match_id}`} className="capitalize hover:text-signal">
                   {match.map.replace(/^de_/, "")}
@@ -307,7 +403,7 @@ function History({ rows }: { rows: PlayerMatch[] }) {
               <td className={`num px-2 py-2 text-right ${match.winner === match.team ? "text-good" : "text-bad"}`}>
                 {match.score_a} : {match.score_b}
               </td>
-              <td className="px-2 py-2 text-right text-[11px] text-dim">{teamName(match.team)}</td>
+              <td className="px-2 py-2 text-right text-caption text-dim">{teamName(match.team)}</td>
               <td className="num px-2 py-2 text-right text-ink">{match.kills}</td>
               <td className="num px-2 py-2 text-right text-muted">{match.deaths}</td>
               <td className="num px-2 py-2 text-right text-muted">{match.assists}</td>
