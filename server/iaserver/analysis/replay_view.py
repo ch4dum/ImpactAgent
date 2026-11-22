@@ -74,17 +74,24 @@ def _rows(frame: pd.DataFrame | None) -> list[dict]:
 def _frames(frame: pd.DataFrame, meta: dict, label_of: dict[str, str], players: list[dict],
             scale: float) -> dict:
     """Columnar per-player track, one entry per tick of the round (dead players keep the last
-    position, so the client can draw the cross where they fell)."""
+    position, so the client can draw the cross where they fell).
+
+    r3 (replay-standard §5) adds what the HUD needs beyond the first replay: the money, the utility
+    in the inventory, the helmet / defuse kit / airborne / spotted flag bits and the spotted-by
+    mask (a bit per player index) — `spotted` and `approximate_spotted_by` in the demo.
+    """
     ticks = sorted(int(t) for t in frame["tick"].unique())
     by_index: dict[int, dict] = {}
     for row in meta.get("players") or []:
         by_index[int(row["index"])] = {"label": label_of.get(str(row.get("steam_id")))}
     order = sorted(by_index)
     rank = {pi: i for i, pi in enumerate(order)}
-    columns = {key: [[] for _ in order] for key in ("x", "y", "yaw", "hp", "armor", "weapon")}
+    keys = ("x", "y", "z", "yaw", "pitch", "hp", "armor", "weapon", "money", "flash", "smoke",
+            "he", "molly", "spotted_by")
+    columns = {key: [[] for _ in order] for key in keys}
     alive = [[] for _ in order]
     flags = [[] for _ in order]
-    last_pos: dict[int, tuple[float, float]] = {}
+    last_pos: dict[int, tuple[float, float, float]] = {}
     grouped = {int(pi): g.set_index("tick") for pi, g in frame.groupby("player")}
     for tick in ticks:
         for pi in order:
@@ -94,32 +101,40 @@ def _frames(frame: pd.DataFrame, meta: dict, label_of: dict[str, str], players: 
             if row is None:
                 # a player without a sample at this tick: keep the last known position (a dead
                 # player's cross must not jump to 0,0), and say alive = 0
-                x, y = last_pos.get(pi, (None, None))
+                x, y, z = last_pos.get(pi, (None, None, None))
                 for key in columns:
                     columns[key][rank_i].append(None)
-                columns["x"][rank_i][-1] = round(x, 1) if x is not None else None
-                columns["y"][rank_i][-1] = round(y, 1) if y is not None else None
+                for key, value in (("x", x), ("y", y), ("z", z)):
+                    columns[key][rank_i][-1] = round(value, 1) if value is not None else None
                 alive[rank_i].append(0)
                 flags[rank_i].append(0)
                 continue
             x, y = float(row["x"]) * scale, float(row["y"]) * scale
+            z = float(row.get("z") or 0) * scale    # an r2 replay has no z column
             if int(row.get("alive") or 0):
-                last_pos[pi] = (x, y)
+                last_pos[pi] = (x, y, z)
             elif pi in last_pos:
-                x, y = last_pos[pi]
+                x, y, z = last_pos[pi]
             columns["x"][rank_i].append(round(x, 1))
             columns["y"][rank_i].append(round(y, 1))
+            columns["z"][rank_i].append(round(z, 1))
             columns["yaw"][rank_i].append(int(round(float(row["yaw"]) * float(meta.get("yaw_scale") or 1.0))))
+            columns["pitch"][rank_i].append(int(row.get("pitch") or 0))
             columns["hp"][rank_i].append(int(row.get("hp") or 0))
             columns["armor"][rank_i].append(int(row.get("armor") or 0))
             columns["weapon"][rank_i].append(int(row.get("weapon") or 0))
+            for key in ("money", "flash", "smoke", "he", "molly", "spotted_by"):
+                if key in frame.columns:
+                    columns[key][rank_i].append(int(row.get(key) or 0))
+                else:                    # an r2 replay: the column does not exist
+                    columns[key][rank_i].append(None)
             alive[rank_i].append(int(row.get("alive") or 0))
             flags[rank_i].append(int(row.get("flags") or 0))
     team_of = {p["label"]: p["team"] for p in players if p.get("label")}
     return {
         "ticks": ticks,
         "players": [{"label": by_index[pi]["label"], "team": team_of.get(by_index[pi]["label"]),
-                     **{key: columns[key][rank[pi]] for key in columns},
+                     **{key: columns[key][rank[pi]] for key in keys},
                      "alive": alive[rank[pi]], "flags": flags[rank[pi]]}
                     for pi in order],
     }

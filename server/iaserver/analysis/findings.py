@@ -264,7 +264,9 @@ def _candidates(data: MatchData, label: str) -> list[dict]:
     return out
 
 
-def _suggestions(findings: list[dict], name: str) -> list[str]:
+def _suggestions(findings: list[dict]) -> list[str]:
+    """Three suggested questions. No player name: the analysis layer is stored without names
+    (pipeline/analysis.py) and the API resolves labels to names on the way out."""
     out: list[str] = []
     for finding in findings:
         round_no = finding.get("round_no")
@@ -288,7 +290,7 @@ def _suggestions(findings: list[dict], name: str) -> list[str]:
             out.append("What did the impact come from?")
         elif kind == "survived" and round_no:
             out.append(f"Why did round {round_no} end badly?")
-    for message in (f"What should {name} change first?", "What cost the most rounds?",
+    for message in ("What should change first?", "What cost the most rounds?",
                     "Which round should I rewatch?"):
         if len(out) < 3 and message not in out:
             out.append(message)
@@ -313,7 +315,7 @@ def player_findings(data: MatchData, label: str) -> dict:
         "team": player["team"],
         "redacted": bool(player.get("redacted")),
         "findings": findings,
-        "suggestions": _suggestions(findings, player["name"]),
+        "suggestions": _suggestions(findings),
         "partial": data.deaths is None,
     }
 

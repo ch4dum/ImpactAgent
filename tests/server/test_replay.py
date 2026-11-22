@@ -62,6 +62,38 @@ def test_frames_are_columnar_and_a_dead_player_keeps_its_last_position():
     assert p1["team"] == "a" and p2["team"] == "b"
 
 
+def test_r3_frames_carry_money_utility_and_the_spotted_mask():
+    """replay-standard §5: money, utility, helmet / kit / airborne / spotted and the spot mask."""
+    df = frame()
+    df["z"] = 129.0
+    df["pitch"] = 0
+    df["money"] = [3400, 3400, 3400, 250, 250, 250][:len(df)]
+    df["flash"] = 1
+    df["smoke"] = 0
+    df["he"] = 2
+    df["molly"] = 0
+    df["spotted_by"] = [4, 4, 4, 0, 0, 0][:len(df)]
+    df["flags"] = [8 | 32 | 64 | 128 | 256] * len(df)      # blind, helmet, kit, airborne, spotted
+    payload = build(replay_round=df)
+    players = payload["frames"]["players"]
+    p1 = players[0]
+    assert p1["z"] == [64.5, 64.5, 64.5]                    # 129 * 0.5
+    assert p1["money"] == [3400, 3400, 3400]
+    assert p1["flash"] == [1, 1, 1] and p1["he"] == [2, 2, 2] and p1["smoke"] == [0, 0, 0]
+    assert p1["spotted_by"][0] == 4
+    flags = p1["flags"][0]
+    for bit in (8, 32, 64, 128, 256):
+        assert flags & bit
+    assert flags & 1 == 0                                   # not ducking
+
+
+def test_an_r2_frame_simply_has_no_new_columns():
+    payload = build()                                       # the hand-made frame is r2-shaped
+    p1 = payload["frames"]["players"][0]
+    assert p1["money"] == [None, None, None]
+    assert p1["spotted_by"] == [None, None, None]
+
+
 def test_kills_use_labels_and_stay_inside_the_sampled_window():
     kills = pd.DataFrame([
         {"round_no": 2, "tick": 1008, "attacker_id": "111", "victim_id": "222",
@@ -173,6 +205,13 @@ def test_replay_endpoint_serves_one_round(app_env, pg, bundle_dir):
         # one round only: no other round's kills or bomb path
         assert all(kill["tick"] >= body["frames"]["ticks"][0] for kill in body["kills"])
         assert "de_" in (body["map"] or {}).get("map", "")
+        # r3 (replay-standard §5): the HUD data is in the frames, one value per tick
+        frame = body["frames"]["players"][0]
+        ticks = body["frames"]["ticks"]
+        for key in ("money", "flash", "smoke", "he", "molly", "spotted_by", "z", "pitch"):
+            assert key in frame, key
+            assert len(frame[key]) == len(ticks), key
+        assert any(value for value in frame["money"] if value)
         # §C zone overlay: callouts + 5 s control buckets for both teams
         zones = body["zones"]
         assert zones["bucket_s"] == 5.0

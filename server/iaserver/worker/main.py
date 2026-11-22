@@ -292,8 +292,20 @@ class Worker:
         payload["dem_sha256"] = bundle.sha256
         payload["redacted_steam_ids"] = hidden
         result = self._finish(job, payload)
+        self._record_source(bundle.sha256, payload["match"].get("source"))
         self.store.delete_incoming(job_id)
         return result["status"]
+
+    def _record_source(self, dem_sha256: str, source: str | None) -> None:
+        """Stamp `matches.source` (upload / mm / faceit). `finish_job` keeps its own column list,
+        so this is one extra RPC after it; a failure only loses the icon, never the match."""
+        if not source:
+            return
+        try:
+            with self.conn() as conn:
+                rpc(conn, "register_match_source", dem_sha256, source)
+        except Exception as exc:  # noqa: BLE001 - the match is already stored
+            self.log(f"  WARN: match source not recorded: {type(exc).__name__}: {exc}")
 
     def _recompute(self, job: dict, tmp: Path, hb: Heartbeat) -> str:
         job_id = str(job["job_id"])
@@ -319,17 +331,21 @@ class Worker:
                 continue
             self._stage(hb, f"downloading {dem_sha[:8]}")
             bundle_dir = tmp / dem_sha
-            self.store.download_bundle(dem_sha, bundle_dir, layers=("events", "snapshot"))
+            # replay: the precomputed analysis rebuilds the zone overlay / team patterns from it
+            self.store.download_bundle(dem_sha, bundle_dir,
+                                       layers=("events", "snapshot", "replay"))
             self._stage(hb, f"computing {dem_sha[:8]}")
             manifest = recompute(bundle_dir)
             target_version = manifest["pipeline_version"]
             self._stage(hb, f"storing {dem_sha[:8]}")
-            uploaded = self.store.upload_bundle(bundle_dir, dem_sha, layers=("derived",))
+            uploaded = self.store.upload_bundle(bundle_dir, dem_sha, layers=("derived", "analysis"))
+            layers = {name: uploaded["manifest"]["layers"][name]
+                      for name in ("derived", "analysis")
+                      if name in uploaded["manifest"]["layers"]}
             done_targets.append({
                 "match_id": target["match_id"],
                 "version": target_version,
-                "artifacts": rows.artifact_rows(
-                    {"layers": {"derived": uploaded["manifest"]["layers"]["derived"]}}),
+                "artifacts": rows.artifact_rows({"layers": layers}),
                 # every target registers its own version before matches.pipeline_version moves
                 "versions": rows.versions_payload(
                     components(parse_version=target.get("parse_version")), target_version),

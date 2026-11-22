@@ -96,6 +96,9 @@ def match_row(manifest: dict, events: dict, *, played_at: datetime | None = None
         "client_build": manifest.get("client_build"),
         "played_at": _iso(played),
         "pipeline_version": manifest["pipeline_version"],
+        # upload / mm / faceit (pipeline/source.py); finish_job ignores it, the worker writes it
+        # through register_match_source (migration 0006)
+        "source": manifest.get("source") or "upload",
     }
 
 

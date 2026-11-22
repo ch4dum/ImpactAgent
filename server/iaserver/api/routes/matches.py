@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 # Public match fields: never dem_sha256 / fingerprint — knowing the sha256 lets anyone claim the
 # match through POST /uploads without the file (§5.3, review R71).
 MATCH_FIELDS = ("match_id", "map", "tickrate", "rounds_played", "score_a", "score_b", "winner",
-                "client_build", "played_at", "pipeline_version", "created_at")
+                "client_build", "played_at", "pipeline_version", "created_at", "source")
 PLAYER_ROUND_FIELDS = ("round_no", "side", "kills", "deaths", "assists", "damage", "survived",
                        "was_traded", "kast", "equip_value", "rating")
 
@@ -131,6 +131,7 @@ def _artifacts(db: psycopg.Connection, match: dict) -> dict[str, dict]:
     parse_version = str(match.get("pipeline_version") or "").split("-", 1)[0]
     chosen: dict[str, dict] = {}
     replay: list[dict] = []
+    analysis: list[dict] = []
     for r in rows:
         row = dict(r)
         if r["layer"] == "derived" and r["version"] == match.get("pipeline_version"):
@@ -139,8 +140,12 @@ def _artifacts(db: psycopg.Connection, match: dict) -> dict[str, dict]:
             chosen[r["layer"]] = row
         elif r["layer"] == "replay":
             replay.append(row)
+        elif r["layer"] == "analysis":
+            analysis.append(row)
     if replay:
         chosen["replay"] = max(replay, key=lambda e: str(e.get("created_at")))
+    if analysis:
+        chosen["analysis"] = max(analysis, key=lambda e: (str(e["version"]), str(e.get("created_at"))))
     return chosen
 
 
@@ -168,8 +173,49 @@ def _match_payload(db: psycopg.Connection, match: dict, *,
         p["label"] = label
         # §F: our own 0-100 aim score for this match (None when there is too little evidence)
         p["aim_score"] = aim_score_value((p.get("metrics") or {}).get("all") or {})
+        # a match stored before the new scores existed: fill the ones its jsonb can answer
+        from impactagent.metrics.ratings import backfill
+
+        all_metrics = (p.get("metrics") or {}).setdefault("all", {})
+        for metric_id, value in backfill(all_metrics, p.get("rounds_played")).items():
+            all_metrics[metric_id] = [value, None, None]
         out_players.append(p)
     return {"match": _public_match(match), "players": out_players}
+
+
+def _display_names(rows: list[dict]) -> dict[str, str]:
+    """label -> the name the page shows (a redacted player is "Player N", kills order)."""
+    from iaserver.coach.data import MatchData
+
+    label_of = MatchData.label_map(rows)
+    by_kills = sorted(range(len(rows)), key=lambda i: -(rows[i].get("kills") or 0))
+    anon = {i: f"Player {rank + 1}" for rank, i in enumerate(by_kills)}
+    out: dict[str, str] = {}
+    for i, row in enumerate(rows):
+        label = label_of.get(str(row.get("steam_id")))
+        if label:
+            out[label] = anon[i] if row.get("redacted") else str(row.get("name") or label)
+    return out
+
+
+def _analysis_tables(db: psycopg.Connection, match: dict, reader: ParquetReader | None,
+                     only: tuple[str, ...] | None = None) -> dict:
+    """The precomputed findings / team analysis / zone overlay, or {} when the bundle has none.
+
+    `ก้อน 0 (cache)`: these used to be rebuilt on every request; an older bundle (or one whose
+    analysis layer failed) simply falls back to the on-request path.
+    """
+    from iaserver.pipeline.analysis import read_analysis_tables
+
+    layer = _artifacts(db, match).get("analysis")
+    if not layer or reader is None:
+        return {}
+    try:
+        return read_analysis_tables(
+            lambda table: reader.read(match["dem_sha256"], layer["r2_prefix"], table), only=only)
+    except (ParquetError, ValueError, KeyError):
+        logger.exception("analysis layer unreadable for %s", match["match_id"])
+        return {}
 
 
 @router.get("/matches/{match_id}")
@@ -326,14 +372,23 @@ def get_replay_round(match_id: str, round_no: int, db=Depends(get_db),
                        kills=events.get("kills"), smokes=events.get("smokes"),
                        detonations=events.get("detonations"), grenades=events.get("grenades"),
                        damages=events.get("damages"), blinds=events.get("blinds"))
-    # §C zone overlay: the same callout map / 5 s buckets as §D1, for both teams.
-    try:
-        body["zones"] = build_zone_overlay(
-            replay=data, rounds=rounds, players=rows, label_of=label_of,
-            round_no=int(round_no), kills=events.get("kills"), damages=events.get("damages"))
-    except Exception:  # noqa: BLE001 - the replay itself must still load
-        logger.exception("replay: zone overlay failed for %s round %s", match["match_id"], round_no)
-        body["zones"] = {"bucket_s": 5.0, "zones": [], "buckets": []}
+    # §C zone overlay: the same callout map / 5 s buckets as §D1, for both teams. Precomputed at
+    # parse (analysis/zones); a bundle without it rebuilds the one round on this request.
+    from iaserver.pipeline.analysis import zone_payload
+
+    stored = zone_payload(_analysis_tables(db, match, reader, only=("zones",)),
+                          int(round_no))
+    if stored is not None:
+        body["zones"] = stored
+    else:
+        try:
+            body["zones"] = build_zone_overlay(
+                replay=data, rounds=rounds, players=rows, label_of=label_of,
+                round_no=int(round_no), kills=events.get("kills"), damages=events.get("damages"))
+        except Exception:  # noqa: BLE001 - the replay itself must still load
+            logger.exception("replay: zone overlay failed for %s round %s",
+                             match["match_id"], round_no)
+            body["zones"] = {"bucket_s": 5.0, "zones": [], "buckets": []}
     return body
 
 
@@ -343,11 +398,29 @@ def get_team(match_id: str, team: str | None = Query(default=None, pattern="^[ab
              user: dict | None = Depends(optional_user)) -> dict:
     """Team analysis (next-phase §D1–D5): zone control, entries, commitment, patterns.
 
+    Read from the precomputed `analysis/` layer (ก้อน 0); the fallback rebuilds it on request.
     `team` defaults to the signed-in player's team, else the uploader's team, else the loser.
     """
-    from iaserver.analysis.team import build_team_analysis
+    from iaserver.pipeline.analysis import team_payload
 
     match = _match_or_404(db, parse_uuid(match_id, "match_id"))
+    rows = [dict(p) for p in db.execute(
+        """select steam_id, name, team, kills, redacted from match_players
+            where match_id = %s order by kills desc nulls last""",
+        (match["match_id"],)).fetchall()]
+    chosen = team or _team_for(db, match, rows, user)
+    your_team = _player_team(db, match, user)
+    names = _display_names(rows)
+    stored = team_payload(_analysis_tables(db, match, reader), chosen)
+    if stored:
+        result = _fill_team_names(stored, names)
+        result["you"] = bool(your_team and your_team == chosen)
+        result["your_team"] = your_team
+        return result
+
+    from iaserver.analysis.team import build_team_analysis
+    from iaserver.analysis.replay_view import label_map
+
     arts = _artifacts(db, match)
     replay = arts.get("replay")
     if not replay or reader is None:
@@ -356,21 +429,29 @@ def get_team(match_id: str, team: str | None = Query(default=None, pattern="^[ab
         data = reader.read_replay(match["dem_sha256"], replay["r2_prefix"])
     except (ParquetError, ValueError, KeyError) as exc:
         raise HTTPException(status_code=502, detail=f"cannot read the replay: {exc}") from exc
-    rows = [dict(p) for p in db.execute(
-        """select steam_id, name, team, kills, redacted from match_players
-            where match_id = %s order by kills desc nulls last""",
-        (match["match_id"],)).fetchall()]
     label_of = label_map(rows, _pseudonyms(db, rows))
     rounds = _rounds_payload(db, match, reader)
     events = _event_tables(reader, match, arts)
-    chosen = team or _team_for(db, match, rows, user)
     result = build_team_analysis(replay=data, rounds=rounds, players=rows, label_of=label_of,
                                  team=chosen, round_ticks=None, kills=events.get("kills"),
                                  damages=events.get("damages"),
                                  detonations=events.get("detonations"))
-    your_team = _player_team(db, match, user)
     result["you"] = bool(your_team and your_team == chosen)
     result["your_team"] = your_team
+    return result
+
+
+def _fill_team_names(block: dict, names: dict[str, str]) -> dict:
+    """Put the display names back into the stored team analysis (patterns carry labels only)."""
+    result = dict(block)
+    patterns = result.get("patterns")
+    if isinstance(patterns, dict):
+        result["patterns"] = {
+            key: {**value, "ct_holds": [
+                {**hold, "name": names.get(str(hold.get("label")))} for hold in value.get("ct_holds", [])
+            ]} if isinstance(value, dict) else value
+            for key, value in patterns.items()
+        }
     return result
 
 
@@ -407,21 +488,160 @@ def get_findings(match_id: str, db=Depends(get_db),
                  user: dict | None = Depends(optional_user)) -> dict:
     """Three deterministic findings per player + MVP + the player the coach treats as "you".
 
-    The same function feeds the coach's brief, so the page and the coach cannot disagree. The
-    match is unlisted: an anonymous reader gets the same data with `you = null`.
+    Read from the precomputed `analysis/` layer (ก้อน 0); a bundle without it falls back to
+    computing `all_findings` on this request. The stored payload carries labels only, so the names
+    are resolved here from `match_players` — the same place redaction already happens.
     """
-    from iaserver.analysis.findings import all_findings
     from iaserver.coach.data import MatchData
+    from iaserver.pipeline.analysis import findings_payload
 
     match = _match_or_404(db, parse_uuid(match_id, "match_id"))
+    rows = [dict(p) for p in db.execute(
+        """select steam_id, name, team, kills, redacted from match_players
+            where match_id = %s order by kills desc nulls last""",
+        (match["match_id"],)).fetchall()]
+    label_of = MatchData.label_map(rows)
+    you = label_of.get(str(user.get("steam_id"))) if user and user.get("steam_id") else None
+    stored = findings_payload(_analysis_tables(db, match, reader))
+    if stored is not None:
+        names = _display_names(rows)
+        by_label = {label_of.get(str(r.get("steam_id"))): r for r in rows}
+        players = {}
+        for label, entry in stored["players"].items():
+            row = by_label.get(label) or {}
+            players[label] = {
+                **entry,
+                "name": names.get(label, label),
+                "team": row.get("team", entry.get("team")),
+                "redacted": bool(row.get("redacted")),
+            }
+        return {"players": players, "mvp": stored.get("mvp"), "you": you}
+
     try:
-        data = MatchData.load(db, reader, match,
-                              you_steam_id=user.get("steam_id") if user else None)
+        data = MatchData.load(db, reader, match, you_steam_id=user.get("steam_id") if user else None)
     except Exception:  # noqa: BLE001 - the page must still work without the replay
         logger.exception("findings: MatchData.load failed for %s", match["match_id"])
         raise HTTPException(status_code=502,
                             detail="the findings are not available for this match") from None
+    from iaserver.analysis.findings import all_findings
+
     return all_findings(data)
+
+
+@router.get("/matches/{match_id}/head-to-head")
+def get_head_to_head(match_id: str, db=Depends(get_db),
+                     reader: ParquetReader = Depends(get_reader)) -> dict:
+    """Every attacker → victim pair of the match (ก้อน 3, sitemap "Head to Head").
+
+    Read from the precomputed `analysis/h2h` table (labels only); a bundle without it rebuilds the
+    pairs from the kill / damage tables. The page pairs a player with the five enemies.
+    """
+    from iaserver.pipeline.analysis import head_to_head, head_to_head_pairs
+
+    match = _match_or_404(db, parse_uuid(match_id, "match_id"))
+    rows = [dict(p) for p in db.execute(
+        """select steam_id, name, team, kills, redacted from match_players
+            where match_id = %s order by kills desc nulls last""",
+        (match["match_id"],)).fetchall()]
+    label_of = label_map(rows, _pseudonyms(db, rows))
+    names = _display_names(rows)
+    pairs = head_to_head_pairs(_analysis_tables(db, match, reader, only=("h2h",)))
+    if pairs is None:
+        events = _event_tables(reader, match, _artifacts(db, match))
+        frame = head_to_head({"kills": events.get("kills"), "damages": events.get("damages")},
+                             label_of)
+        pairs = head_to_head_pairs({"h2h": frame})
+    players = []
+    for row in rows:
+        label = label_of.get(str(row.get("steam_id")))
+        if not label:
+            continue
+        players.append({"label": label, "name": names.get(label, label), "team": row.get("team"),
+                        "redacted": bool(row.get("redacted"))})
+    return {"players": players, "pairs": pairs or []}
+
+
+@router.get("/matches/{match_id}/activity")
+def get_activity(match_id: str, db=Depends(get_db)) -> dict:
+    """Player × round table (kills / deaths / damage / survived) for the Activity sub-tab.
+
+    Read from Postgres `player_rounds`; labels instead of steam ids, so a redacted player stays a
+    label. Totals are computed here once so the table and its summary row cannot disagree.
+    """
+    from iaserver.coach.data import MatchData
+
+    match = _match_or_404(db, parse_uuid(match_id, "match_id"))
+    rows = [dict(p) for p in db.execute(
+        """select steam_id, name, team, kills, redacted from match_players
+            where match_id = %s order by kills desc nulls last""",
+        (match["match_id"],)).fetchall()]
+    label_of = MatchData.label_map(rows)
+    names = _display_names(rows)
+    rounds = [dict(r) for r in db.execute(
+        "select round_no, ct_team from rounds where match_id = %s order by round_no",
+        (match["match_id"],)).fetchall()]
+    per_round = [dict(r) for r in db.execute(
+        """select round_no, steam_id, kills, deaths, damage, survived from player_rounds
+            where match_id = %s order by round_no""", (match["match_id"],)).fetchall()]
+    by_player: dict[str, dict] = {}
+    for row in rows:
+        label = label_of.get(str(row.get("steam_id")))
+        if not label:
+            continue
+        by_player[label] = {"label": label, "name": names.get(label, label),
+                            "team": row.get("team"), "rounds": [], "kills": 0, "deaths": 0,
+                            "damage": 0.0}
+    for row in per_round:
+        label = label_of.get(str(row.get("steam_id")))
+        entry = by_player.get(label)
+        if entry is None:
+            continue
+        kills = int(row.get("kills") or 0)
+        deaths = int(row.get("deaths") or 0)
+        damage = float(row.get("damage") or 0)
+        entry["rounds"].append({"round_no": int(row["round_no"]), "kills": kills,
+                                "deaths": deaths, "damage": round(damage, 1),
+                                "survived": bool(row.get("survived"))})
+        entry["kills"] += kills
+        entry["deaths"] += deaths
+        entry["damage"] = round(entry["damage"] + damage, 1)
+    for entry in by_player.values():
+        entry["rounds"].sort(key=lambda r: r["round_no"])
+        entry["damage"] = round(entry["damage"], 0)
+    return {"rounds": [{"round_no": int(r["round_no"]), "ct_team": r.get("ct_team")}
+                       for r in rounds],
+            "players": list(by_player.values())}
+
+
+@router.get("/matches/{match_id}/zones")
+def get_zones(match_id: str, db=Depends(get_db),
+              reader: ParquetReader = Depends(get_reader),
+              side: str = Query(default="all", pattern="^(all|T|CT)$"),
+              phase: str = Query(default="all", pattern="^(all|pre|post)$"),
+              economy: str = Query(default="all",
+                                   pattern="^(all|pistol|eco|semi-eco|force|full)$"),
+              scope: str = Query(default="team", pattern="^(me|team)$"),
+              label: str | None = Query(default=None)) -> dict:
+    """Map Zones with the sitemap's four filters (side / phase / economy / me-team)."""
+    from iaserver.analysis.zones import build_zone_stats, focus_ids, zone_tone
+
+    match = _match_or_404(db, parse_uuid(match_id, "match_id"))
+    rows = [dict(p) for p in db.execute(
+        """select steam_id, name, team, kills, redacted from match_players
+            where match_id = %s order by kills desc nulls last""",
+        (match["match_id"],)).fetchall()]
+    label_of = label_map(rows, _pseudonyms(db, rows))
+    events = _event_tables(reader, match, _artifacts(db, match))
+    rounds = _rounds_payload(db, match, reader)
+    focus = focus_ids(rows, label_of, scope, label)
+    body = build_zone_stats(kills=events.get("kills"), damages=events.get("damages"),
+                            rounds=rounds, focus=focus, side=side, phase=phase,
+                            economy=economy)
+    for zone in body["zones"]:
+        zone["tone"] = zone_tone(zone["kd"])
+    body["scope"] = scope
+    body["label"] = str(label or "").strip().upper() or None
+    return body
 
 
 @router.get("/matches/{match_id}/players/{steam_id}")

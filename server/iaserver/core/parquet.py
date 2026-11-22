@@ -28,7 +28,8 @@ CACHE_MAX = 32
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 # backend.md §3: events/ + snapshot/ are p{N}, replay is r{N}, derived is a pipeline_version.
 PIPELINE_VERSION = r"p\d+-m[0-9a-f]{8}-wp\d+-c[0-9a-f]{8}-is\d+"
-LAYER_RE = re.compile(rf"^(?:(?:events|snapshot)/p\d+|replay/r\d+|derived/{PIPELINE_VERSION})$")
+LAYER_RE = re.compile(
+    rf"^(?:(?:events|snapshot)/p\d+|replay/r\d+|analysis/a\d+|derived/{PIPELINE_VERSION})$")
 REPLAY_PREFIX_RE = re.compile(r"^replay/r\d+$")
 REPLAY_ROUND_RE = re.compile(r"round_(\d+)\.parquet$")
 # Table names a bundle can contain (backend.md §3, §2.2). Anything else is rejected.
@@ -37,6 +38,8 @@ KNOWN_TABLES = frozenset({
     "kills", "player_rounds_side", "player_zones", "players", "rounds", "shots", "smokes",
     "trade_windows", "state_ticks", "defuse_starts", "cvars", "wp_states", "rating_events",
     "player_round_ratings", "player_rounds", "clutches", "metrics", "metric_values",
+    # precomputed analysis (pipeline/analysis.py): findings / team analysis / zone overlay / h2h
+    "findings", "teams", "zones", "h2h",
 })
 
 

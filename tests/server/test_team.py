@@ -221,7 +221,12 @@ def test_team_endpoint_needs_a_replay(app_env, pg, bundle_dir):
 
     payload, match_id = seed_match(pg, bundle_dir)
     try:
+        # ก้อน 0: the team analysis is precomputed, so it survives the replay layer being gone
         pg.execute("delete from match_artifacts where match_id = %s and layer = 'replay'",
+                   (match_id,))
+        assert app_env.client.get(f"/matches/{match_id}/team").status_code == 200
+        # without the analysis layer too, there is nothing to read and no replay to recompute from
+        pg.execute("delete from match_artifacts where match_id = %s and layer = 'analysis'",
                    (match_id,))
         response = app_env.client.get(f"/matches/{match_id}/team")
         assert response.status_code == 404

@@ -23,6 +23,7 @@ from impactagent.ratings.credit import build_rating_events, check_invariants, pl
 from impactagent.ratings.wp_states import StateSnapshot, build_wp_states, read_state_snapshots, state_ticks_of
 
 from iaserver.pipeline.replay import Replay, build_replay
+from iaserver.pipeline.source import detect_source
 from iaserver.pipeline.versions import components, pipeline_version
 
 METRIC_VALUE_COLUMNS = ["match_id", "steam_id", "metric_id", "scope", "value", "numerator", "denominator"]
@@ -54,6 +55,8 @@ class MatchBundle:
     match_end_tick: int | None = None
     visibility_backend: str = ""
     parse_warnings: list[str] = field(default_factory=list)
+    # where the demo came from: upload / Valve matchmaking / FACEIT (pipeline/source.py)
+    source_kind: str = "upload"
 
 
 def metric_values_long(metrics: pd.DataFrame, match_id: str,
@@ -147,4 +150,5 @@ def run_match(dem_path: str | Path, timeout: float | None = PARSE_TIMEOUT_SECOND
         wp_stats=wp_stats,
         match_end_tick=p.rounds.attrs.get("match_end_tick"), visibility_backend=p.visibility_backend,
         parse_warnings=list(p.warnings),
+        source_kind=detect_source(snap.header),
     )

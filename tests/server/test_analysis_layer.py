@@ -1,0 +1,88 @@
+"""The precomputed analysis layer (pipeline/analysis.py, ก้อน 0): complete and privacy-safe."""
+
+from __future__ import annotations
+
+import json
+
+from iaserver.pipeline.analysis import (
+    TABLES,
+    build_analysis,
+    findings_payload,
+    head_to_head_pairs,
+    team_payload,
+    zone_payload,
+)
+from iaserver.pipeline.bundle import read_bundle
+from iaserver.pipeline.replay import read_replay
+
+
+def _analysis(bundle_dir) -> tuple[dict, dict]:
+    b = read_bundle(bundle_dir, layers=("events", "derived"))
+    replay = read_replay(bundle_dir)
+    return build_analysis(b["manifest"], b["events"], b["derived"], replay), b["events"]
+
+
+def test_analysis_has_every_table(bundle_dir):
+    tables, events = _analysis(bundle_dir)
+    assert set(tables) == set(TABLES)
+    labels = {f"P{n}" for n in range(1, len(events["players"]) + 1)}
+    findings = findings_payload(tables)
+    assert findings is not None
+    assert set(findings["players"]) == labels
+    assert findings["mvp"] in labels
+    for label, entry in findings["players"].items():
+        assert entry["label"] == label
+        assert len(entry["findings"]) <= 3
+        assert entry["suggestions"] and len(entry["suggestions"]) <= 3
+    # zone overlay: one row per round, with the callouts and their buckets
+    zones = json.loads(tables["zones"].iloc[0]["payload"])
+    assert {"bucket_s", "zones", "buckets"} <= set(zones)
+    # the team analysis of both sides, without player names (labels only)
+    for team in ("a", "b"):
+        block = team_payload(tables, team)
+        assert block is not None
+        assert block["team"] == team
+        assert "items" in block and "patterns" in block
+        for hold in block["patterns"]["ours"]["ct_holds"] + block["patterns"]["theirs"]["ct_holds"]:
+            assert hold["name"] is None
+            assert hold["label"].startswith("P")
+
+
+def test_analysis_contains_no_steam_id_and_no_player_name(bundle_dir):
+    tables, events = _analysis(bundle_dir)
+    blob = "\n".join(
+        str(value)
+        for table in ("findings", "teams", "zones")
+        for value in tables[table]["payload"]
+    )
+    for steam_id in events["players"]["steam_id"]:
+        assert str(steam_id) not in blob
+    for name in events["players"]["name"]:
+        assert str(name) not in blob
+    # the h2h table is labels too
+    assert set(tables["h2h"].columns) == {"attacker", "victim", "kills", "damage"}
+    assert str(events["players"]["steam_id"].iloc[0]) not in tables["h2h"].to_json()
+
+
+def test_head_to_head_pairs_are_cross_team(bundle_dir):
+    tables, events = _analysis(bundle_dir)
+    pairs = head_to_head_pairs(tables)
+    assert pairs
+    team_of = {f"P{n}": team for n, team in zip(
+        range(1, len(events["players"]) + 1), _labels(events["players"]))}
+    assert all(team_of[pair["attacker"]] != team_of[pair["victim"]] for pair in pairs)
+
+
+def _labels(players) -> list[str]:
+    """The label order the pipeline uses: team a then team b, kills desc."""
+    order = sorted(range(len(players)),
+                   key=lambda i: (str(players.iloc[i].get("team") or "z"),
+                                  -(players.iloc[i].get("kills") or 0)))
+    return [str(players.iloc[i].get("team")) for i in order]
+
+
+def test_zone_payload_is_per_round(bundle_dir):
+    tables, events = _analysis(bundle_dir)
+    rounds = sorted(int(r) for r in events["rounds"]["round_no"])
+    assert zone_payload(tables, rounds[0]) is not None
+    assert zone_payload(tables, 10_000) is None

@@ -74,7 +74,13 @@ def player_matches(steam_id: str, db=Depends(get_db),
     rows = db.execute(
         f"""select mp.match_id, mp.name, mp.team, mp.played_at, mp.map, mp.rounds_played,
                    mp.kills, mp.deaths, mp.assists, mp.adr, mp.kast_pct, mp.hs_pct, mp.impact,
-                   mp.metrics, m.score_a, m.score_b, m.winner
+                   mp.metrics, m.score_a, m.score_b, m.winner, m.source,
+                   (select top.name
+                      from match_players top
+                     where top.match_id = mp.match_id and top.team = mp.team and not top.redacted
+                     order by (top.metrics #>> '{{all,hltv_rating,0}}')::float desc nulls last,
+                              top.impact desc nulls last, top.kills desc nulls last
+                     limit 1) as team_top
               from match_players mp join matches m on m.match_id = mp.match_id
              where {where} order by mp.played_at desc, mp.match_id desc limit %s""",
         params).fetchall()
@@ -82,7 +88,16 @@ def player_matches(steam_id: str, db=Depends(get_db),
     for row in rows:
         entry = dict(row)
         metrics = entry.pop("metrics", None) or {}
-        entry["aim_score"] = aim_score_value((metrics.get("all") or {}))
+        all_metrics = metrics.get("all") or {}
+        from impactagent.metrics.ratings import backfill
+
+        all_metrics = {**all_metrics, **{mid: [value, None, None]
+                                         for mid, value in backfill(
+                                             all_metrics, entry.get("rounds_played")).items()}}
+        entry["aim_score"] = aim_score_value(all_metrics)
+        # ก้อน 2: the Matches table's Rating and Utility columns
+        entry["rating"] = (all_metrics.get("hltv_rating") or [None])[0]
+        entry["utility_score"] = (all_metrics.get("utility_score") or [None])[0]
         out.append(entry)
     next_cursor = None
     if len(out) == limit:   # played_at is NOT NULL, so every page can continue
@@ -101,14 +116,20 @@ def player_metrics(steam_id: str, db=Depends(get_db), ids: str | None = None,
     wanted = [i.strip() for i in (ids or "").split(",") if i.strip()]
     rules = _cross_match()
     rows = db.execute(
-        """select mp.metrics from match_players mp
+        """select mp.metrics, mp.rounds_played from match_players mp
             where mp.steam_id = %s and not mp.redacted
             order by mp.played_at desc limit %s""",
         (steam_id, last_n)).fetchall()
     sums: dict[str, dict] = {}
+    means: dict[str, list[float]] = {}
     aim_scores: list[float] = []
     for row in rows:
         metrics = (row["metrics"] or {}).get("all", {})
+        from impactagent.metrics.ratings import backfill
+
+        metrics = {**metrics, **{mid: [value, None, None]
+                                 for mid, value in backfill(
+                                     metrics, row.get("rounds_played")).items()}}
         score = aim_score_value(metrics)
         if score is not None:
             aim_scores.append(score)
@@ -124,6 +145,10 @@ def player_metrics(steam_id: str, db=Depends(get_db), ids: str | None = None,
             if rule == "sum_numden" and num is not None and den is not None:
                 agg["num"] += float(num)
                 agg["den"] += float(den)
+            elif rule == "mean":
+                # scores / ± components: the mean of the per-match values that exist
+                if value is not None:
+                    means.setdefault(metric_id, []).append(float(value))
             elif value is not None:
                 agg["value"] = (agg["value"] or 0.0) + float(value)
     out = {}
@@ -131,12 +156,19 @@ def player_metrics(steam_id: str, db=Depends(get_db), ids: str | None = None,
         rule = rules.get(metric_id, "recompute")
         if rule == "sum_numden":
             out[metric_id] = agg["num"] / agg["den"] if agg["den"] else None
+        elif rule == "mean":
+            values = means.get(metric_id) or []
+            out[metric_id] = round(sum(values) / len(values), 1) if values else None
+            out[f"{metric_id}_matches"] = len(values)
         elif rule == "sum":
             out[metric_id] = agg["value"]
         else:
             out[metric_id] = None
     if wanted:
-        out = {k: out.get(k) for k in wanted}
+        keep = {k: out.get(k) for k in wanted}
+        keep.update({f"{k}_matches": out[f"{k}_matches"] for k in wanted
+                     if f"{k}_matches" in out})
+        out = keep
     # §F: the profile shows the mean of the per-match aim scores that exist (matches without
     # enough evidence are not a zero) — never a Σnum/Σden ratio, because the score is non-linear
     out["aim_score"] = round(sum(aim_scores) / len(aim_scores), 1) if aim_scores else None

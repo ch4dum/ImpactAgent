@@ -22,10 +22,11 @@ from pathlib import Path
 import pandas as pd
 
 from impactagent.parse.demo import ParsedDemo
-from impactagent.parse.io import parquet_ready, read_table, write_tables
+from impactagent.parse.io import parquet_ready, parsed_tables, read_table, write_tables
 from impactagent.ratings.wp_states import StateSnapshot
 
-from iaserver.pipeline.replay import REPLAY_VERSION, write_replay
+from iaserver.pipeline.analysis import (ANALYSIS_VERSION, build_analysis, write_analysis)
+from iaserver.pipeline.replay import REPLAY_VERSION, read_replay, write_replay
 from iaserver.pipeline.run import MatchBundle, derive
 from iaserver.pipeline.versions import BUNDLE_FORMAT, components, pipeline_version
 
@@ -46,6 +47,13 @@ def _write_json(path: Path, obj: dict) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(tmp, path)
+
+
+def _replay_payload(replay) -> dict | None:
+    """The `Replay` dataclass -> the dict shape `read_replay` / the analysis code expects."""
+    if replay is None:
+        return None
+    return {"meta": replay.meta, "rounds": replay.rounds, "bomb": replay.bomb}
 
 
 def _write_derived(out: Path, pv: str, derived: dict[str, pd.DataFrame]) -> dict:
@@ -98,6 +106,7 @@ def write_bundle(b: MatchBundle, out_dir: str | Path) -> dict:
         "client_build": b.client_build,
         "rounds_played": b.rounds_played,
         "pipeline_version": b.pipeline_version,
+        "source": b.source_kind,
         "replay_version": REPLAY_VERSION if b.replay is not None else None,
         "versions": b.versions,
         "layers": layers,
@@ -108,6 +117,13 @@ def write_bundle(b: MatchBundle, out_dir: str | Path) -> dict:
         "checks": {"invariants": "OK"},  # derive raises InvariantError otherwise
         "created_at": _now(),
     }
+    # Precomputed analysis (findings / team analysis / zone overlay) on top of the layers above:
+    # the API reads one small table instead of rebuilding MatchData per request (ก้อน 0).
+    t0 = time.perf_counter()
+    layers["analysis"] = write_analysis(
+        out, build_analysis(manifest, b.events, b.derived, _replay_payload(b.replay)))
+    manifest["analysis_version"] = ANALYSIS_VERSION
+    manifest["timings_s"]["analysis"] = round(time.perf_counter() - t0, 3)
     _write_json(out / "manifest.json", manifest)
     return manifest
 
@@ -179,10 +195,21 @@ def recompute(bundle_dir: str | Path) -> dict:
         m["derived_history"].append({"prefix": old["prefix"], "pipeline_version": m["pipeline_version"],
                                      "versions": m["versions"]})
     m["layers"]["derived"] = layer
+    # the precomputed analysis depends on the derived tables (findings read the metric jsonb), so a
+    # recompute rebuilds it too — from the replay that is already in the bundle when it has one
+    t_an = time.perf_counter()
+    try:
+        replay = read_replay(d)
+    except Exception:  # noqa: BLE001 - a bundle without a replay still gets the findings
+        replay = None
+    m["layers"]["analysis"] = write_analysis(
+        d, build_analysis(m, parsed_tables(p), derived, replay))
+    m["analysis_version"] = ANALYSIS_VERSION
     m["pipeline_version"] = pv
     m["versions"] = comps
     m["wp_stats"] = {k: v for k, v in wp_stats.items() if k != "timer_warns"}
-    m["recompute_timings_s"] = {"load": round(t_load, 3), **{k: round(v, 3) for k, v in t.items()}}
+    m["recompute_timings_s"] = {"load": round(t_load, 3), **{k: round(v, 3) for k, v in t.items()},
+                                "analysis": round(time.perf_counter() - t_an, 3)}
     m["checks"] = {"invariants": "OK"}
     m["recomputed_at"] = _now()
     _write_json(d / "manifest.json", m)

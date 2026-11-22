@@ -33,22 +33,34 @@ import numpy as np
 import pandas as pd
 from demoparser2 import DemoParser
 
-REPLAY_VERSION = "r2"
+REPLAY_VERSION = "r3"
 REPLAY_HZ = 8
 WINDOW_SECONDS = 5.0  # collect this much before freeze end and after round end
 
-# flag bits of the `flags` column
-FLAG_BITS = {"ducking": 1, "scoped": 2, "defusing": 4, "blind": 8, "has_bomb": 16}
+# flag bits of the `flags` column (int16 since r3: helmet / defuser / airborne / spotted joined)
+FLAG_BITS = {"ducking": 1, "scoped": 2, "defusing": 4, "blind": 8, "has_bomb": 16,
+             "helmet": 32, "defuser": 64, "airborne": 128, "spotted": 256}
 
 TICK_PROPS = [
     "X", "Y", "Z", "yaw", "pitch", "health", "armor_value", "active_weapon_name",
     "is_alive", "ducking", "is_scoped", "is_defusing",
+    # replay-standard §5: money, helmet, defuse kit, airborne, spotted (who sees whom), utility
+    "balance", "has_helmet", "has_defuser", "is_airborne", "spotted", "approximate_spotted_by",
+    "inventory",
 ]
 ROUND_COLUMNS = ["tick", "player", "x", "y", "z", "yaw", "pitch", "hp", "armor", "weapon",
-                 "alive", "flags"]
+                 "alive", "flags", "money", "flash", "smoke", "he", "molly", "spotted_by"]
 BOMB_COLUMNS = ["round_no", "tick", "x", "y", "z", "carrier", "kind"]
 
 BOMB_DROPPED, BOMB_CARRIED, BOMB_PLANTED = 0, 1, 2
+
+# inventory display name -> the utility column it counts
+UTILITY_ITEMS = {
+    "flash": {"flashbang"},
+    "smoke": {"smoke grenade"},
+    "he": {"high explosive grenade"},
+    "molly": {"molotov", "incendiary grenade"},
+}
 
 # int16 covers ±32767 quantized steps; keep headroom below the maximum.
 _XYZ_STEPS = 32000.0
@@ -57,7 +69,8 @@ _MIN_XYZ_SCALE = 0.05  # never finer than 5 cm: demo positions are noisy floats
 
 _ROUND_DTYPES = {"tick": "int32", "player": "int8", "x": "int16", "y": "int16", "z": "int16",
                  "yaw": "int16", "pitch": "int8", "hp": "int8", "armor": "int8", "weapon": "int8",
-                 "alive": "int8", "flags": "int8"}
+                 "alive": "int8", "flags": "int16", "money": "int16", "flash": "int8",
+                 "smoke": "int8", "he": "int8", "molly": "int8", "spotted_by": "int16"}
 
 
 @dataclass
@@ -308,9 +321,24 @@ def build_replay(plain_dem: Path, p) -> Replay:
              | np.where(raw["is_scoped"].fillna(False).astype(bool), FLAG_BITS["scoped"], 0)
              | np.where(raw["is_defusing"].fillna(False).astype(bool), FLAG_BITS["defusing"], 0)
              | np.where(blind_mask, FLAG_BITS["blind"], 0)
+             | np.where(raw["has_helmet"].fillna(False).astype(bool), FLAG_BITS["helmet"], 0)
+             | np.where(raw["has_defuser"].fillna(False).astype(bool), FLAG_BITS["defuser"], 0)
+             | np.where(raw["is_airborne"].fillna(False).astype(bool), FLAG_BITS["airborne"], 0)
+             | np.where(raw["spotted"].fillna(False).astype(bool), FLAG_BITS["spotted"], 0)
              | np.where(np.fromiter(((int(r), int(tk), int(pi)) in carried
                                      for r, tk, pi in zip(raw["round_no"], raw["tick"], raw["player"])),
                                     dtype=bool, count=len(raw)), FLAG_BITS["has_bomb"], 0))
+    # utility carried, from the inventory list (display names)
+    utility = {kind: np.fromiter(
+        (sum(1 for item in (inv if isinstance(inv, list) else [])
+             if str(item).lower() in names) for inv in raw["inventory"]),
+        dtype="int64", count=len(raw)) for kind, names in UTILITY_ITEMS.items()}
+    # who sees whom at this frame, as a bit per player index (approximate_spotted_by = the game's
+    # spotted mask, the exact prop our demoparser2 exposes; spotted is its "anyone" boolean)
+    spotted_by = np.fromiter(
+        (sum(1 << index[str(sid)] for sid in (seen if isinstance(seen, list) else [])
+             if str(sid) in index and index[str(sid)] < 15) for seen in raw["approximate_spotted_by"]),
+        dtype="int64", count=len(raw))
 
     frame = pd.DataFrame({
         "round_no": raw["round_no"].to_numpy("int64"),
@@ -326,7 +354,13 @@ def build_replay(plain_dem: Path, p) -> Replay:
         "weapon": raw["active_weapon_name"].astype("string").str.lower().map(weapon_id)
         .fillna(0).astype("int8"),
         "alive": raw["is_alive"].fillna(False).astype(bool).astype("int8"),
-        "flags": flags.astype("int8"),
+        "flags": flags.astype("int16"),
+        "money": _quantize(raw["balance"].fillna(0), 1.0, "int16", 0, 32000, "money", clip=True),
+        "flash": _quantize(utility["flash"], 1.0, "int8", 0, 20, "flash", clip=True),
+        "smoke": _quantize(utility["smoke"], 1.0, "int8", 0, 20, "smoke", clip=True),
+        "he": _quantize(utility["he"], 1.0, "int8", 0, 20, "he", clip=True),
+        "molly": _quantize(utility["molly"], 1.0, "int8", 0, 20, "molly", clip=True),
+        "spotted_by": _quantize(spotted_by, 1.0, "int16", 0, 32000, "spotted_by", clip=True),
     })
     rounds = {rn: frame[frame["round_no"] == rn].drop(columns="round_no")
               .astype(_ROUND_DTYPES).reset_index(drop=True)
