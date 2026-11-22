@@ -436,7 +436,7 @@ export function MatchView({ matchId }: Props) {
             ) : tab === "replay" ? (
               <ReplayView matchId={match.match_id} rounds={rounds} yourTeam={yourTeam}
                 tickrate={match.tickrate}
-                onAsk={(roundNo) => askRound(`What happened in round ${roundNo}?`)} />
+                onAsk={(roundNo, second) => askRound(`What happened in round ${roundNo}${second === null ? "" : ` around ${second}s`}?`)} />
             ) : tab === "team" ? (
               <>
                 <section>

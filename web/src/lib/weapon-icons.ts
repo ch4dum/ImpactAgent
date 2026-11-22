@@ -17,7 +17,7 @@ const DISPLAY = aliases.display_to_icon as Record<string, string>;
 const INTERNAL: Record<string, string> = {
   m4a1_silencer_off: "m4a1_silencer",
   usp_silencer_off: "usp_silencer",
-  planted_c4: "planted_c4",
+  planted_c4: "c4",
   world: "world",
 };
 

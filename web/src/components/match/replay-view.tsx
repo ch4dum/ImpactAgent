@@ -1,166 +1,1196 @@
 "use client";
 
-import { ChevronLeft, ChevronRight, Copy, Pause, Play, Settings2, ZoomIn } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 
-import { api, ApiError } from "@/lib/api";
+import { useTeamLabel } from "@/components/team-names";
+import { useQueryParam } from "@/lib/use-query";
+import { api } from "@/lib/api";
 import { API_URL } from "@/lib/env";
 import {
-  clock, firstTick, interpolate, interpolateAngle, lastTick, pixelsPerUnit, sampleAt, secondsAt,
-  secondsFromTick, tickFromSeconds, toPixels, weaponName, zoneOwnersAt, zoneSide,
+  clock, firstTick, interpolate, interpolateAngle, lastTick, sampleAt, secondsAt,
+  secondsFromTick, tickFromSeconds, weaponName as weaponById,
 } from "@/lib/replay";
-import { alpha, token } from "@/lib/theme";
-import { useTeamLabel } from "@/components/team-names";
-import type { ReplayResponse, ReplayPlayer, Round, WpResponse } from "@/lib/types";
-import { weaponIcon, weaponName as weaponText } from "@/lib/weapon-icons";
-import { useQueryParam } from "@/lib/use-query";
+import {
+  isLowerLevel, levelImage, loadRadars, meshUnit, radarBounds, radarFor, radarUnit,
+} from "@/lib/replay-map";
+import type {
+  RadarEntry, RadarIndex,
+} from "@/lib/replay-map";
+import type {
+  ReplayBombEvent, ReplayKill, ReplayResponse, ReplayRoundInfo, ReplayUtility, Round, WpResponse,
+} from "@/lib/types";
+import { deathNotices, weaponIcon, weaponName } from "@/lib/weapon-icons";
 
-const STEP_SECONDS = 5;
-const SPEEDS = [0.25, 0.5, 1, 2, 4, 8] as const;
-/** Maps whose radar has two levels: the level toggle dims the players on the other one. */
-const LEVEL_MAPS = new Set(["de_nuke", "de_vertigo", "de_train"]);
-const FLAG = { ducking: 1, scoped: 2, defusing: 4, blind: 8, bomb: 16, helmet: 32, defuser: 64,
-  airborne: 128, spotted: 256 } as const;
-
-/** A player's name as it fits on the map: the first word, cut to 10 characters. Redacted players
- * arrive as "Player N" (identical for everyone), so they keep their unmistakable label instead. */
-export function shortName(player: Pick<ReplayPlayer, "name" | "label">): string {
-  const name = player.name?.trim() ?? "";
-  if (!name || /^Player(\s*\d+)?$/i.test(name)) return player.label ?? "";
-  const first = name.split(/\s+/)[0] ?? name;
-  const chars = [...first];
-  return chars.length <= 10 ? first : `${chars.slice(0, 9).join("")}…`;
-}
-
-/** The name shown in the kill feed: a redacted player keeps the label, because the API names
- * them "Player N" where N is the order in the kills table, not their map label. */
-export function feedName(player: Pick<ReplayPlayer, "name" | "label" | "redacted">): string {
-  return player.redacted ? player.label ?? "" : player.name;
-}
+/**
+ * 2D replay, visual spec v2 (docs/design/replay-standard.md §7).
+ *
+ * The HUD is one component for both modes: in the Replay tab it sits in the page, in fullscreen
+ * (button / F, Esc leaves) the same markup fills the screen. State (round, time, speed, zoom)
+ * lives in this component, so switching modes never resets playback.
+ */
 
 type Props = {
   matchId: string;
   rounds: Round[];
   yourTeam: "a" | "b" | null;
   tickrate: number;
-  /** Opens the coach drawer with a question about the round (the tab bar owns the drawer). */
-  onAsk?: (roundNo: number) => void;
-  /**
-   * Team voice comms (replay-standard §4 "Optional", not built yet): one audio file per map plus
-   * the sync offset between the audio clock and the demo tick (e.g. round 1 freeze-time end). The
-   * playback loop only needs to set `audio.currentTime = offsetS + seconds` on seek/speed changes;
-   * nothing is fetched until a caller passes this in.
-   */
+  onAsk?: (roundNo: number, second: number | null) => void;
+  /** Team voice comms hook (replay-standard §4): not rendered until a caller passes it. */
   audio?: { url: string; offsetS: number };
 };
 
-type StageProps = {
-  data: ReplayResponse;
-  rounds: Round[];
-  yourTeam: "a" | "b" | null;
-  tickrate: number;
-  /** `?t=` of the deep link, or null when the page arrived without one (then: play). */
-  startSeconds: number | null;
-  wp: WpResponse | null;
-  onTime: (seconds: number) => void;
-  onRound: (roundNo: number) => void;
-  onAsk: (round: number) => void;
-};
+type Side = "T" | "CT";
+type Level = "auto" | "upper" | "lower";
 
-function sideColor(side: "CT" | "T" | null): string {
-  return side === "CT" ? token("--color-ct") : token("--color-terror");
+const SPEEDS = [0.25, 0.5, 1, 2, 4, 8];
+const FLAG = { ducking: 1, scoped: 2, defusing: 4, blind: 8, has_bomb: 16, helmet: 32,
+  defuser: 64, airborne: 128, spotted: 256 };
+const C4_SECONDS = 40;
+const ROUND_SECONDS = 115;
+
+const sideColor = (side: Side) => (side === "T" ? "var(--color-terror)" : "var(--color-ct)");
+const SIDE_HEX: Record<Side, string> = { T: "#ff9a4d", CT: "#6f9cff" };
+const sideHex = (side: Side) => SIDE_HEX[side];
+
+// --------------------------------------------------------------------------- images
+const imageCache = new Map<string, HTMLImageElement>();
+
+function cachedImage(url: string | null): HTMLImageElement | null {
+  if (!url) return null;
+  let image = imageCache.get(url);
+  if (!image) {
+    image = new Image();
+    image.src = url;
+    imageCache.set(url, image);
+  }
+  return image.complete && image.naturalWidth > 0 ? image : null;
 }
 
-function sideOf(round: Round | undefined, team: "a" | "b" | null): "CT" | "T" | null {
-  if (!round || !team) return null;
+/** A name that fits the map label (first word, 10 chars) — `P7` for a redacted player. */
+export function shortName(player: { name: string; label: string }): string {
+  if (!player.name || /^Player( \d+)?$/.test(player.name)) return player.label;
+  const first = player.name.trim().split(/\s+/)[0];
+  const chars = [...first];
+  return chars.length > 10 ? `${chars.slice(0, 9).join("")}…` : first;
+}
+
+/** Kill feed: the display name, or the in-match label when the player is redacted. */
+export function feedName(player: { name: string; label: string; redacted: boolean }): string {
+  return player.redacted || !player.name ? player.label : player.name;
+}
+
+// --------------------------------------------------------------------------- helpers
+function grenadeIcon(kind: string): string | null {
+  return weaponIcon({ smoke: "smokegrenade", molotov: "molotov", molly: "molotov",
+    flash: "flashbang", he: "hegrenade", decoy: "decoy" }[kind] ?? kind);
+}
+
+function sideOfTeam(round: ReplayRoundInfo | Round, team: "a" | "b" | null): Side | null {
+  if (!team || !round.ct_team) return null;
   return round.ct_team === team ? "CT" : "T";
 }
 
-/** Index of the sample at or before `tick` (the HUD is not interpolated). */
-function sampleIndex(ticks: number[], tick: number): number {
-  if (!ticks.length) return 0;
-  let lo = 0;
-  let hi = ticks.length - 1;
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    if (ticks[mid] <= tick) lo = mid;
-    else hi = mid - 1;
+function abbrev(name: string): string {
+  const parts = name.trim().split(/\s+/);
+  if (parts.length > 1) return parts.map((part) => part[0]).join("").slice(0, 3).toUpperCase();
+  return name.slice(0, 3).toUpperCase();
+}
+
+/** Interpolate one column and convert to degrees; the caller keeps the last value on nulls. */
+function columnAt(frames: ReplayResponse["frames"], label: string,
+                  key: "x" | "y" | "z" | "yaw", tick: number): number | null {
+  const player = frames.players.find((row) => row.label === label);
+  if (!player) return null;
+  const values = player[key] ?? [];
+  return values.some((value) => value !== null)
+    ? interpolate(sampleAt(frames.ticks, values as (number | null)[], tick))
+    : null;
+}
+
+function pointOnPath(item: ReplayUtility, tick: number): [number, number, number] | null {
+  const path = item.path;
+  if (!path.length) return null;
+  if (tick <= path[0][0]) return [path[0][1], path[0][2], path[0][3]];
+  if (tick >= path[path.length - 1][0]) {
+    const last = path[path.length - 1];
+    return [last[1], last[2], last[3]];
   }
-  return lo;
+  for (let i = 1; i < path.length; i += 1) {
+    if (tick <= path[i][0]) {
+      const a = path[i - 1];
+      const b = path[i];
+      const f = b[0] === a[0] ? 0 : (tick - a[0]) / (b[0] - a[0]);
+      return [a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f, a[3] + (b[3] - a[3]) * f];
+    }
+  }
+  return null;
 }
 
-function money(value: number | null | undefined): string {
-  return typeof value === "number" ? `$${value.toLocaleString("en-US")}` : "–";
+function blindAt(data: ReplayResponse, label: string, tick: number): boolean {
+  return data.blinds.some((blind) => blind.victim === label
+    && tick >= blind.tick && tick <= blind.end);
 }
 
-/**
- * The 2D replay tab (replay-standard P1): the map is the hero, a team panel on each side, a round
- * clock over the map, the kill feed with our own kill icons, a round strip and a playback bar with
- * the event ticks. Hotkeys and the deep link (`?round=N&t=SS`) follow `docs/design/replay-standard.md`.
- * The loader stays here; the stage is keyed by round so its playback state resets without an
- * effect that writes state.
- */
-export function ReplayView({ matchId, rounds, yourTeam, tickrate, onAsk }: Props) {
-  const [roundParam, setRoundParam] = useQueryParam("round", { push: true });
-  const [timeParam, setTimeParam] = useQueryParam("t");
-  const [data, setData] = useState<ReplayResponse | null>(null);
-  const [wp, setWp] = useState<WpResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const cache = useRef(new Map<number, ReplayResponse>());
+/** The plant / defuse progress ring of a player, 0..1, or null when not planting / defusing. */
+function progressAt(data: ReplayResponse, label: string, tick: number,
+                    tickrate: number): { kind: "plant" | "defuse"; fraction: number } | null {
+  const events: ReplayBombEvent[] = data.bomb_events ?? [];
+  const round = data.round;
+  const plantStart = [...events].reverse().find((event) => event.type === "plant_start"
+    && event.label === label);
+  if (plantStart && round.plant_tick && round.plant_tick > plantStart.tick
+      && tick >= plantStart.tick && tick <= round.plant_tick) {
+    return { kind: "plant",
+      fraction: (tick - plantStart.tick) / (round.plant_tick - plantStart.tick) };
+  }
+  const defuseStart = [...events].reverse().find((event) => event.type === "defuse_start"
+    && event.label === label);
+  const abort = [...events].reverse().find((event) => event.type === "defuse_abort");
+  if (defuseStart && tick >= defuseStart.tick
+      && (!abort || abort.tick > defuseStart.tick)) {
+    const seconds = defuseStart.has_kit ? 5 : 10;
+    const end = round.defuse_tick ?? (defuseStart.tick + seconds * tickrate);
+    if (tick <= end && end > defuseStart.tick) {
+      return { kind: "defuse", fraction: (tick - defuseStart.tick) / (end - defuseStart.tick) };
+    }
+  }
+  return null;
+}
 
-  const firstRound = rounds[0]?.round_no ?? 1;
-  const roundNo = Math.min(
-    rounds[rounds.length - 1]?.round_no ?? firstRound,
-    Math.max(firstRound, Number(roundParam ?? firstRound) || firstRound),
+// --------------------------------------------------------------------------- stage
+type StageProps = {
+  data: ReplayResponse;
+  tick: number;
+  radars: RadarIndex | null;
+  zoom: number;
+  pan: { x: number; y: number };
+  level: Level;
+  focus: string | null;
+  onFocus: (label: string | null) => void;
+  onHover: (spot: { label: string; x: number; y: number } | null) => void;
+  onToggleLevel: (next: "upper" | "lower") => void;
+  onToggleFullscreen: () => void;
+  fullscreen: boolean;
+  hasLower: boolean;
+  yourTeam: "a" | "b" | null;
+  tickrate: number;
+  iconRev: number;
+  onZoom: (factor: number) => void;
+};
+
+function ReplayStage(props: StageProps) {
+  const { data, tick, radars, zoom, pan, level, focus, onFocus, onHover, onToggleLevel,
+    onToggleFullscreen, fullscreen, hasLower, yourTeam, tickrate, iconRev, onZoom } = props;
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [box, setBox] = useState({ w: 0, h: 0 });
+  const hits = useRef<{ label: string; x: number; y: number }[]>([]);
+
+  const entry = radarFor(radars, data.map?.map);
+  const plan = data.map;
+  const lowerMap = Boolean(entry?.lower_image) && hasLower;
+
+  // auto = the level most alive players are on; a manual toggle wins
+  const levelNow = useMemo<"upper" | "lower">(() => {
+    if (level === "lower") return "lower";
+    if (level === "upper") return "upper";
+    if (!entry?.lower_z) return "upper";
+    let lower = 0;
+    let upper = 0;
+    for (const player of data.frames.players) {
+      const index = data.frames.ticks.findIndex((value) => value >= tick);
+      const at = Math.max(0, index);
+      if (!player.alive[at]) continue;
+      const z = player.z?.[at] ?? 0;
+      if (isLowerLevel(entry, z)) lower += 1;
+      else upper += 1;
+    }
+    return lower > upper ? "lower" : "upper";
+  }, [data.frames, entry, level, tick]);
+  const shownLevel = lowerMap ? levelNow : ("upper" as const);
+
+  const radarSrc = entry ? `/${levelImage(entry, shownLevel === "lower")}` : null;
+  const radarImage = cachedImage(radarSrc);
+  const meshUrl = !entry && plan ? `${API_URL}/maps/${plan.map}` : null;
+  const meshImage = cachedImage(meshUrl);
+  const [assetRev, setAssetRev] = useState(0);
+  useEffect(() => {
+    const url = radarSrc ?? meshUrl;
+    if (!url) return;
+    const image = new Image();
+    image.src = url;
+    image.onload = () => setAssetRev((value) => value + 1);
+  }, [radarSrc, meshUrl]);
+
+  useEffect(() => {
+    const node = wrapRef.current;
+    if (!node) return;
+    const observer = new ResizeObserver(() => {
+      const rect = node.getBoundingClientRect();
+      setBox({ w: Math.max(120, Math.floor(rect.width)),
+        h: Math.max(120, Math.floor(rect.height)) });
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  // wheel zoom without scrolling the page (native non-passive listener)
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      onZoom(event.deltaY < 0 ? 1.15 : 0.87);
+    };
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", onWheel);
+  }, [onZoom]);
+
+  // canvas draw
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !box.w || !box.h) return;
+    const ratio = window.devicePixelRatio || 1;
+    const size = Math.min(box.w, box.h);
+    canvas.width = Math.floor(box.w * ratio);
+    canvas.height = Math.floor(box.h * ratio);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    ctx.clearRect(0, 0, box.w, box.h);
+
+    let drawW = box.w;
+    let drawH = box.h;
+    if (entry) {
+      const [bx, by, bw, bh] = radarBounds(entry, shownLevel === "lower");
+      const fit = Math.min(box.w / bw, box.h / bh);
+      drawW = bw * fit;
+      drawH = bh * fit;
+    }
+    const toScreen = (x: number, y: number) => {
+      let unitX: number;
+      let unitY: number;
+      if (entry) {
+        const unit = radarUnit(entry, x, y, shownLevel === "lower");
+        unitX = unit.x;
+        unitY = unit.y;
+      } else if (plan) {
+        const unit = meshUnit(plan, x, y);
+        unitX = unit.x;
+        unitY = unit.y;
+      } else {
+        return { x: 0, y: 0 };
+      }
+      return {
+        x: (unitX - 0.5) * drawW * zoom + box.w / 2 + pan.x,
+        y: (unitY - 0.5) * drawH * zoom + box.h / 2 + pan.y,
+      };
+    };
+    const radiusPx = (world: number) => {
+      if (entry) {
+        const bounds = radarBounds(entry, shownLevel === "lower");
+        return (world / entry.scale) * (drawW / bounds[2]) * zoom;
+      }
+      return (world / (plan?.span ?? 1)) * drawW * zoom;
+    };
+
+    const background = entry ? radarImage : meshImage;
+    if (background && background.complete) {
+      ctx.save();
+      ctx.translate(box.w / 2 + pan.x, box.h / 2 + pan.y);
+      ctx.scale(zoom, zoom);
+      ctx.filter = "brightness(1.35) contrast(1.08)";
+      ctx.drawImage(background, -size / 2, -size / 2, size, size);
+      ctx.filter = "none";
+      ctx.restore();
+    } else {
+      ctx.fillStyle = "#101014";
+      ctx.fillRect(0, 0, box.w, box.h);
+    }
+
+    const seconds = secondsAt(data.round, tick, tickrate);
+    const rate = tickrate;
+
+    // ---- utility (real flight path, then the effect with its real lifetime)
+    for (const item of data.utility) {
+      const side = item.side === "a" ? sideOfTeam(data.round, "a") : sideOfTeam(data.round, "b");
+      const colour = side ? sideHex(side) : "#c9c9d1";
+      const inFlight = tick >= item.throw_tick && tick < item.detonate_tick;
+      if (inFlight) {
+        const point = pointOnPath(item, tick);
+        if (!point) continue;
+        const screen = toScreen(point[0], point[1]);
+        const trail: { x: number; y: number }[] = [];
+        for (const step of item.path) {
+          if (step[0] <= tick && tick - step[0] <= rate * 1.6) {
+            trail.push(toScreen(step[1], step[2]));
+          }
+        }
+        if (trail.length > 1) {
+          ctx.beginPath();
+          ctx.strokeStyle = item.kind === "decoy" ? "rgba(120,230,150,0.5)" : "rgba(255,255,255,0.3)";
+          ctx.lineWidth = 1.5;
+          ctx.moveTo(trail[0].x, trail[0].y);
+          for (const spot of trail.slice(1)) ctx.lineTo(spot.x, spot.y);
+          ctx.stroke();
+        }
+        const icon = cachedImage(grenadeIcon(item.kind));
+        if (icon) ctx.drawImage(icon, screen.x - 10, screen.y - 10, 20, 20);
+        else {
+          ctx.beginPath();
+          ctx.fillStyle = "#fff";
+          ctx.arc(screen.x, screen.y, 3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        continue;
+      }
+      const burst = item.detonate_tick;
+      if (item.kind === "flash" || item.kind === "he") {
+        if (tick >= burst && tick <= burst + rate * 0.7) {
+          const point = toScreen(item.x, item.y);
+          const fraction = (tick - burst) / (rate * 0.7);
+          const radius = radiusPx(item.kind === "flash" ? 170 : 120) * (0.4 + fraction);
+          ctx.beginPath();
+          ctx.fillStyle = item.kind === "flash"
+            ? `rgba(255,255,255,${0.5 * (1 - fraction)})`
+            : `rgba(255,150,60,${0.45 * (1 - fraction)})`;
+          ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        continue;
+      }
+      if (tick < item.start || tick > item.end) continue;
+      const centre = toScreen(item.x, item.y);
+      if (item.kind === "smoke") {
+        const radius = radiusPx(item.r ?? 144);
+        ctx.beginPath();
+        ctx.fillStyle = "rgba(218,222,230,0.55)";
+        ctx.arc(centre.x, centre.y, radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = colour;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        const fraction = (item.end - tick) / Math.max(1, item.end - item.start);
+        ctx.beginPath();
+        ctx.strokeStyle = "rgba(255,255,255,0.85)";
+        ctx.lineWidth = 3;
+        ctx.arc(centre.x, centre.y, Math.max(6, radius * 0.42), -Math.PI / 2,
+          -Math.PI / 2 + Math.PI * 2 * fraction);
+        ctx.stroke();
+        ctx.fillStyle = "#0b0b0c";
+        ctx.font = "600 12px ui-sans-serif, system-ui";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(String(Math.ceil((item.end - tick) / rate)), centre.x, centre.y);
+      } else if (item.kind === "molotov") {
+        for (const [x, y] of item.points ?? []) {
+          const point = toScreen(x, y);
+          const radius = Math.max(8, radiusPx(item.points && item.points.length === 1
+            ? (item.r ?? 150) : 55));
+          const gradient = ctx.createRadialGradient(point.x, point.y, 0, point.x, point.y, radius);
+          gradient.addColorStop(0, "rgba(255,120,40,0.55)");
+          gradient.addColorStop(1, "rgba(255,60,20,0.08)");
+          ctx.fillStyle = gradient;
+          ctx.beginPath();
+          ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        const fraction = (item.end - tick) / Math.max(1, item.end - item.start);
+        ctx.beginPath();
+        ctx.strokeStyle = "rgba(255,190,120,0.9)";
+        ctx.lineWidth = 3;
+        ctx.arc(centre.x, centre.y, 16, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * fraction);
+        ctx.stroke();
+        ctx.fillStyle = "#fff3e6";
+        ctx.font = "600 12px ui-sans-serif, system-ui";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(String(Math.ceil((item.end - tick) / rate)), centre.x, centre.y - 22);
+        if (item.approx) {
+          ctx.fillStyle = "rgba(255,220,180,0.7)";
+          ctx.font = "10px ui-sans-serif, system-ui";
+          ctx.fillText("~", centre.x + 12, centre.y + 18);
+        }
+      } else if (item.kind === "decoy") {
+        const blink = Math.floor(seconds * 2) % 2 === 0;
+        ctx.beginPath();
+        ctx.fillStyle = blink ? "rgba(110,235,150,0.9)" : "rgba(110,235,150,0.25)";
+        ctx.arc(centre.x, centre.y, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // ---- bomb
+    if (data.bomb.length) {
+      const path = data.bomb;
+      let point = path[0];
+      for (const row of path) if (row[0] <= tick) point = row;
+      const planted = point[3] === 2 || (data.round.plant_tick !== null && tick >= data.round.plant_tick);
+      const spot = toScreen(point[1], point[2]);
+      const bombIcon = cachedImage("/killicons/c4.svg");
+      if (bombIcon) ctx.drawImage(bombIcon, spot.x - 8, spot.y - 8, 16, 16);
+      if (planted) {
+        const elapsed = data.round.plant_tick ? (tick - data.round.plant_tick) / rate : 0;
+        const left = Math.max(0, C4_SECONDS - elapsed);
+        ctx.beginPath();
+        ctx.strokeStyle = "rgba(255,90,70,0.9)";
+        ctx.lineWidth = 3;
+        ctx.arc(spot.x, spot.y, 16, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (left / C4_SECONDS));
+        ctx.stroke();
+        ctx.fillStyle = "#ff6b5a";
+        ctx.font = "600 11px ui-sans-serif, system-ui";
+        ctx.textAlign = "center";
+        ctx.fillText(clock(left), spot.x, spot.y + 26);
+      }
+    }
+
+    // ---- kill lines for the last second
+    for (const kill of data.kills) {
+      const age = tick - kill.tick;
+      if (age < 0 || age > rate) continue;
+      if (kill.x === null || kill.y === null) continue;
+      const attackerX = kill.attacker ? columnAt(data.frames, kill.attacker, "x", kill.tick) : null;
+      const attackerY = kill.attacker ? columnAt(data.frames, kill.attacker, "y", kill.tick) : null;
+      if (attackerX === null || attackerY === null) continue;
+      const from = toScreen(attackerX, attackerY);
+      const to = toScreen(kill.x, kill.y);
+      ctx.beginPath();
+      ctx.strokeStyle = `rgba(255,236,200,${0.85 * (1 - age / rate)})`;
+      ctx.lineWidth = 1.6;
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(to.x, to.y);
+      ctx.stroke();
+    }
+
+    // ---- players
+    const labels: { label: string; text: string; x: number; y: number; side: Side;
+      dead: boolean; dim: boolean; hp: number; armor: number; money: number; weapon: string;
+      place: string | null; blind: boolean; defusing: boolean; progress: number | null;
+      bomb: boolean; scoped: boolean; weaponUrl: string | null }[] = [];
+    hits.current = [];
+    for (const player of data.frames.players) {
+      if (!player.label || !player.team) continue;
+      const side = sideOfTeam(data.round, player.team);
+      if (!side) continue;
+      const index = data.frames.ticks.reduce((best, value, at) => (value <= tick ? at : best), 0);
+      const x = player.x[index];
+      const y = player.y[index];
+      if (x === null || y === null) continue;
+      const alive = Boolean(player.alive[index]);
+      const z = player.z?.[index] ?? 0;
+      const isLower = isLowerLevel(entry, z);
+      const otherLevel = lowerMap && entry?.lower_z !== null && isLower !== (shownLevel === "lower");
+      const weapon = weaponById(data.weapons, player.weapon[index] ?? 0);
+      labels.push({
+        label: player.label, text: player.label, x, y, side, dead: !alive,
+        dim: Boolean(otherLevel), hp: player.hp[index] ?? 0, armor: player.armor[index] ?? 0,
+        money: player.money?.[index] ?? 0, weapon,
+        place: player.place?.[index] ?? null,
+        blind: blindAt(data, player.label, tick),
+        defusing: Boolean((player.flags[index] ?? 0) & FLAG.defusing),
+        progress: progressAt(data, player.label, tick, tickrate)?.fraction ?? null,
+        bomb: Boolean((player.flags[index] ?? 0) & FLAG.has_bomb),
+        scoped: Boolean((player.flags[index] ?? 0) & FLAG.scoped),
+        weaponUrl: weaponIcon(weapon),
+      });
+      const screen = toScreen(x, y);
+      hits.current.push({ label: player.label, x: screen.x, y: screen.y });
+    }
+
+    // label layout: dead players first, then alive, pushed up so pills do not overlap
+    const sorted = [...labels].sort((a, b) => (a.dead === b.dead ? a.y - b.y : a.dead ? -1 : 1));
+    const boxes: { left: number; right: number; top: number; bottom: number }[] = [];
+    const zoomedOut = zoom < 1.08 || size < 520;
+    for (const player of sorted) {
+      const screen = toScreen(player.x, player.y);
+      const alpha = player.dim ? 0.28 : 1;
+      ctx.globalAlpha = alpha;
+      if (player.dead) {
+        ctx.strokeStyle = sideHex(player.side);
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(screen.x - 4, screen.y - 4);
+        ctx.lineTo(screen.x + 4, screen.y + 4);
+        ctx.moveTo(screen.x + 4, screen.y - 4);
+        ctx.lineTo(screen.x - 4, screen.y + 4);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        continue;
+      }
+      // the frames carry the label; the display name comes from the round payload
+      const full = data.players.find((row) => row.label === player.label)?.name ?? player.label;
+      const text = zoomedOut ? shortName({ name: full, label: player.label }) : full;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const font = "600 11px ui-sans-serif, system-ui";
+      ctx.font = font;
+      const width = ctx.measureText(text).width + 12;
+      const height = 16;
+      const labelY = screen.y - 34;
+      let top = labelY - height / 2;
+      for (let guard = 0; guard < 8; guard += 1) {
+        const collision = boxes.find((box) => Math.abs((box.top + box.bottom) / 2 - (top + height / 2)) < height + 2
+          && screen.x + width / 2 > box.left && screen.x - width / 2 < box.right);
+        if (!collision) break;
+        top = collision.top - height - 2;
+      }
+      boxes.push({ left: screen.x - width / 2, right: screen.x + width / 2, top,
+        bottom: top + height });
+      // weapon icon above the pill
+      const icon = cachedImage(player.weaponUrl);
+      if (icon) ctx.drawImage(icon, screen.x - 11, top - 16, 22, 14);
+      // name pill: side colour with dark text
+      ctx.fillStyle = sideHex(player.side);
+      ctx.beginPath();
+      ctx.roundRect(screen.x - width / 2, top, width, height, 4);
+      ctx.fill();
+      ctx.fillStyle = "#0b0b0c";
+      ctx.font = font;
+      ctx.fillText(text, screen.x, top + height / 2 + 0.5);
+      // bomb icon next to the pill
+      if (player.bomb) {
+        const bombIcon = cachedImage("/killicons/c4.svg");
+        if (bombIcon) ctx.drawImage(bombIcon, screen.x + width / 2 + 2, top - 1, 14, 14);
+      }
+      // view cone / direction tick
+      const yaw = columnAt(data.frames, player.label, "yaw", tick) ?? 0;
+      const radians = (yaw * Math.PI) / 180;
+      const dx = Math.cos(radians);
+      const dy = -Math.sin(radians);
+      const cone = ctx.createLinearGradient(screen.x, screen.y, screen.x + dx * 22,
+        screen.y + dy * 22);
+      cone.addColorStop(0, sideHex(player.side));
+      cone.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.beginPath();
+      ctx.moveTo(screen.x + dx * 6, screen.y + dy * 6);
+      ctx.lineTo(screen.x + dx * 22 - dy * 5, screen.y + dy * 22 + dx * 5);
+      ctx.lineTo(screen.x + dx * 22 + dy * 5, screen.y + dy * 22 - dx * 5);
+      ctx.closePath();
+      ctx.fillStyle = cone;
+      ctx.fill();
+      // dot
+      ctx.beginPath();
+      ctx.fillStyle = sideHex(player.side);
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.5;
+      ctx.arc(screen.x, screen.y, player.label === focus ? 6.5 : 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // blind ring
+      if (player.blind) {
+        ctx.beginPath();
+        ctx.strokeStyle = "rgba(255,255,255,0.9)";
+        ctx.lineWidth = 2;
+        ctx.arc(screen.x, screen.y, 10, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      // plant / defuse progress
+      if (player.progress !== null) {
+        ctx.beginPath();
+        ctx.strokeStyle = player.defusing ? SIDE_HEX.CT : SIDE_HEX.T;
+        ctx.lineWidth = 3;
+        ctx.arc(screen.x, screen.y, 9, -Math.PI / 2,
+          -Math.PI / 2 + Math.PI * 2 * Math.max(0, Math.min(1, player.progress)));
+        ctx.stroke();
+      }
+      if (player.scoped) {
+        ctx.beginPath();
+        ctx.fillStyle = "rgba(255,255,255,0.6)";
+        ctx.arc(screen.x + 7, screen.y - 7, 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+    ctx.globalAlpha = 1;
+  }, [data, tick, box, zoom, pan, level, focus, entry, plan, radarImage, meshImage, radars,
+    shownLevel, lowerMap, tickrate, iconRev, assetRev]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onClick = (event: MouseEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const x = event.clientX - rect.left;
+      const y = event.clientY - rect.top;
+      const hit = hits.current.find((row) => Math.hypot(row.x - x, row.y - y) < 14);
+      onFocus(hit ? (focus === hit.label ? null : hit.label) : null);
+    };
+    const onMove = (event: MouseEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const x = event.clientX - rect.left;
+      const y = event.clientY - rect.top;
+      const hit = hits.current.find((row) => Math.hypot(row.x - x, row.y - y) < 14);
+      onHover(hit ? { label: hit.label, x, y } : null);
+    };
+    canvas.addEventListener("click", onClick);
+    canvas.addEventListener("mousemove", onMove);
+    return () => {
+      canvas.removeEventListener("click", onClick);
+      canvas.removeEventListener("mousemove", onMove);
+    };
+  }, [focus, onFocus, onHover]);
+
+  return (
+    <div className="relative flex min-h-0 flex-1 items-stretch justify-center gap-2">
+      <div ref={wrapRef} className="relative flex min-h-0 min-w-0 flex-1 items-center justify-center">
+        <canvas ref={canvasRef} className="block h-full w-full border border-line bg-paper-deep"
+          aria-label={`Top-down replay of round ${data.round.round_no}`} />
+        {/* clock, top-centre over the map */}
+        <div className="pointer-events-none absolute left-1/2 top-1 -translate-x-1/2 border border-line bg-paper/85 px-2 py-0.5">
+          <span className={`num text-caption ${data.round.plant_tick !== null && tick >= data.round.plant_tick ? "text-bad" : "text-ink"}`}>
+            {clock(data.round.plant_tick !== null && tick >= data.round.plant_tick
+              ? Math.max(0, C4_SECONDS - (tick - data.round.plant_tick) / tickrate)
+              : (tick >= (data.round.end_tick ?? Infinity) ? 0
+                : Math.max(0, ROUND_SECONDS - (tick - (data.round.freeze_end_tick ?? tick)) / tickrate)))}
+          </span>
+        </div>
+        {/* kill feed, top-right over the map (no background) */}
+        <KillFeed data={data} tick={tick} />
+        {lowerMap ? (
+          <button type="button" onClick={() => onToggleLevel(shownLevel === "upper" ? "lower" : "upper")}
+            className="absolute left-1 top-1 border border-line bg-paper/85 px-2 py-1 text-micro text-muted hover:text-ink"
+            title="Toggle upper / lower level (L)">
+            {shownLevel === "lower" ? "Lower" : "Upper"}
+          </button>
+        ) : null}
+        <button type="button" onClick={onToggleFullscreen}
+          className="absolute right-1 top-1 border border-line bg-paper/85 px-2 py-1 text-micro text-muted hover:text-ink"
+          title="Fullscreen (F) · Esc leaves">
+          {fullscreen ? "Exit" : "Fullscreen"}
+        </button>
+        <span className="pointer-events-none absolute bottom-1 left-1 text-micro text-faint">
+          {data.map?.map}
+          {yourTeam ? " · your team's replay" : ""}
+        </span>
+      </div>
+    </div>
   );
+}
+
+// --------------------------------------------------------------------------- kill feed
+function KillFeed({ data, tick }: { data: ReplayResponse; tick: number }) {
+  const teams = new Map(data.players.map((player) => [player.label, player.team]));
+  const named = new Map(data.players.map((player) => [player.label, player]));
+  const display = (label: string | null) => {
+    const player = label ? named.get(label) : undefined;
+    return player ? feedName(player) : (label ?? "?");
+  };
+  const rate = data.round.tickrate || 64;
+  const rows = data.kills
+    .filter((kill) => kill.tick <= tick && tick - kill.tick <= 5 * rate)
+    .slice(-5);
+  if (!rows.length) return null;
+  return (
+    <ul className="pointer-events-none absolute right-1 top-8 w-[250px] space-y-0.5 text-right">
+      {rows.map((kill) => {
+        const age = (tick - kill.tick) / rate;
+        return (
+          <li key={`${kill.tick}-${kill.victim}`}
+            className="flex items-center justify-end gap-1.5 text-caption [text-shadow:0_1px_2px_rgba(0,0,0,0.9)]"
+            style={{ opacity: Math.max(0.15, 1 - age / 5) }}>
+            <span style={{ color: sideColor(sideOfTeam(data.round, teams.get(kill.attacker ?? "") ?? null) ?? "T") }}>
+              {display(kill.attacker)}
+            </span>
+            {weaponIcon(kill.weapon) ? (
+              <img src={weaponIcon(kill.weapon)!} alt={weaponName(kill.weapon)} className="h-4 w-7 opacity-95" />
+            ) : null}
+            {deathNotices(kill).map((flag) => (
+              <img key={flag} src={`/killicons/deathnotice/${flag}.svg`} alt={flag} className="h-3.5 w-3.5" />
+            ))}
+            <span style={{ color: sideColor(sideOfTeam(data.round, teams.get(kill.victim ?? "") ?? null) ?? "CT") }}>
+              {display(kill.victim)}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+// --------------------------------------------------------------------------- team panel
+type PanelPlayer = {
+  label: string; name: string; side: Side; alive: boolean; money: number | null;
+  hp: number | null; armor: number | null; helmet: boolean; kit: boolean; bomb: boolean;
+  weapon: string | null; flash: number | null; smoke: number | null; he: number | null;
+  molly: number | null; killerWeapon: string | null;
+};
+
+function TeamPanel({ title, side, score, winProbability, players, focus, onFocus }:
+  { title: string; side: Side; score: number; winProbability: number | null;
+    players: PanelPlayer[]; focus: string | null; onFocus: (label: string | null) => void }) {
+  return (
+    <aside className="flex w-[168px] shrink-0 flex-col justify-center gap-2 max-lg:w-full">
+      <header className="flex items-center gap-1.5 text-caption">
+        <span className="grid h-5 w-5 place-items-center text-micro font-bold text-paper"
+          style={{ background: sideColor(side) }}>{side === "T" ? "T" : "CT"}</span>
+        <span className="truncate text-ink">{title}</span>
+        <span className="ml-auto border border-line px-1 text-micro text-muted">
+          {winProbability === null ? "–" : `${winProbability}%`}
+        </span>
+        <span className="num text-body text-ink">{score}</span>
+      </header>
+      <ul className="space-y-1">
+        {players.map((player) => (
+          <li key={player.label}>
+            <button type="button" onClick={() => onFocus(focus === player.label ? null : player.label)}
+              className={`w-full border px-1.5 py-1 text-left transition-colors ${player.alive ? "border-line bg-raise/30 hover:bg-raise/60" : "border-transparent bg-white/[0.02] opacity-45"} ${focus === player.label ? "ring-1 ring-signal" : ""}`}>
+              <div className="flex h-[18px] items-center gap-1" style={{ background: player.alive ? sideColor(side) : "transparent" }}>
+                <span className="truncate px-1 text-micro font-semibold" style={{ color: player.alive ? "#0b0b0c" : "var(--color-muted)", textDecoration: player.alive ? "none" : "line-through" }}>
+                  {player.name}
+                </span>
+                <span className="num ml-auto pr-1 text-micro" style={{ color: player.alive ? "#0b0b0c" : "var(--color-muted)", textDecoration: player.alive ? "none" : "line-through" }}>
+                  {player.alive ? (player.money === null ? "–" : `$${player.money}`) : ""}
+                </span>
+              </div>
+              <div className="mt-1 flex items-center gap-1 text-micro text-muted">
+                {player.alive ? (
+                  <>
+                    <ArmorIcon helmet={player.helmet} value={player.armor} />
+                    {player.weapon && weaponIcon(player.weapon) ? (
+                      <img src={weaponIcon(player.weapon)!} alt={weaponName(player.weapon)} className="h-3.5 w-6" />
+                    ) : null}
+                    <span className="ml-auto flex items-center gap-0.5">
+                      <UtilIcon kind="smoke" count={player.smoke} />
+                      <UtilIcon kind="flash" count={player.flash} />
+                      <UtilIcon kind="he" count={player.he} />
+                      <UtilIcon kind="molly" count={player.molly} />
+                      {player.kit ? <span className="border border-ct px-0.5 text-micro text-ct">kit</span> : null}
+                      {player.bomb ? <img src="/killicons/c4.svg" alt="C4" className="h-3 w-3" /> : null}
+                    </span>
+                  </>
+                ) : (
+                  <span className="flex items-center gap-1">
+                    <span>killed by</span>
+                    {player.killerWeapon && weaponIcon(player.killerWeapon) ? (
+                      <img src={weaponIcon(player.killerWeapon)!} alt={weaponName(player.killerWeapon)} className="h-3.5 w-6 opacity-80" />
+                    ) : null}
+                  </span>
+                )}
+              </div>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </aside>
+  );
+}
+
+function ArmorIcon({ helmet, value }: { helmet: boolean; value: number | null }) {
+  return (
+    <span className="flex items-center gap-0.5" title={`armor ${value ?? 0}${helmet ? " + helmet" : ""}`}>
+      <svg viewBox="0 0 12 14" className="h-3.5 w-3" aria-hidden>
+        <path d="M6 1 11 3v4c0 3-2.2 5.2-5 6-2.8-.8-5-3-5-6V3z"
+          fill={value ? "var(--color-muted)" : "none"} stroke="var(--color-muted)" />
+        {helmet ? <path d="M3 4h6" stroke="var(--color-paper)" strokeWidth="1.5" /> : null}
+      </svg>
+      {value ? <span className="num text-micro">{value}</span> : null}
+    </span>
+  );
+}
+
+function UtilIcon({ kind, count }: { kind: string; count: number | null }) {
+  if (!count) return null;
+  return (
+    <span className="flex items-center" title={`${count} ${kind}`}>
+      <img src={grenadeIcon(kind) ?? ""} alt={kind} className="h-3 w-3" />
+      <span className="num text-micro">{count}</span>
+    </span>
+  );
+}
+
+// --------------------------------------------------------------------------- paint
+type Stroke = { color: string; points: { x: number; y: number }[] };
+
+/** Freehand paint over the map (replay-standard §3 P; Ctrl-Z / clear in the toolbar). */
+function PaintLayer({ active, roundNo, color }: { active: boolean; roundNo: number; color: string }) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [strokes, setStrokes] = useState<Stroke[]>([]);
+  const drawing = useRef<Stroke | null>(null);
+  const [_, setRev] = useState(0);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const draw = () => {
+      const rect = canvas.getBoundingClientRect();
+      const ratio = window.devicePixelRatio || 1;
+      canvas.width = Math.max(1, Math.floor(rect.width * ratio));
+      canvas.height = Math.max(1, Math.floor(rect.height * ratio));
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+      ctx.clearRect(0, 0, rect.width, rect.height);
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      for (const stroke of [...strokes, ...(drawing.current ? [drawing.current] : [])]) {
+        if (stroke.points.length < 2) continue;
+        ctx.beginPath();
+        ctx.strokeStyle = stroke.color;
+        ctx.lineWidth = 2.5;
+        ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
+        for (const point of stroke.points.slice(1)) ctx.lineTo(point.x, point.y);
+        ctx.stroke();
+      }
+    };
+    draw();
+    const observer = new ResizeObserver(draw);
+    observer.observe(canvas);
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+        event.preventDefault();
+        setStrokes((current) => current.slice(0, -1));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    const onClear = () => setStrokes([]);
+    window.addEventListener("ia-paint-clear", onClear);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("ia-paint-clear", onClear);
+    };
+  }, [strokes, roundNo, _]);
+
+  if (!active) return null;
+  const point = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+  };
+  return (
+    <canvas ref={canvasRef}
+      className="absolute inset-0 z-20 h-full w-full touch-none cursor-crosshair"
+      onPointerDown={(event) => {
+        event.currentTarget.setPointerCapture(event.pointerId);
+        drawing.current = { color, points: [point(event)] };
+        setRev((value) => value + 1);
+      }}
+      onPointerMove={(event) => {
+        if (!drawing.current) return;
+        drawing.current.points.push(point(event));
+        setRev((value) => value + 1);
+      }}
+      onPointerUp={() => {
+        const stroke = drawing.current;
+        if (stroke && stroke.points.length > 1) {
+          setStrokes((current) => [...current, stroke]);
+        }
+        drawing.current = null;
+        setRev((value) => value + 1);
+      }}
+      onPointerLeave={() => {
+        const stroke = drawing.current;
+        if (stroke && stroke.points.length > 1) {
+          setStrokes((current) => [...current, stroke]);
+        }
+        drawing.current = null;
+      }} />
+  );
+}
+
+// --------------------------------------------------------------------------- playback
+function RoundStrip({ rounds, current, onPick, compact = false }: {
+  rounds: Round[]; current: number; compact?: boolean; onPick: (round: number) => void }) {
+  return (
+    <div className="flex items-center gap-1 overflow-x-auto pb-1">
+      {rounds.map((round, index) => {
+        const winningSide = round.winner_side;
+        const colour = winningSide === "CT" ? "var(--color-ct)" : winningSide === "T" ? "var(--color-terror)" : "var(--color-line)";
+        const halfBreak = index > 0 && rounds[index - 1].ct_team !== round.ct_team;
+        return (
+          <span key={round.round_no} className="flex shrink-0 items-center">
+            {halfBreak ? <span className="mx-1 h-4 w-px bg-line" aria-hidden /> : null}
+            <button type="button" onClick={() => onPick(round.round_no)}
+              title={`Round ${round.round_no}${winningSide ? ` · ${winningSide} won` : ""}`}
+              className={`num border py-0.5 text-micro ${compact ? "w-3 px-0" : "min-w-7 px-1"} ${round.round_no === current ? "border-signal text-ink" : "border-line text-muted hover:text-ink"}`}
+              style={round.round_no === current ? {} : { background: `color-mix(in srgb, ${colour} 28%, transparent)` }}>
+              {compact ? "" : String(round.round_no).padStart(2, "0")}
+            </button>
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+function PlaybackBar({ tick, from, to, tickrate, freezeEnd, playing, speed, kills, plant, defuse,
+  onSeek, onPlay, onSpeed, onStep, onFullscreen, fullscreen, onAsk, roundNo }: {
+  tick: number; from: number; to: number; tickrate: number; freezeEnd: number | null;
+  playing: boolean; speed: number;
+  kills: ReplayKill[]; plant: number | null; defuse: number | null;
+  onSeek: (tick: number) => void; onPlay: () => void; onSpeed: (speed: number) => void;
+  onStep: (rounds: -1 | 1) => void; onFullscreen: () => void; fullscreen: boolean;
+  onAsk?: () => void; roundNo: number }) {
+  const marks = [
+    ...kills.map((kill) => ({ tick: kill.tick, kind: "kill" as const })),
+    ...(plant ? [{ tick: plant, kind: "plant" as const }] : []),
+    ...(defuse ? [{ tick: defuse, kind: "defuse" as const }] : []),
+  ];
+  const span = Math.max(1, to - from);
+  return (
+    <div className="mt-1 space-y-1">
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" onClick={() => onStep(-1)} className="border border-line px-1.5 text-micro text-muted hover:text-ink" title="Previous round (↑)">↑</button>
+        <button type="button" onClick={onPlay} className="border border-line px-2 text-caption text-ink" title="Play / pause (Space)">
+          {playing ? "❚❚" : "▶"}
+        </button>
+        <button type="button" onClick={() => onStep(1)} className="border border-line px-1.5 text-micro text-muted hover:text-ink" title="Next round (↓)">↓</button>
+        <div className="relative min-w-0 flex-1">
+          <input type="range" min={from} max={to} step={1} value={Math.round(tick)}
+            onChange={(event) => onSeek(Number(event.target.value))}
+            aria-label="Replay time" className="w-full accent-[var(--color-signal)]" />
+          <div className="pointer-events-none absolute inset-x-0 top-0 h-2">
+            {marks.map((mark) => (
+              <span key={`${mark.kind}-${mark.tick}`}
+                className="absolute top-0 h-2 w-px"
+                style={{ left: `${((mark.tick - from) / span) * 100}%`,
+                  background: mark.kind === "kill" ? "var(--color-faint)" : mark.kind === "plant" ? "var(--color-bad)" : "var(--color-ct)" }} />
+            ))}
+          </div>
+        </div>
+        <span className="num w-12 text-right text-caption text-muted">
+          {secondsFromTick({ round: { freeze_end_tick: freezeEnd } }, tick, tickrate)}s
+        </span>
+        <div className="flex flex-wrap items-center gap-0.5">
+          {SPEEDS.map((value) => (
+            <button key={value} type="button" onClick={() => onSpeed(value)}
+              className={`border px-1 text-micro ${value === speed ? "border-signal text-ink" : "border-line text-muted hover:text-ink"}`}>
+              {value}x
+            </button>
+          ))}
+        </div>
+        <button type="button" onClick={onFullscreen} className="border border-line px-1.5 text-micro text-muted hover:text-ink" title="Fullscreen (F)">
+          {fullscreen ? "⤢" : "⛶"}
+        </button>
+        {onAsk ? (
+          <button type="button" onClick={onAsk} className="btn-line !px-2 !py-0.5 text-micro" title="Ask the coach about this moment">
+            Ask
+          </button>
+        ) : null}
+        <span className="num text-micro text-faint">R{roundNo}</span>
+      </div>
+    </div>
+  );
+}
+
+// --------------------------------------------------------------------------- main
+export function ReplayView({ matchId, rounds, yourTeam, tickrate, onAsk }: Props) {
+  const [roundParam, setRoundParam] = useQueryParam("round");
+  const [timeParam, setTimeParam] = useQueryParam("t");
+  const roundNo = useMemo(() => {
+    const wanted = Number(roundParam);
+    const list = rounds.map((round) => round.round_no);
+    return list.includes(wanted) ? wanted : (list[0] ?? 1);
+  }, [roundParam, rounds]);
+  const [data, setData] = useState<ReplayResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [wp, setWp] = useState<WpResponse | null>(null);
+  const [radars, setRadars] = useState<RadarIndex | null>(null);
+  const [tick, setTick] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [speed, setSpeed] = useState(1);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [level, setLevel] = useState<Level>("auto");
+  const [focus, setFocus] = useState<string | null>(null);
+  const [hover, setHover] = useState<{ label: string; x: number; y: number } | null>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+  const shellRef = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
+  const dragged = useRef(0);
+  const teamLabel = useTeamLabel();
+  const [iconRev, setIconRev] = useState(0);
+  const [tool, setTool] = useState<"none" | "paint" | "settings" | "filter">("none");
+  const [paintColor, setPaintColor] = useState("#f5d76e");
+  const [autoPlay, setAutoPlay] = useState(false);
+  const autoPlayRef = useRef(false);
+  const [roundFilter, setRoundFilter] = useState<"all" | "CT" | "T">("all");
+  const [compactRounds, setCompactRounds] = useState(false);
+
+  useEffect(() => {
+    loadRadars().then(setRadars).catch(() => setRadars(null));
+  }, []);
 
   useEffect(() => {
     api<WpResponse>(`/matches/${matchId}/wp`).then(setWp).catch(() => setWp(null));
   }, [matchId]);
 
+  // fetch one round
   useEffect(() => {
     let cancelled = false;
-    const cached = cache.current.get(roundNo);
-    if (cached) {
-      setData(cached);
-      setError(null);
-      return;
-    }
-    setLoading(true);
     api<ReplayResponse>(`/matches/${matchId}/replay/${roundNo}`)
       .then((body) => {
         if (cancelled) return;
-        cache.current.set(roundNo, body);
         setData(body);
-        setError(null);
+        const from = firstTick(body);
+        const start = timeParam !== null ? tickFromSeconds(body, Number(timeParam), tickrate) : from;
+        setTick(start);
+        setPlaying(autoPlayRef.current);
       })
       .catch((exc: unknown) => {
-        if (cancelled) return;
-        setData(null);
-        const status = exc instanceof ApiError ? exc.status : 0;
-        setError(status === 404 ? "The replay of this round is not stored."
-          : status === 0 ? "The API did not answer." : "The replay could not be loaded.");
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) setError(exc instanceof Error ? exc.message : "the replay could not be loaded");
       });
     return () => {
       cancelled = true;
     };
-  }, [matchId, roundNo]);
+    // timeParam is read once per round: seeking must not refetch the round
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [matchId, roundNo, tickrate]);
+
+  // playback loop
+  useEffect(() => {
+    if (!playing || !data) return;
+    let frame = 0;
+    let last = performance.now();
+    const loop = (now: number) => {
+      const delta = (now - last) / 1000;
+      last = now;
+      setTick((current) => {
+        const next = current + delta * tickrate * speed;
+        if (next >= lastTick(data)) {
+          setPlaying(false);
+          return lastTick(data);
+        }
+        return next;
+      });
+      frame = requestAnimationFrame(loop);
+    };
+    frame = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(frame);
+  }, [playing, data, speed, tickrate]);
+
+
+  const from = data ? firstTick(data) : 0;
+  const to = data ? lastTick(data) : 0;
+  const seconds = data ? secondsAt(data.round, tick, tickrate) : 0;
+
+  // keep `?t=` in the link (replace, no history flood); only when the whole second changes
+  const wholeSecond = Math.max(0, Math.round(seconds));
+  const secondRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!data || secondRef.current === wholeSecond) return;
+    secondRef.current = wholeSecond;
+    setTimeParam(String(wholeSecond));
+  }, [wholeSecond, data, setTimeParam]);
 
   const goRound = useCallback((next: number) => {
     const low = rounds[0]?.round_no ?? 1;
     const high = rounds[rounds.length - 1]?.round_no ?? low;
     const clamped = Math.min(high, Math.max(low, next));
     setTimeParam(null);
-    // re-selecting the round already on screen must not clear the payload: the fetch effect only
-    // depends on roundNo, so clearing it would leave the skeleton forever (review R214)
     if (clamped === roundNo) return;
-    setData(null);
     setRoundParam(String(clamped));
   }, [rounds, roundNo, setRoundParam, setTimeParam]);
+
+  const seek = useCallback((next: number) => {
+    if (!data) return;
+    setTick(Math.min(lastTick(data), Math.max(from, next)));
+    setPlaying(false);
+  }, [data, from]);
+
+  const toggleFullscreen = useCallback(() => {
+    const node = shellRef.current;
+    if (!node) return;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => undefined);
+    } else {
+      void node.requestFullscreen().catch(() => undefined);
+    }
+  }, []);
+
+  useEffect(() => {
+    const onChange = () => setFullscreen(document.fullscreenElement === shellRef.current);
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
+
+  const copySetpos = useCallback(() => {
+    if (!data || !hover) return;
+    const index = data.frames.ticks.reduce((best, value, at) => (value <= tick ? at : best), 0);
+    const player = data.frames.players.find((row) => row.label === hover.label);
+    if (!player) return;
+    const x = player.x[index];
+    const y = player.y[index];
+    const z = player.z?.[index] ?? 0;
+    const pitch = player.pitch?.[index] ?? 0;
+    const yaw = player.yaw[index] ?? 0;
+    if (x === null || y === null) return;
+    const text = `setpos ${x.toFixed(2)} ${y.toFixed(2)} ${z.toFixed(2)}; setang ${pitch} ${yaw} 0`;
+    navigator.clipboard?.writeText(text).catch(() => undefined);
+  }, [data, hover, tick]);
+
+  // hotkeys (replay-standard §3)
+  useEffect(() => {
+    if (!data) return;
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const key = event.key;
+      if (key === "Escape") {
+        if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+        return;
+      }
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (target?.closest("input, textarea, select, button, a, [contenteditable=true]")) return;
+      if (key === " ") {
+        event.preventDefault();
+        setPlaying((value) => !value);
+      } else if (key === "ArrowLeft") {
+        seek(tick - 5 * tickrate);
+      } else if (key === "ArrowRight") {
+        seek(tick + 5 * tickrate);
+      } else if (key === "ArrowUp" || key === "[") {
+        goRound(roundNo - 1);
+      } else if (key === "ArrowDown" || key === "]") {
+        goRound(roundNo + 1);
+      } else if (key === "-") {
+        setSpeed((value) => SPEEDS[Math.max(0, SPEEDS.indexOf(value) - 1)] ?? value);
+      } else if (key === "+" || key === "=") {
+        setSpeed((value) => SPEEDS[Math.min(SPEEDS.length - 1, SPEEDS.indexOf(value) + 1)] ?? value);
+      } else if (key.toLowerCase() === "l") {
+        setLevel((value) => (value === "lower" ? "upper" : "lower"));
+      } else if (key.toLowerCase() === "c") {
+        copySetpos();
+      } else if (key.toLowerCase() === "z") {
+        setZoom(1);
+        setPan({ x: 0, y: 0 });
+      } else if (key.toLowerCase() === "p") {
+        setTool((value) => (value === "paint" ? "none" : "paint"));
+      } else if (key.toLowerCase() === "f") {
+        toggleFullscreen();
+      } else if (key === "Escape") {
+        if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [data, roundNo, tick, tickrate, goRound, seek, copySetpos, toggleFullscreen]);
+
+  // preload weapon / notice icons so the first draw has them
+  useEffect(() => {
+    if (!data) return;
+    const urls = new Set<string>(["/killicons/c4.svg"]);
+    for (const player of data.frames.players) {
+      for (const id of player.weapon) {
+        const url = weaponIcon(weaponById(data.weapons, id));
+        if (url) urls.add(url);
+      }
+    }
+    for (const kill of data.kills) {
+      const url = weaponIcon(kill.weapon);
+      if (url) urls.add(url);
+    }
+    let alive = true;
+    for (const url of urls) {
+      const image = new Image();
+      image.src = url;
+      image.onload = () => {
+        if (alive) setIconRev((value) => value + 1);
+      };
+    }
+    return () => {
+      alive = false;
+    };
+  }, [data]);
 
   if (error) {
     return <div className="border border-line bg-raise/40 px-5 py-8 text-body text-muted">{error}</div>;
@@ -169,946 +1199,201 @@ export function ReplayView({ matchId, rounds, yourTeam, tickrate, onAsk }: Props
     return (
       <div className="space-y-3">
         <div className="h-8 w-40 animate-pulse bg-white/[0.04]" />
-        <div className="aspect-square w-full max-w-[720px] animate-pulse bg-white/[0.03]" />
+        <div className="h-[420px] animate-pulse bg-white/[0.03]" />
       </div>
     );
   }
 
-  const start = timeParam === null ? null : Number(timeParam);
-  return (
-    <ReplayStage key={roundNo} data={data} rounds={rounds} yourTeam={yourTeam} tickrate={tickrate}
-      wp={wp}
-      startSeconds={start !== null && Number.isFinite(start) ? Math.max(0, start) : null}
-      onTime={(seconds) => setTimeParam(String(seconds))}
-      onRound={goRound}
-      onAsk={(roundNumber) => onAsk?.(roundNumber)}
-      loading={loading} />
-  );
-}
-
-type TeamLabel = (team: string | null | undefined) => string;
-
-function TeamPanel({ team, side, data, tick, kills, follow, onFollow, label, scores, winProbability }: {
-  team: "a" | "b";
-  side: "CT" | "T";
-  data: ReplayResponse;
-  tick: number;
-  kills: ReplayResponse["kills"];
-  follow: string | null;
-  onFollow: (label: string | null) => void;
-  label: TeamLabel;
-  scores: { a: number; b: number };
-  winProbability: number | null;
-}) {
-  const index = sampleIndex(data.frames.ticks, tick);
-  const players = data.players
-    .filter((player) => player.team === team)
-    .sort((left, right) => Number(left.label.replace(/\D/g, "")) - Number(right.label.replace(/\D/g, "")));
-  const color = sideColor(side);
-  return (
-    <aside className="min-w-0">
-      <div className="flex items-baseline justify-between gap-2 border-b border-line pb-1.5">
-        <p className="flex items-baseline gap-1.5 text-caption">
-          <span className="inline-block h-1.5 w-1.5 rounded-full" style={{ background: color }} aria-hidden />
-          <span className="text-ink">{label(team)}</span>
-          <span className="text-micro text-dim">{side}</span>
-        </p>
-        <p className="flex items-baseline gap-1.5">
-          <span className="tag" title="live win probability from our WP model">
-            {winProbability === null ? "–" : `${winProbability}%`}
-          </span>
-          <span className="num text-caption text-ink">{team === "a" ? scores.a : scores.b}</span>
-        </p>
-      </div>
-      <ul className="mt-1.5 space-y-1">
-        {players.map((player) => {
-          const frame = data.frames.players.find((row) => row.label === player.label);
-          if (!frame) return null;
-          const alive = (frame.alive[index] ?? 0) > 0;
-          const hp = frame.hp[index] ?? 0;
-          const armor = frame.armor[index] ?? 0;
-          const flags = frame.flags[index] ?? 0;
-          const weapon = weaponName(data.weapons, frame.weapon[index] ?? 0);
-          const icon = weaponIcon(weapon);
-          const killer = [...kills].reverse().find((kill) => kill.victim === player.label
-            && kill.tick <= tick);
-          const killerIcon = killer?.weapon ? weaponIcon(killer.weapon) : null;
-          const active = follow === player.label;
-          return (
-            <li key={player.label}>
-              <button type="button" onClick={() => onFollow(active ? null : player.label)}
-                aria-pressed={active}
-                aria-label={`${player.name}, ${alive ? `${hp} health, ${armor} armor` : "dead"}`}
-                title={`${player.name} · ${alive ? `${hp} HP` : "dead"} · ${weaponText(weapon)} · ${money(frame.money?.[index])}`}
-                className={`w-full px-1 py-0.5 text-left transition-colors hover:bg-white/[0.05] ${active ? "bg-white/[0.05]" : ""} ${alive ? "" : "opacity-45"}`}>
-                <span className="flex items-baseline justify-between gap-1.5">
-                  <span className="flex min-w-0 items-baseline gap-1.5">
-                    <span className="inline-block h-2 w-2 shrink-0 rounded-full"
-                      style={{ background: color }} aria-hidden />
-                    <span className={`truncate text-caption ${alive ? "text-ink" : "text-dim line-through"}`}>
-                      {player.name}
-                    </span>
-                  </span>
-                  <span className="num shrink-0 text-micro text-muted">
-                    {alive ? money(frame.money?.[index]) : ""}
-                  </span>
-                </span>
-                <span className="mt-0.5 flex items-center gap-1.5 pl-3.5 text-micro text-dim">
-                  {alive ? (
-                    <>
-                      <span className="num">{hp}</span>
-                      <span className="num">+{armor}</span>
-                      {flags & FLAG.helmet ? <span title="helmet">◈</span> : null}
-                      {icon ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img src={icon} alt={weaponText(weapon)} className="h-3.5 w-6 object-contain opacity-90" />
-                      ) : <span>{weaponText(weapon)}</span>}
-                      {[["flash", "flashbang"], ["smoke", "smokegrenade"], ["he", "hegrenade"],
-                        ["molly", "molotov"]].map(([key, file]) => {
-                        const count = Number((frame[key as "flash" | "smoke" | "he" | "molly"] ?? [])[index] ?? 0);
-                        return count > 0 ? (
-                          <span key={key} className="flex items-center gap-0.5">
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img src={`/killicons/${file}.svg`} alt={key} className="h-3 w-3 opacity-80" />
-                            <span className="num">{count}</span>
-                          </span>
-                        ) : null;
-                      })}
-                      {flags & FLAG.defuser ? <span title="defuse kit">kit</span> : null}
-                      {flags & FLAG.bomb ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img src="/killicons/c4.svg" alt="C4" className="h-3 w-3" />
-                      ) : null}
-                      {flags & FLAG.blind ? <span className="text-ink" title="blind">◉</span> : null}
-                    </>
-                  ) : (
-                    <>
-                      {killerIcon ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img src={killerIcon} alt={weaponText(killer?.weapon)} className="h-3.5 w-6 object-contain opacity-80" />
-                      ) : null}
-                      {killer ? <span className="truncate">by {killer.attacker ?? "?"}</span> : null}
-                    </>
-                  )}
-                </span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-    </aside>
-  );
-}
-
-function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, wp, onTime, onRound, onAsk, loading }: StageProps & { loading: boolean }) {
-  const [tick, setTick] = useState(() => (startSeconds === null
-    ? data.round.freeze_end_tick ?? firstTick(data)
-    : tickFromSeconds(data, startSeconds, tickrate)));
-  const [playing, setPlaying] = useState(startSeconds === null);
-  const [speed, setSpeed] = useState<(typeof SPEEDS)[number]>(1);
-  const [follow, setFollow] = useState<string | null>(null);
-  const [showZones, setShowZones] = useState(true);
-  const [level, setLevel] = useState<"all" | "upper" | "lower">("all");
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
-  const [hover, setHover] = useState<{ label: string; x: number; y: number } | null>(null);
-  const [copied, setCopied] = useState<string | null>(null);
-  const [size, setSize] = useState(640);
-  const boxRef = useRef<HTMLDivElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-
-  // zoom with the wheel without scrolling the page: React's onWheel is passive in Chrome, so the
-  // listener has to be attached natively with { passive: false } (review R217)
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const onWheel = (event: WheelEvent) => {
-      event.preventDefault();
-      setZoom((current) => {
-        const next = Math.max(1, Math.min(4, current * (event.deltaY < 0 ? 1.15 : 0.87)));
-        if (next === 1) setPan({ x: 0, y: 0 });
-        return next;
-      });
-    };
-    canvas.addEventListener("wheel", onWheel, { passive: false });
-    return () => canvas.removeEventListener("wheel", onWheel);
-  }, []);
-  const image = useRef<HTMLImageElement | null>(null);
-  const icons = useRef(new Map<string, HTMLImageElement>());
-  const drawRef = useRef<() => void>(() => {});
-  const hits = useRef<{ label: string; x: number; y: number }[]>([]);
-  const tickRef = useRef(tick);
-  const mono = useRef("ui-monospace, monospace");
-  const drag = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
-  const dragged = useRef(0);
-  const teamLabel = useTeamLabel();
-
-  useEffect(() => {
-    tickRef.current = tick;
-  }, [tick]);
-
-  // ---------------------------------------------------------------- map image + weapon icons
-  useEffect(() => {
-    if (!data.map) return;
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.src = `${API_URL}${data.map.image}`;
-    img.onload = () => {
-      image.current = img;
-      drawRef.current();
-    };
-    return () => {
-      image.current = null;
-    };
-  }, [data.map]);
-
-  useEffect(() => {
-    if (!data.map) return;
-    const wanted = new Set<string>();
-    for (const range of [data.frames.players]) {
-      for (const player of range) for (const id of player.weapon) {
-        const name = weaponName(data.weapons, id);
-        const url = weaponIcon(name);
-        if (url) wanted.add(url);
-      }
-    }
-    for (const url of wanted) {
-      if (icons.current.has(url)) continue;
-      const img = new Image();
-      // the kill icons are served by the web app itself (`public/killicons/`), not by the API
-      img.src = url;
-      img.onload = () => drawRef.current();
-      icons.current.set(url, img);
-    }
-  }, [data]);
-
-  // ---------------------------------------------------------------- canvas size
-  useEffect(() => {
-    const box = boxRef.current;
-    if (!box) return;
-    const observer = new ResizeObserver((entries) => {
-      const width = entries[0]?.contentRect.width ?? 0;
-      if (width > 0) setSize(Math.round(width));
-    });
-    observer.observe(box);
-    return () => observer.disconnect();
-  }, []);
-
-  // ---------------------------------------------------------------- playback
-  useEffect(() => {
-    if (!playing) return;
-    let frame = 0;
-    let previous = performance.now();
-    const end = lastTick(data);
-    const step = (now: number) => {
-      const dt = Math.min(0.25, (now - previous) / 1000);
-      previous = now;
-      const next = tickRef.current + dt * speed * tickrate;
-      if (next >= end) {
-        tickRef.current = end;
-        setTick(end);
-        setPlaying(false);
-        return;
-      }
-      tickRef.current = next;
-      setTick(next);
-      frame = requestAnimationFrame(step);
-    };
-    frame = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(frame);
-  }, [playing, speed, tickrate, data]);
-
-  const seek = useCallback((value: number) => {
-    const clamped = Math.min(lastTick(data), Math.max(firstTick(data), value));
-    tickRef.current = clamped;
-    setTick(clamped);
-    setPlaying(false);
-    onTime(secondsFromTick(data, clamped, tickrate));
-  }, [data, onTime, tickrate]);
-
-  const copySetpos = useCallback(() => {
-    const hovered = hover?.label ?? follow;
-    if (!hovered) return;
-    const index = sampleIndex(data.frames.ticks, tickRef.current);
-    const frame = data.frames.players.find((row) => row.label === hovered);
-    if (!frame?.x[index]) return;
-    const text = `setpos ${frame.x[index]?.toFixed(2)} ${frame.y[index]?.toFixed(2)} ${(frame.z?.[index] ?? 0).toFixed(2)}; setang ${frame.pitch?.[index] ?? 0} ${frame.yaw[index] ?? 0} 0`;
-    navigator.clipboard?.writeText(text).then(() => {
-      setCopied(hovered);
-      window.setTimeout(() => setCopied(null), 1500);
-    }).catch(() => undefined);
-  }, [data, follow, hover]);
-
-  // keyboard: replay-standard §3
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      // never steal a key from a form field, a button/link (Space activates it) or a modifier
-      // shortcut of the browser (review R215)
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
-      if (target && (target.closest("input, textarea, select, button, a, [contenteditable=true]"))) return;
-      switch (event.code) {
-        case "Space":
-          event.preventDefault();
-          setPlaying((value) => !value);
-          break;
-        case "ArrowLeft":
-          event.preventDefault();
-          seek(tickRef.current - STEP_SECONDS * tickrate);
-          break;
-        case "ArrowRight":
-          event.preventDefault();
-          seek(tickRef.current + STEP_SECONDS * tickrate);
-          break;
-        case "ArrowUp":
-        case "BracketLeft":
-          event.preventDefault();
-          onRound(data.round.round_no - 1);
-          break;
-        case "ArrowDown":
-        case "BracketRight":
-          event.preventDefault();
-          onRound(data.round.round_no + 1);
-          break;
-        case "Equal":
-        case "NumpadAdd":
-          event.preventDefault();
-          setSpeed((value) => SPEEDS[Math.min(SPEEDS.length - 1, SPEEDS.indexOf(value) + 1)]);
-          break;
-        case "Minus":
-        case "NumpadSubtract":
-          event.preventDefault();
-          setSpeed((value) => SPEEDS[Math.max(0, SPEEDS.indexOf(value) - 1)]);
-          break;
-        case "KeyL":
-          if (LEVEL_MAPS.has(data.map?.map ?? "")) {
-            setLevel((value) => (value === "upper" ? "lower" : value === "lower" ? "all" : "upper"));
-          }
-          break;
-        case "KeyC":
-          event.preventDefault();
-          copySetpos();
-          break;
-        case "KeyZ":
-          setZoom(1);
-          setPan({ x: 0, y: 0 });
-          break;
-        default:
-          break;
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [copySetpos, data, onRound, seek, tickrate]);
-
-  // level split: two Z clusters (1D k-means) separate the two floors. A median would put players
-  // on ramps / stairs on the wrong side (review R218); when the clusters are closer than 120
-  // units there is no real second floor and the toggle does nothing.
-  const levelSplit = useMemo(() => {
-    const values: number[] = [];
-    for (const player of data.frames.players) {
-      for (const value of player.z ?? []) if (typeof value === "number") values.push(value);
-    }
-    if (values.length < 2) return null;
-    let low = Math.min(...values);
-    let high = Math.max(...values);
-    for (let step = 0; step < 20; step += 1) {
-      const lowGroup = values.filter((value) => Math.abs(value - low) <= Math.abs(value - high));
-      const highGroup = values.filter((value) => Math.abs(value - low) > Math.abs(value - high));
-      if (!lowGroup.length || !highGroup.length) break;
-      const lowMean = lowGroup.reduce((sum, value) => sum + value, 0) / lowGroup.length;
-      const highMean = highGroup.reduce((sum, value) => sum + value, 0) / highGroup.length;
-      if (Math.abs(lowMean - low) < 0.5 && Math.abs(highMean - high) < 0.5) break;
-      low = lowMean;
-      high = highMean;
-    }
-    return high - low >= 120 ? (low + high) / 2 : null;
-  }, [data.frames]);
-
-  // ---------------------------------------------------------------- drawing
-  const draw = useCallback(() => {
-    const canvas = canvasRef.current;
-    const payload = data;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    const family = getComputedStyle(canvas).fontFamily;
-    if (family) mono.current = family;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const pixels = Math.max(240, size);
-    if (canvas.width !== Math.round(pixels * dpr)) {
-      canvas.width = Math.round(pixels * dpr);
-      canvas.height = Math.round(pixels * dpr);
-    }
-    canvas.style.width = `${pixels}px`;
-    canvas.style.height = `${pixels}px`;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, pixels, pixels);
-    ctx.fillStyle = token("--color-paper-deep");
-    ctx.fillRect(0, 0, pixels, pixels);
-    const plan = payload.map;
-    if (!plan) {
-      ctx.fillStyle = token("--color-muted");
-      ctx.font = `12px ${mono.current}`;
-      ctx.fillText("No map plan for this map", 16, 24);
-      hits.current = [];
-      return;
-    }
-    const centre = pixels / 2;
-    const view = (point: { x: number; y: number }) => {
-      const base = toPixels(plan, point, pixels);
+  const ctTeam = data.round.ct_team;
+  const tTeam = data.round.t_team;
+  const latest = (label: string, key: "hp" | "armor" | "money" | "flash" | "smoke" | "he" | "molly",
+                  fallback: number | null = null): number | null => {
+    const player = data.frames.players.find((row) => row.label === label);
+    if (!player) return fallback;
+    const values = (player[key] ?? []) as (number | null)[];
+    if (!values.length) return fallback;
+    const index = data.frames.ticks.reduce((best, value, at) => (value <= tick ? at : best), 0);
+    return values[index] ?? fallback;
+  };
+  const panelPlayers = (team: "a" | "b"): PanelPlayer[] => {
+    const side = sideOfTeam(data.round, team);
+    if (!side) return [];
+    return data.players.filter((player) => player.team === team).map((player) => {
+      const frame = data.frames.players.find((row) => row.label === player.label);
+      const index = data.frames.ticks.reduce((best, value, at) => (value <= tick ? at : best), 0);
+      const alive = Boolean(frame?.alive[index]);
+      const kill = [...data.kills].reverse().find((row) => row.victim === player.label
+        && row.tick <= tick);
       return {
-        x: (base.x - centre) * zoom + centre + pan.x,
-        y: (base.y - centre) * zoom + centre + pan.y,
+        label: player.label, name: player.name, side, alive,
+        money: latest(player.label, "money"), hp: latest(player.label, "hp"),
+        armor: latest(player.label, "armor"),
+        helmet: Boolean((frame?.flags[index] ?? 0) & FLAG.helmet),
+        kit: Boolean((frame?.flags[index] ?? 0) & FLAG.defuser),
+        bomb: Boolean((frame?.flags[index] ?? 0) & FLAG.has_bomb),
+        weapon: weaponById(data.weapons, frame?.weapon[index] ?? 0) || null,
+        flash: latest(player.label, "flash"), smoke: latest(player.label, "smoke"),
+        he: latest(player.label, "he"), molly: latest(player.label, "molly"),
+        killerWeapon: kill?.weapon ?? null,
       };
-    };
-    if (image.current) {
-      ctx.save();
-      ctx.filter = "contrast(1.25) brightness(1.15)";
-      ctx.globalAlpha = 0.94;
-      ctx.translate(centre + pan.x, centre + pan.y);
-      ctx.scale(zoom, zoom);
-      ctx.translate(-centre, -centre);
-      ctx.drawImage(image.current, 0, 0, pixels, pixels);
-      ctx.restore();
-    }
-    const aliveHits: { label: string; x: number; y: number }[] = [];
-    const unit = pixelsPerUnit(plan, pixels) * zoom;
-    const tNow = tick;
-    const names = new Map(payload.players.map((player) => [player.label, player]));
-    const sideOfTeam = (team: string | null) => (team === payload.round.ct_team ? "CT" : "T");
-
-    // §C zone overlay: which team held each callout in the current 5 s bucket
-    if (showZones && payload.zones) {
-      const owners = zoneOwnersAt(payload.zones, secondsAt(payload.round, tNow, tickrate));
-      const radius = Math.max(14, unit * 520);
-      ctx.font = `9px ${mono.current}`;
-      ctx.textAlign = "center";
-      for (const zone of payload.zones.zones) {
-        const owner = owners[zone.name];
-        if (!owner) continue;
-        const side = zoneSide(owner, payload.round.ct_team);
-        if (!side) continue;
-        const tint = side === "CT" ? "--color-ct" : "--color-terror";
-        const p = view({ x: zone.x, y: zone.y });
-        ctx.fillStyle = alpha(tint, 0.1);
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = alpha(tint, 0.5);
-        ctx.setLineDash([5, 5]);
-        ctx.lineWidth = 1;
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.fillStyle = alpha(tint, 0.95);
-        ctx.fillText(zone.name, p.x, p.y + radius + 11);
-      }
-      ctx.textAlign = "start";
-    }
-
-    // fire: the real damage positions inside the burn
-    for (const fire of payload.fires) {
-      if (tNow < fire.start || tNow > fire.end) continue;
-      ctx.fillStyle = alpha("--color-terror", 0.24);
-      for (const [x, y] of fire.points) {
-        const p = view({ x, y });
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, Math.max(3, unit * 90), 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-
-    // smokes: the sphere the visibility model uses (r = 144 units)
-    for (const smoke of payload.smokes) {
-      if (tNow < smoke.start || tNow > smoke.end) continue;
-      const p = view({ x: smoke.x, y: smoke.y });
-      const radius = Math.max(6, smoke.r * unit);
-      const gradient = ctx.createRadialGradient(p.x, p.y, radius * 0.15, p.x, p.y, radius);
-      gradient.addColorStop(0, alpha("--color-ink", 0.46));
-      gradient.addColorStop(1, alpha("--color-ink", 0.07));
-      ctx.fillStyle = gradient;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // throw lines (approximate: thrower at the throw tick -> detonation)
-    for (const thrown of payload.throws) {
-      if (tNow < thrown.tick || tNow > thrown.tick + tickrate * 1.2) continue;
-      const from = view({ x: thrown.from[0], y: thrown.from[1] });
-      const to = view({ x: thrown.to[0], y: thrown.to[1] });
-      ctx.strokeStyle = alpha("--color-ink", 0.3);
-      ctx.setLineDash([3, 4]);
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(from.x, from.y);
-      ctx.lineTo(to.x, to.y);
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
-
-    // flash / HE pops
-    for (const pop of payload.pops) {
-      const age = (tNow - pop.tick) / tickrate;
-      if (age < -0.05 || age > 0.45) continue;
-      const p = view({ x: pop.x, y: pop.y });
-      const radius = Math.max(4, unit * (pop.kind === "flash" ? 160 : 120) * (0.4 + age * 2));
-      ctx.fillStyle = pop.kind === "flash"
-        ? alpha("--color-ink", 0.5 * (1 - age / 0.45))
-        : alpha("--color-terror", 0.5 * (1 - age / 0.45));
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // bomb: the last state at or before now
-    const bomb = [...payload.bomb].reverse().find((row) => row[0] <= tNow);
-    if (bomb) {
-      const p = view({ x: bomb[1], y: bomb[2] });
-      const planted = bomb[3] === 2;
-      ctx.fillStyle = planted ? token("--color-warn") : token("--color-ink");
-      ctx.strokeStyle = token("--color-paper");
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, planted ? 5 : 3.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      if (planted) {
-        ctx.strokeStyle = alpha("--color-warn", 0.5);
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, 9 + 3 * Math.sin(tNow / 6), 0, Math.PI * 2);
-        ctx.stroke();
-      }
-    }
-
-    // kill marks: a neutral X, the accent only for a recent kill and red only for a team kill
-    for (const kill of payload.kills) {
-      if (kill.x === null || kill.y === null || kill.tick > tNow) continue;
-      const p = view({ x: kill.x, y: kill.y });
-      const recent = tNow - kill.tick < tickrate * 1.5;
-      ctx.strokeStyle = kill.team_kill
-        ? alpha("--color-bad", 0.95)
-        : recent ? alpha("--color-ink", 0.9) : alpha("--color-ink", 0.42);
-      ctx.lineWidth = recent ? 2 : 1.3;
-      ctx.beginPath();
-      ctx.moveTo(p.x - 4, p.y - 4);
-      ctx.lineTo(p.x + 4, p.y + 4);
-      ctx.moveTo(p.x + 4, p.y - 4);
-      ctx.lineTo(p.x - 4, p.y + 4);
-      ctx.stroke();
-    }
-
-    // a shot line attacker -> victim for about a second after the kill
-    for (const kill of payload.kills) {
-      const age = (tNow - kill.tick) / tickrate;
-      if (age < 0 || age > 1) continue;
-      const attacker = payload.frames.players.find((row) => row.label === kill.attacker);
-      if (!attacker) continue;
-      const ticks = payload.frames.ticks;
-      const x = interpolate(sampleAt(ticks, attacker.x, tNow));
-      const y = interpolate(sampleAt(ticks, attacker.y, tNow));
-      if (x === null || y === null || kill.x === null || kill.y === null) continue;
-      const from = view({ x, y });
-      const to = view({ x: kill.x, y: kill.y });
-      ctx.strokeStyle = alpha("--color-ink", 0.5 * (1 - age));
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.moveTo(from.x, from.y);
-      ctx.lineTo(to.x, to.y);
-      ctx.stroke();
-    }
-
-    // players
-    const ticks = payload.frames.ticks;
-    for (const player of payload.frames.players) {
-      if (!player.label) continue;
-      const x = interpolate(sampleAt(ticks, player.x, tNow));
-      const y = interpolate(sampleAt(ticks, player.y, tNow));
-      if (x === null || y === null) continue;
-      const z = interpolate(sampleAt(ticks, player.z ?? [], tNow));
-      const yaw = sampleAt(ticks, player.yaw, tNow);
-      const angle = interpolateAngle(yaw.value, yaw.next, yaw.fraction) ?? 0;
-      const p = view({ x, y });
-      const index = sampleIndex(ticks, tNow);
-      const isAlive = (interpolate(sampleAt(ticks, player.alive, tNow)) ?? 0) > 0.5;
-      const isYou = follow === player.label;
-      const flags = player.flags[index] ?? 0;
-      // level dimming for the two-storey maps
-      const otherLevel = level !== "all" && levelSplit !== null && typeof z === "number"
-        && ((level === "upper" && z < levelSplit) || (level === "lower" && z >= levelSplit));
-      if (!isAlive) {
-        ctx.strokeStyle = alpha("--color-ink", 0.4);
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(p.x - 5, p.y - 5);
-        ctx.lineTo(p.x + 5, p.y + 5);
-        ctx.moveTo(p.x + 5, p.y - 5);
-        ctx.lineTo(p.x - 5, p.y + 5);
-        ctx.stroke();
-        continue;
-      }
-      ctx.save();
-      if (otherLevel) ctx.globalAlpha = 0.25;
-      const color = sideColor(sideOfTeam(player.team));
-      // view cone
-      const radians = (angle * Math.PI) / 180;
-      const spread = 0.42;
-      const reach = 26;
-      ctx.fillStyle = alpha(player.team === payload.round.ct_team ? "--color-ct" : "--color-terror", 0.18);
-      ctx.beginPath();
-      ctx.moveTo(p.x, p.y);
-      ctx.arc(p.x, p.y, reach, -radians - spread, -radians + spread);
-      ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.moveTo(p.x, p.y);
-      ctx.lineTo(p.x + Math.cos(radians) * 16, p.y - Math.sin(radians) * 16);
-      ctx.stroke();
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, isYou ? 6.5 : 5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = token("--color-paper");
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-      // the active weapon icon next to the dot (replay-standard §2)
-      const iconUrl = weaponIcon(weaponName(payload.weapons, player.weapon[index] ?? 0));
-      const img = iconUrl ? icons.current.get(iconUrl) : null;
-      if (img?.complete && img.naturalWidth) {
-        ctx.drawImage(img, p.x + 7, p.y - 14, 18, 9);
-      }
-      if (isYou) {
-        ctx.strokeStyle = alpha("--color-ink", 0.9);
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, 11, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      if (flags & FLAG.blind) {
-        ctx.strokeStyle = alpha("--color-ink", 0.8);
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, 9, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      if (flags & FLAG.defusing) {
-        ctx.strokeStyle = alpha("--color-good", 0.9);
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, 12, -Math.PI / 2, Math.PI / 2);
-        ctx.stroke();
-      }
-      if (flags & FLAG.bomb) {
-        ctx.fillStyle = token("--color-warn");
-        ctx.beginPath();
-        ctx.arc(p.x - 9, p.y - 9, 2.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      // the name, not the internal label: P1–P10 mean nothing to a player reading the map
-      const shown = shortName(names.get(player.label) ?? { name: "", label: player.label });
-      ctx.font = `600 10px ${mono.current}`;
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = alpha("--color-paper-deep", 0.9);
-      ctx.strokeText(shown, p.x + 7, p.y - 6);
-      ctx.fillStyle = token("--color-ink");
-      ctx.fillText(shown, p.x + 7, p.y - 6);
-      ctx.restore();
-      aliveHits.push({ label: player.label, x: p.x, y: p.y });
-    }
-    hits.current = aliveHits;
-  }, [data, follow, level, levelSplit, pan, showZones, size, tick, tickrate, zoom]);
-
-  useEffect(() => {
-    drawRef.current = draw;
-    draw();
-  }, [draw]);
-
-  const { round } = data;
-  const from = firstTick(data);
-  const to = lastTick(data);
-  const progress = to > from ? ((tick - from) / (to - from)) * 100 : 0;
-  const seconds = secondsAt(round, tick, tickrate);
-  const firstRound = rounds[0]?.round_no ?? round.round_no;
-  const lastRound = rounds[rounds.length - 1]?.round_no ?? round.round_no;
-  const feed = [...data.kills].reverse();
-  const playersByLabel = new Map(data.players.map((player) => [player.label, player]));
-  const nameOf = (label: string | null) => {
-    if (!label) return "?";
-    const player = playersByLabel.get(label);
-    return player ? feedName(player) : label;
+    });
   };
-  const markerPercent = (marker: number) => (to > from ? ((marker - from) / (to - from)) * 100 : 0);
-  const scores: { a: number; b: number } = rounds.reduce((total, item) => {
-    const decided = item.round_no < round.round_no
-      || (item.round_no === round.round_no && tick >= (round.end_tick ?? to));
-    if (!decided || !item.winner_team) return total;
-    return { ...total, [item.winner_team]: total[item.winner_team] + 1 };
+  const scores = rounds.reduce((total, round) => {
+    const decided = round.round_no < roundNo
+      || (round.round_no === roundNo && tick >= (round.end_tick ?? to));
+    if (!decided || !round.winner_team) return total;
+    return { ...total, [round.winner_team]: total[round.winner_team] + 1 };
   }, { a: 0, b: 0 });
-  // round clock: the time left in a 1:55 competitive round, or the C4 countdown once planted
-  const roundEnd = round.end_tick ?? to;
-  const roundLength = Math.round(115 * tickrate);
-  const planted = round.plant_tick !== null && tick >= round.plant_tick;
-  const clockSeconds = planted
-    ? Math.max(0, Math.min(roundEnd, (round.plant_tick ?? 0) + 40 * tickrate) - tick) / tickrate
-    : Math.max(0, Math.min(roundEnd, (round.freeze_end_tick ?? from) + roundLength) - tick)
-      / tickrate;
-  const ctTeam: "a" | "b" = round.ct_team === "a" ? "a" : "b";
-  const tTeam: "a" | "b" = ctTeam === "a" ? "b" : "a";
-  // the WP of the team on T at this moment: the wp payload stores P(T wins)
-  const wpPoint = wp?.points.filter((point) => point.round_no === round.round_no && point.tick <= tick)
-    .at(-1) ?? null;
-  const wpFor = (team: "a" | "b") => {
-    if (!wpPoint) return null;
-    const value = tTeam === team ? wpPoint.wp : 1 - wpPoint.wp;
-    return Math.round(value * 100);
+  // /wp is the T-side win probability (wp_model: `t_won`), so the CT side is 1 - wp
+  const wpAt = (team: "a" | "b"): number | null => {
+    if (!wp?.points?.length) return null;
+    let value: number | null = null;
+    for (const point of wp.points) {
+      if (point.round_no < roundNo || (point.round_no === roundNo && point.tick <= tick)) value = point.wp;
+    }
+    if (value === null) return null;
+    const raw = team === data.round.t_team ? value : 1 - value;
+    return Math.round(raw * 100);
   };
-  const halfSplit = rounds.findIndex((item, index) => index > 0
-    && item.ct_team !== rounds[0]?.ct_team);
+  const hoverPlayer = hover ? data.players.find((player) => player.label === hover.label) : null;
+  const frameAt = (label: string) => {
+    const frame = data.frames.players.find((row) => row.label === label);
+    if (!frame) return null;
+    const index = data.frames.ticks.reduce((best, value, at) => (value <= tick ? at : best), 0);
+    return {
+      hp: frame.hp[index] ?? 0, armor: frame.armor[index] ?? 0,
+      weapon: weaponById(data.weapons, frame.weapon[index] ?? 0),
+      money: frame.money?.[index] ?? 0, place: frame.place?.[index] ?? null,
+    };
+  };
+  const layer = "flex min-h-0 flex-col";
 
   return (
-    <div>
-      <div className="grid gap-3 lg:grid-cols-[190px_minmax(0,1fr)_190px] lg:items-start">
-        <div className="order-2 lg:order-1">
-          <TeamPanel team={tTeam} side="T" data={data} tick={tick}
-            kills={data.kills} follow={follow} onFollow={setFollow}
-            label={teamLabel} scores={scores} winProbability={wpFor(tTeam)} />
+    <div ref={shellRef}
+      className={fullscreen
+        ? "fixed inset-0 z-50 flex flex-col bg-paper p-2"
+        : "rounded border border-line bg-paper/40 p-2"}>
+      <div className={fullscreen ? "flex min-h-0 flex-1 flex-col" : "flex flex-col"}>
+        <div className="mb-1 flex items-center justify-between gap-2 text-micro text-faint">
+          <span>Round {roundNo} · {data.round.plant_site ? `site ${data.round.plant_site}` : "no plant"} · {Math.round(seconds)}s</span>
+          <span className="hidden sm:inline">space play · ←→ 5 s · ↑↓ rounds · −+ speed · L level · C setpos · Z reset · F fullscreen</span>
         </div>
-
-        <div className="order-1 min-w-0 lg:order-2">
-          <div ref={boxRef} className="relative mx-auto w-full" style={{ maxWidth: "min(100%, 62vh)" }}>
-            <canvas ref={canvasRef} className="num block w-full cursor-crosshair border border-line"
-              aria-label={`Top-down replay of round ${round.round_no}`}
-              onMouseMove={(event) => {
-                const rect = event.currentTarget.getBoundingClientRect();
-                const scale = rect.width > 0 ? size / rect.width : 1;
-                const x = (event.clientX - rect.left) * scale;
-                const y = (event.clientY - rect.top) * scale;
-                const hit = hits.current.find((row) => Math.hypot(row.x - x, row.y - y) < 14);
-                setHover(hit ? { label: hit.label, x: event.clientX - rect.left, y: event.clientY - rect.top } : null);
-                if (drag.current) {
-                  const dx = event.clientX - drag.current.x;
-                  const dy = event.clientY - drag.current.y;
-                  dragged.current = Math.max(dragged.current, Math.hypot(dx, dy));
-                  setPan({ x: drag.current.panX + dx, y: drag.current.panY + dy });
-                }
-              }}
-              onMouseDown={(event) => {
-                drag.current = { x: event.clientX, y: event.clientY, panX: pan.x, panY: pan.y };
-                dragged.current = 0;
-              }}
-              onMouseUp={() => {
-                drag.current = null;
-              }}
-              onMouseLeave={() => {
-                drag.current = null;
-                setHover(null);
-              }}
-              onClick={(event) => {
-                // a click that moved the map is a pan, not a selection; after a pan a fresh click
-                // must still select a player (review R216)
-                if (dragged.current > 3) {
-                  dragged.current = 0;
-                  return;
-                }
-                const rect = event.currentTarget.getBoundingClientRect();
-                const scale = rect.width > 0 ? size / rect.width : 1;
-                const x = (event.clientX - rect.left) * scale;
-                const y = (event.clientY - rect.top) * scale;
-                const hit = hits.current.find((row) => Math.hypot(row.x - x, row.y - y) < 14);
-                setFollow(hit ? (follow === hit.label ? null : hit.label) : null);
-              }} />
-
-            {/* round clock, top-centre over the map */}
-            <div className="pointer-events-none absolute left-1/2 top-2 -translate-x-1/2 border border-line bg-paper/85 px-2 py-0.5">
-              <span className={`num text-caption ${planted ? "text-warn" : "text-ink"}`}>
-                {clock(clockSeconds)}
-              </span>
-              {planted ? <span className="ml-1 text-micro text-warn">C4</span> : null}
-            </div>
-
-            {/* kill feed, top-right */}
-            <ul className="pointer-events-none absolute right-1 top-1 w-[172px] space-y-0.5">
-              {feed.filter((kill) => kill.tick <= tick).slice(0, 4).reverse().map((kill) => {
-                const icon = weaponIcon(kill.weapon);
-                return (
-                  <li key={`feed-${kill.tick}-${kill.victim}`}
-                    className="flex items-center gap-1 border border-line bg-paper/80 px-1 py-0.5 text-micro">
-                    <span className="min-w-0 flex-1 truncate text-ink">{nameOf(kill.attacker)}</span>
-                    {icon ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={icon} alt={weaponText(kill.weapon)} className="h-3 w-4.5 object-contain" />
-                    ) : null}
-                    {kill.headshot ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src="/killicons/deathnotice/headshot.svg" alt="headshot" className="h-3 w-3" />
-                    ) : null}
-                    <span className={kill.team_kill ? "text-bad" : "text-muted"}>{nameOf(kill.victim)}</span>
-                  </li>
-                );
-              })}
-            </ul>
-
-            {hover ? (
-              <div className="pointer-events-none absolute z-10 max-w-[190px] border border-line bg-paper/95 px-2 py-1 text-micro"
-                style={{ left: Math.min(size - 190, hover.x + 12), top: hover.y + 12 }}>
-                {(() => {
-                  const player = playersByLabel.get(hover.label);
-                  const frame = data.frames.players.find((row) => row.label === hover.label);
-                  const index = sampleIndex(data.frames.ticks, tick);
-                  if (!player || !frame) return null;
-                  return (
-                    <>
-                      <p className="text-ink">{player.name}</p>
-                      <p className="text-muted">
-                        {frame.hp[index] ?? 0} HP · {frame.armor[index] ?? 0} armor
-                        {frame.flags[index] & FLAG.helmet ? " + helmet" : ""}
-                      </p>
-                      <p className="text-muted">{weaponText(weaponName(data.weapons, frame.weapon[index] ?? 0))}</p>
-                      <p className="num text-muted">{money(frame.money?.[index])}</p>
-                    </>
-                  );
-                })()}
-              </div>
-            ) : null}
-
-            {loading ? (
-              <div className="absolute inset-0 flex items-center justify-center bg-paper/60 text-caption text-muted">
-                loading round…
-              </div>
-            ) : null}
+        <div className={fullscreen
+          ? "grid min-h-0 flex-1 grid-cols-[168px_minmax(0,1fr)_168px] gap-2 max-lg:grid-cols-1 max-lg:overflow-y-auto"
+          : "grid min-h-0 grid-cols-[168px_minmax(0,1fr)_168px] gap-2 max-lg:grid-cols-1"}>
+          <div className="order-2 flex h-full min-h-0 flex-col justify-center lg:order-1">
+            <TeamPanel title={teamLabel(tTeam ?? "a")} side="T" score={tTeam ? scores[tTeam] : 0}
+              winProbability={wpAt(tTeam ?? "a")} players={panelPlayers(tTeam ?? "a")}
+              focus={focus} onFocus={setFocus} />
           </div>
-
-          {/* playback: scrubber with the event ticks, time, speed and tools */}
-          <div className="mx-auto mt-2 w-full" style={{ maxWidth: "min(100%, 62vh)" }}>
-            <div className="relative h-8">
-              <div className="absolute inset-x-0 top-3 h-[2px] bg-white/[0.08]" />
-              <div className="absolute top-3 h-[2px] bg-signal" style={{ width: `${progress}%` }} />
-              {data.kills.map((kill) => (
-                <span key={`k${kill.tick}`} className="absolute top-[7px] h-3 w-px bg-ink/55"
-                  style={{ left: `${markerPercent(kill.tick)}%` }} title="kill" />
-              ))}
-              {round.plant_tick ? (
-                <span className="absolute top-[5px] h-4 w-[2px] bg-warn"
-                  style={{ left: `${markerPercent(round.plant_tick)}%` }} title="plant" />
+          <div className={`${layer} order-1 lg:order-2`}>
+            <div className={fullscreen ? "relative flex min-h-0 flex-1" : "relative flex h-[calc(100vh-330px)] min-h-[380px] max-h-[72vh]"}>
+              <ReplayStage data={data} tick={tick} radars={radars} zoom={zoom} pan={pan}
+                level={level} focus={focus} onFocus={setFocus} onHover={setHover}
+                onToggleLevel={(next) => setLevel(next)}
+                onToggleFullscreen={toggleFullscreen} fullscreen={fullscreen}
+                hasLower={Boolean(radarFor(radars, data.map?.map)?.lower_image)}
+                yourTeam={yourTeam} tickrate={tickrate} iconRev={iconRev}
+                onZoom={(factor) => setZoom((current) => {
+                  const next = Math.max(1, Math.min(4, current * factor));
+                  if (next === 1) setPan({ x: 0, y: 0 });
+                  return next;
+                })} />
+              {hover && hoverPlayer && frameAt(hover.label) ? (() => {
+                const spot = frameAt(hover.label)!;
+                return (
+                  <div className="pointer-events-none absolute z-10 w-44 border border-line bg-paper/95 p-2 text-micro"
+                    style={{ left: Math.min(hover.x + 12, 220), top: hover.y + 12 }}>
+                    <div className="flex items-center justify-between">
+                      <span className="text-ink">{hoverPlayer.name}</span>
+                      <span className="num text-muted">{spot.hp} hp</span>
+                    </div>
+                    <div className="mt-0.5 flex items-center justify-between text-dim">
+                      <span>{spot.weapon}</span>
+                      <span className="num">{spot.armor} armor</span>
+                    </div>
+                    <div className="mt-0.5 flex items-center justify-between text-dim">
+                      <span>{spot.place ?? "–"}</span>
+                      <span className="num">${spot.money}</span>
+                    </div>
+                  </div>
+                );
+              })() : null}
+              <PaintLayer key={roundNo} active={tool === "paint"} roundNo={roundNo} color={paintColor} />
+              <div className="absolute bottom-2 right-2 z-30 flex items-center gap-1">
+                {tool === "paint" ? (
+                  <div className="mr-1 flex items-center gap-1 border border-line bg-paper/90 p-1">
+                    {["#f5d76e", "#e05a5a", "#5b8def", "#d9d9de"].map((colour) => (
+                      <button key={colour} type="button" aria-label={`paint ${colour}`}
+                        onClick={() => setPaintColor(colour)}
+                        className={`h-4 w-4 border ${paintColor === colour ? "border-ink" : "border-line"}`}
+                        style={{ background: colour }} />
+                    ))}
+                    <button type="button" className="px-1 text-micro text-muted hover:text-ink"
+                      onClick={() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true }))}>undo</button>
+                    <button type="button" className="px-1 text-micro text-muted hover:text-ink"
+                      onClick={() => window.dispatchEvent(new CustomEvent("ia-paint-clear"))}>clear</button>
+                  </div>
+                ) : null}
+                <button type="button" onClick={() => setTool(tool === "paint" ? "none" : "paint")}
+                  className={`border px-1.5 py-0.5 text-micro ${tool === "paint" ? "border-signal text-ink" : "border-line text-muted hover:text-ink"}`}
+                  title="Paint (P)">✎</button>
+                <button type="button" onClick={() => setTool(tool === "settings" ? "none" : "settings")}
+                  className={`border px-1.5 py-0.5 text-micro ${tool === "settings" ? "border-signal text-ink" : "border-line text-muted hover:text-ink"}`}
+                  title="Replay settings">⚙</button>
+                <button type="button" onClick={() => setTool(tool === "filter" ? "none" : "filter")}
+                  className={`border px-1.5 py-0.5 text-micro ${tool === "filter" ? "border-signal text-ink" : "border-line text-muted hover:text-ink"}`}
+                  title="Round filter">⌁</button>
+              </div>
+              {tool === "settings" ? (
+                <div className="absolute bottom-10 right-2 z-30 w-52 border border-line bg-paper/95 p-2 text-micro">
+                  <label className="flex items-center justify-between gap-2">
+                    <span className="text-muted">auto-play on round load</span>
+                    <input type="checkbox" checked={autoPlay} onChange={(event) => { setAutoPlay(event.target.checked); autoPlayRef.current = event.target.checked; }} />
+                  </label>
+                  <label className="mt-1 flex items-center justify-between gap-2">
+                    <span className="text-muted">default speed</span>
+                    <select value={speed} onChange={(event) => setSpeed(Number(event.target.value))}
+                      className="border border-line bg-paper px-1 text-ink">
+                      {SPEEDS.map((value) => <option key={value} value={value}>{value}x</option>)}
+                    </select>
+                  </label>
+                  <label className="mt-1 flex items-center justify-between gap-2">
+                    <span className="text-muted">compact round strip</span>
+                    <input type="checkbox" checked={compactRounds} onChange={(event) => setCompactRounds(event.target.checked)} />
+                  </label>
+                  <p className="mt-1 text-faint">space play · ←→ seek · ↑↓ rounds · L level · C setpos · Z reset · P paint · F fullscreen</p>
+                </div>
               ) : null}
-              {round.defuse_tick ? (
-                <span className="absolute top-[5px] h-4 w-[2px] bg-good"
-                  style={{ left: `${markerPercent(round.defuse_tick)}%` }} title="defuse" />
-              ) : null}
-              <input type="range" min={from} max={to} step={1} value={Math.round(tick)}
-                onChange={(event) => seek(Number(event.target.value))}
-                aria-label="Round timeline"
-                className="absolute inset-x-0 top-0 h-8 w-full cursor-pointer appearance-none bg-transparent" />
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button type="button" className="btn-line !px-2 !py-1 text-caption"
-                  onClick={() => onRound(round.round_no - 1)} disabled={round.round_no <= firstRound}
-                  aria-label="Previous round">
-                  <ChevronLeft size={13} />
-                </button>
-                <button type="button" className="btn-primary !px-2.5 !py-1 !text-caption"
-                  onClick={() => setPlaying((value) => !value)}
-                  aria-label={playing ? "Pause" : "Play"}>
-                  {playing ? <Pause size={12} /> : <Play size={12} />}
-                </button>
-                <button type="button" className="btn-line !px-2 !py-1 text-caption"
-                  onClick={() => onRound(round.round_no + 1)} disabled={round.round_no >= lastRound}
-                  aria-label="Next round">
-                  <ChevronRight size={13} />
-                </button>
-                <div className="flex items-center border border-line">
-                  {SPEEDS.map((value) => (
-                    <button key={value} type="button" onClick={() => setSpeed(value)}
-                      aria-pressed={speed === value}
-                      className={`num px-1.5 py-0.5 text-micro ${speed === value ? "bg-white/[0.08] text-ink" : "text-dim hover:text-ink"}`}>
-                      {value}×
+              {tool === "filter" ? (
+                <div className="absolute bottom-10 right-2 z-30 w-44 border border-line bg-paper/95 p-2 text-micro">
+                  <p className="mb-1 text-muted">show rounds</p>
+                  {(["all", "CT", "T"] as const).map((value) => (
+                    <button key={value} type="button" onClick={() => setRoundFilter(value)}
+                      className={`mr-1 border px-1.5 py-0.5 ${roundFilter === value ? "border-signal text-ink" : "border-line text-muted"}`}>
+                      {value === "all" ? "all" : `${value} won`}
                     </button>
                   ))}
                 </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="num text-micro text-dim">{clock(seconds)} / {clock(secondsAt(round, to, tickrate))}</span>
-                {LEVEL_MAPS.has(data.map?.map ?? "") ? (
-                  <button type="button" onClick={() => setLevel((value) => (value === "upper" ? "lower" : value === "lower" ? "all" : "upper"))}
-                    aria-pressed={level !== "all"}
-                    className={`btn-line !px-2 !py-0.5 text-micro ${level !== "all" ? "!border-line-strong !text-ink" : ""}`}
-                    title="Toggle upper / lower level (L)">
-                    {level === "all" ? "level" : level}
-                  </button>
-                ) : null}
-                <button type="button" onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}
-                  className="btn-line !px-2 !py-0.5 text-micro" title="Reset zoom (Z)">
-                  <ZoomIn size={12} /> fit
-                </button>
-                <button type="button" onClick={() => setShowZones((value) => !value)}
-                  aria-pressed={showZones}
-                  className={`btn-line !px-2 !py-0.5 text-micro ${showZones ? "!border-line-strong !text-ink" : "!text-dim"}`}>
-                  zones
-                </button>
-                <button type="button" onClick={copySetpos} className="btn-line !px-2 !py-0.5 text-micro"
-                  title="Copy setpos of the hovered / followed player (C)">
-                  <Copy size={12} /> pos
-                </button>
-                <button type="button" onClick={() => onAsk(round.round_no)} className="btn-line !px-2 !py-0.5 text-micro"
-                  title="Ask the coach about this round">
-                  <Settings2 size={12} /> ask
-                </button>
-              </div>
+              ) : null}
             </div>
-            {copied ? <p className="mt-1 text-micro text-good">copied setpos for {copied}</p> : null}
+            <PlaybackBar tick={tick} from={from} to={to} tickrate={tickrate} freezeEnd={data.round.freeze_end_tick} playing={playing}
+              speed={speed} kills={data.kills} plant={data.round.plant_tick}
+              defuse={data.round.defuse_tick} onSeek={seek} onPlay={() => setPlaying((value) => !value)}
+              onSpeed={setSpeed} onStep={(step) => goRound(roundNo + step)}
+              onFullscreen={toggleFullscreen} fullscreen={fullscreen}
+              onAsk={onAsk ? () => onAsk(roundNo, Math.round(seconds)) : undefined}
+              roundNo={roundNo} />
           </div>
-
-          {/* round strip: winning side colour, halves separated, the current round highlighted */}
-          <div className="mx-auto mt-2 flex w-full gap-[3px] overflow-x-auto pb-1 no-scrollbar"
-            style={{ maxWidth: "min(100%, 62vh)" }} aria-label="Rounds">
-            {rounds.map((item, index) => {
-              const side = item.winner_side;
-              const active = item.round_no === round.round_no;
-              return (
-                <span key={item.round_no} className="flex shrink-0 items-center">
-                  {index === halfSplit ? <span className="mx-1 h-6 w-px bg-line-strong" aria-hidden /> : null}
-                  <button type="button" onClick={() => onRound(item.round_no)}
-                    aria-pressed={active}
-                    title={`Round ${item.round_no}${side ? ` · ${side} won` : ""}`}
-                    className="num flex h-8 w-8 flex-col items-center justify-center text-micro"
-                    style={{
-                      background: side === "CT" ? alpha("--color-ct", 0.16)
-                        : side === "T" ? alpha("--color-terror", 0.16) : alpha("--color-ink", 0.04),
-                      outline: active ? "1px solid var(--color-signal)" : "1px solid transparent",
-                      color: active ? "var(--color-ink)" : "var(--color-muted)",
-                    }}>
-                    {item.round_no}
-                    {side ? (
-                      <span className="text-micro" style={{ color: sideColor(side) }}>{side}</span>
-                    ) : null}
-                  </button>
-                </span>
-              );
-            })}
+          <div className="order-3 flex h-full min-h-0 flex-col justify-center">
+            <TeamPanel title={teamLabel(ctTeam ?? "b")} side="CT" score={ctTeam ? scores[ctTeam] : 0}
+              winProbability={wpAt(ctTeam ?? "b")} players={panelPlayers(ctTeam ?? "b")}
+              focus={focus} onFocus={setFocus} />
           </div>
         </div>
-
-        <div className="order-3">
-          <TeamPanel team={ctTeam} side="CT" data={data} tick={tick}
-            kills={data.kills} follow={follow} onFollow={setFollow}
-            label={teamLabel} scores={scores} winProbability={wpFor(ctTeam)} />
+        <div className="mt-1 border-t border-line pt-1">
+          <RoundStrip rounds={rounds.filter((round) => roundFilter === "all" || round.winner_side === roundFilter)} current={roundNo} compact={compactRounds} onPick={goRound} />
         </div>
-      </div>
-
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-micro text-dim">
-        <p>
-          space play/pause · ← → 5 s · ↑ ↓ [ ] rounds · − + speed · L level · C copy setpos · Z reset
-          zoom · wheel zoom, drag pan, click a player to follow
-        </p>
-        <p>
-          {tick >= (round.end_tick ?? to) && round.winner_side
-            ? `${round.winner_side} won`
-            : `round ${round.round_no}`}
-          {round.plant_site ? ` · site ${round.plant_site}` : ""}
-          {" · "}WP {wpFor(tTeam) === null ? "–" : `${wpFor(tTeam)}%`} for{" "}
-          {yourTeam === tTeam ? "your team" : "the T side"}
-        </p>
       </div>
     </div>
   );

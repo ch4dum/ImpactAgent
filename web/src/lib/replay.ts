@@ -1,4 +1,4 @@
-import type { MapPlan, ReplayZoneControl } from "@/lib/types";
+import type { MapPlan } from "@/lib/types";
 import { weaponName as weaponText } from "@/lib/weapon-icons";
 
 /** A 2D point in game units. */
@@ -27,33 +27,6 @@ export function toPixels(plan: MapPlan, point: Point, size: number): Point {
 /** Pixels per world unit on a square canvas (utility radii and hit areas scale with it). */
 export function pixelsPerUnit(plan: MapPlan, size: number): number {
   return plan.span ? size / plan.span : 0;
-}
-
-/**
- * Zone control at `seconds` into the round: the owners of the last 5 s bucket whose state has
- * already been sampled. A bucket's state is its last sampled tick, so bucket `b` is shown from
- * `b + bucket_s` on (not from `b`, which would reveal the future — review R172).
- */
-export function zoneOwnersAt(
-  overlay: ReplayZoneControl | null | undefined,
-  seconds: number,
-): Record<string, "a" | "b"> {
-  if (!overlay || !overlay.buckets.length || seconds < 0 || overlay.bucket_s <= 0) return {};
-  let owners: Record<string, "a" | "b"> = {};
-  for (const bucket of overlay.buckets) {
-    if (bucket.second + overlay.bucket_s > seconds) break;
-    owners = bucket.owners;
-  }
-  return owners;
-}
-
-/**
- * Which side holds a zone in this round: the team is `a`/`b`, the player dots are CT/T, so the
- * overlay must follow the round's side (review R171). `null` when the round has no ct_team.
- */
-export function zoneSide(owner: "a" | "b", ctTeam: string | null): "CT" | "T" | null {
-  if (ctTeam !== "a" && ctTeam !== "b") return null;
-  return owner === ctTeam ? "CT" : "T";
 }
 
 function lowerBound(ticks: number[], tick: number): number {

@@ -310,7 +310,8 @@ def get_rounds(match_id: str, db=Depends(get_db), reader: ParquetReader = Depend
 
 
 # ---------------------------------------------------------------- 2D replay (§C)
-EVENT_TABLES = ("kills", "smokes", "detonations", "grenades", "damages", "blinds")
+EVENT_TABLES = ("kills", "smokes", "detonations", "grenades", "damages", "blinds",
+                "grenade_paths", "bomb_events")
 
 
 def _event_tables(reader: ParquetReader | None, match: dict, arts: dict) -> dict:
@@ -322,7 +323,7 @@ def _event_tables(reader: ParquetReader | None, match: dict, arts: dict) -> dict
     for table in EVENT_TABLES:
         try:
             out[table] = reader.read(match["dem_sha256"], events["r2_prefix"], table)
-        except (ParquetError, ValueError, KeyError):
+        except (ParquetError, ValueError, KeyError, OSError):
             out[table] = None
     return out
 
@@ -336,7 +337,6 @@ def get_replay_round(match_id: str, round_no: int, db=Depends(get_db),
     """
     from iaserver.analysis.radar import map_plan
     from iaserver.analysis.replay_view import build_round, label_map
-    from iaserver.analysis.team import build_zone_overlay
 
     match = _match_or_404(db, parse_uuid(match_id, "match_id"))
     if round_no < 1:
@@ -380,24 +380,9 @@ def get_replay_round(match_id: str, round_no: int, db=Depends(get_db),
                        plan=plan,
                        kills=events.get("kills"), smokes=events.get("smokes"),
                        detonations=events.get("detonations"), grenades=events.get("grenades"),
-                       damages=events.get("damages"), blinds=events.get("blinds"))
-    # §C zone overlay: the same callout map / 5 s buckets as §D1, for both teams. Precomputed at
-    # parse (analysis/zones); a bundle without it rebuilds the one round on this request.
-    from iaserver.pipeline.analysis import zone_payload
-
-    stored = zone_payload(_analysis_tables(db, match, reader, only=("zones",)),
-                          int(round_no))
-    if stored is not None:
-        body["zones"] = stored
-    else:
-        try:
-            body["zones"] = build_zone_overlay(
-                replay=data, rounds=rounds, players=rows, label_of=label_of,
-                round_no=int(round_no), kills=events.get("kills"), damages=events.get("damages"))
-        except Exception:  # noqa: BLE001 - the replay itself must still load
-            logger.exception("replay: zone overlay failed for %s round %s",
-                             match["match_id"], round_no)
-            body["zones"] = {"bucket_s": 5.0, "zones": [], "buckets": []}
+                       damages=events.get("damages"), blinds=events.get("blinds"),
+                       grenade_paths=events.get("grenade_paths"),
+                       bomb_events=events.get("bomb_events"))
     return body
 
 

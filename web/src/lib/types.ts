@@ -232,6 +232,8 @@ export type ReplayFramePlayer = {
   molly?: (number | null)[];
   /** who spotted this player: a bit per player index (r3, `approximate_spotted_by`) */
   spotted_by?: (number | null)[];
+  /** r4: the player's callout at this tick (the in-game `last_place_name`) */
+  place?: (string | null)[];
 };
 
 export type ReplayRoundInfo = {
@@ -259,22 +261,45 @@ export type ReplayKill = {
   assister: string | null;
   weapon: string | null;
   headshot: boolean;
+  wallbang: boolean;
+  through_smoke: boolean;
+  noscope: boolean;
+  attacker_blind: boolean;
   team_kill: boolean;
   x: number | null;
   y: number | null;
 };
 
-export type ReplaySmoke = { start: number; end: number; x: number; y: number; r: number };
-export type ReplayFire = { start: number; end: number; points: [number, number][] };
-export type ReplayPop = { tick: number; kind: "flash" | "he"; x: number; y: number };
-export type ReplayThrow = { kind: string; from: [number, number]; to: [number, number]; tick: number; approx: boolean };
 export type ReplayBlind = { tick: number; end: number; victim: string | null; thrower: string | null };
 
-/** §C zone overlay: callouts and which team held each one in every 5 s bucket. */
-export type ReplayZoneControl = {
-  bucket_s: number;
-  zones: { name: string; x: number; y: number }[];
-  buckets: { second: number; owners: Record<string, "a" | "b"> }[];
+/** One thrown grenade with its real flight path and lifetime (replay-standard §7.3). */
+export type ReplayUtility = {
+  id: number | null;
+  kind: "smoke" | "molotov" | "flash" | "he" | "decoy" | string;
+  thrower: string | null;
+  side: "a" | "b" | null;
+  /** when it left the hand and when it went off */
+  throw_tick: number;
+  detonate_tick: number;
+  /** the effect window (smoke = detonate..expire, molly = fire window, flash/he = 0 length) */
+  start: number;
+  end: number;
+  /** [tick, x, y, z] in world units; the last point is where it detonated / landed */
+  path: [number, number, number, number][];
+  approx: boolean;
+  x: number;
+  y: number;
+  /** smoke radius (world units) */
+  r?: number;
+  /** molotov / incendiary fire footprint (world units) */
+  points?: [number, number][];
+};
+
+export type ReplayBombEvent = {
+  tick: number;
+  type: "plant_start" | "defuse_start" | "defuse_abort" | string;
+  label: string | null;
+  has_kit: boolean | null;
 };
 
 export type ReplayResponse = {
@@ -286,12 +311,9 @@ export type ReplayResponse = {
   /** [tick, x, y, kind] with kind 0 dropped / 1 carried / 2 planted */
   bomb: number[][];
   kills: ReplayKill[];
-  smokes: ReplaySmoke[];
-  fires: ReplayFire[];
-  pops: ReplayPop[];
-  throws: ReplayThrow[];
+  utility: ReplayUtility[];
+  bomb_events: ReplayBombEvent[];
   blinds: ReplayBlind[];
-  zones: ReplayZoneControl | null;
 };
 
 /** One round a team-analysis item points at (the page opens the replay at `second`). */

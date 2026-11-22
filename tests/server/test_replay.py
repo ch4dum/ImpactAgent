@@ -115,49 +115,97 @@ def test_kills_use_labels_and_stay_inside_the_sampled_window():
     assert kill["time_s"] == round((1008 - 1200) / 64, 1)
 
 
-def test_smoke_fire_pop_throw_and_blind_layers():
+def test_utility_layer_uses_real_paths_lifetimes_and_fire_points():
+    """replay-standard §7.3: path + real start/end, smoke disc, molly footprint, burst, fallback."""
     detonations = pd.DataFrame([
         {"round_no": 2, "tick": 1300, "type": "smoke", "thrower_id": "111", "x": 10.0, "y": 20.0},
-        {"round_no": 2, "tick": 1400, "type": "flash", "thrower_id": "111", "x": 30.0, "y": 40.0},
         {"round_no": 2, "tick": 1500, "type": "molotov", "thrower_id": "222", "x": 50.0, "y": 60.0},
-        {"round_no": 2, "tick": 1600, "type": "he", "thrower_id": "222", "x": 70.0, "y": 80.0},
         {"round_no": 9, "tick": 1600, "type": "he", "thrower_id": "222", "x": 0.0, "y": 0.0},
     ])
     grenades = pd.DataFrame([
         {"round_no": 2, "throw_tick": 1250, "thrower_id": "111", "weapon": "smokegrenade",
          "type": "smoke"},
-        {"round_no": 2, "throw_tick": 1360, "thrower_id": "111", "weapon": "flashbang",
-         "type": "flash"},
         {"round_no": 2, "throw_tick": 1460, "thrower_id": "222", "weapon": "incgrenade",
          "type": "molotov"},
     ])
+    paths = pd.DataFrame([
+        {"round_no": 2, "tick": 1250, "entity_id": 7, "type": "smoke", "thrower_id": "111",
+         "x": 100.0, "y": 200.0, "z": 0.0},
+        {"round_no": 2, "tick": 1266, "entity_id": 7, "type": "smoke", "thrower_id": "111",
+         "x": 105.0, "y": 210.0, "z": 20.0},
+        {"round_no": 2, "tick": 1300, "entity_id": 7, "type": "smoke", "thrower_id": "111",
+         "x": 10.0, "y": 20.0, "z": 0.0},
+        {"round_no": 2, "tick": 1460, "entity_id": 8, "type": "molotov", "thrower_id": "222",
+         "x": 300.0, "y": 400.0, "z": 0.0},
+        {"round_no": 2, "tick": 1500, "entity_id": 8, "type": "molotov", "thrower_id": "222",
+         "x": 50.0, "y": 60.0, "z": 0.0},
+    ])
     smokes = pd.DataFrame([
-        {"round_no": 2, "detonate_tick": 1310, "expire_tick": 1500, "x": 10.0, "y": 20.0},
-        {"round_no": 2, "detonate_tick": 1600, "expire_tick": 1500, "x": 1.0, "y": 1.0},
+        {"round_no": 2, "entity_id": 7, "detonate_tick": 1300, "expire_tick": 1500,
+         "x": 10.0, "y": 20.0},
     ])
     damages = pd.DataFrame([
         {"round_no": 2, "tick": 1520, "weapon": "molotov", "victim_x": 51.0, "victim_y": 61.0},
         {"round_no": 2, "tick": 1560, "weapon": "molotov", "victim_x": 53.0, "victim_y": 63.0},
-        {"round_no": 2, "tick": 1580, "weapon": "ak47", "victim_x": 99.0, "victim_y": 99.0},
     ])
     blinds = pd.DataFrame([{"round_no": 2, "tick": 1405, "victim_id": "222", "thrower_id": "111",
                             "duration": 1.5}])
     payload = build(detonations=detonations, grenades=grenades, smokes=smokes, damages=damages,
-                    blinds=blinds)
-    assert payload["smokes"][0] == {"start": 1310, "end": 1500, "x": 10.0, "y": 20.0, "r": 144.0}
-    assert payload["smokes"][1]["end"] == payload["smokes"][1]["start"]   # never ends before start
-    assert [pop["kind"] for pop in payload["pops"]] == ["flash", "he"]
-    fire = payload["fires"][0]
-    assert fire["start"] == 1500 and fire["end"] == 1560
-    assert fire["points"] == [[51.0, 61.0], [53.0, 63.0]]                 # damage ticks only
-    thrown = {t["kind"]: t for t in payload["throws"]}
-    assert thrown["smoke"]["from"] == [50.0, 100.0]                        # P1 at tick 1250, * 0.5
-    assert thrown["smoke"]["to"] == [10.0, 20.0] and thrown["smoke"]["approx"] is True
-    assert thrown["smoke"]["tick"] == 1250
+                    grenade_paths=paths, blinds=blinds)
+    utility = {item["kind"]: item for item in payload["utility"]}
+    smoke = utility["smoke"]
+    assert smoke["side"] == "a" and smoke["thrower"] == "P1"
+    assert smoke["path"][0] == [1250, 100.0, 200.0, 0.0]    # real flight, world units
+    assert smoke["path"][1] == [1266, 105.0, 210.0, 20.0]
+    assert smoke["start"] == 1300 and smoke["end"] == 1500  # the stored smoke lifetime
+    assert smoke["r"] == 144.0                              # world units
+    molly = utility["molotov"]
+    assert molly["side"] == "b"
+    assert molly["points"] == [[51.0, 61.0], [53.0, 63.0]]  # real damage footprint
+    assert molly["start"] == 1500 and molly["end"] == 1560
     blind = payload["blinds"][0]
     assert blind["victim"] == "P2" and blind["thrower"] == "P1"
     assert blind["end"] == 1405 + int(1.5 * 64)
 
+
+def test_a_detonation_without_a_path_keeps_the_straight_fallback():
+    """Old bundles have no `grenade_paths`: the first replay's throw -> detonation line stays."""
+    detonations = pd.DataFrame([
+        {"round_no": 2, "tick": 1300, "type": "smoke", "thrower_id": "111", "x": 10.0, "y": 20.0},
+    ])
+    grenades = pd.DataFrame([
+        {"round_no": 2, "throw_tick": 1250, "thrower_id": "111", "weapon": "smokegrenade",
+         "type": "smoke"},
+    ])
+    payload = build(detonations=detonations, grenades=grenades)
+    assert len(payload["utility"]) == 1
+    item = payload["utility"][0]
+    assert item["approx"] is True and item["kind"] == "smoke"
+    assert item["throw_tick"] == 1250 and item["end"] == 1300
+
+
+def test_bomb_events_are_labels_only():
+    events = pd.DataFrame([
+        {"round_no": 2, "tick": 2000, "type": "plant_start", "steam_id": "111", "has_kit": None},
+        {"round_no": 2, "tick": 2100, "type": "defuse_start", "steam_id": "222", "has_kit": True},
+    ])
+    payload = build(bomb_events=events)
+    assert payload["bomb_events"] == [
+        {"tick": 2000, "type": "plant_start", "label": "P1", "has_kit": None},
+        {"tick": 2100, "type": "defuse_start", "label": "P2", "has_kit": True},
+    ]
+
+
+def test_kills_carry_the_deathnotice_flags():
+    kills = pd.DataFrame([{
+        "round_no": 2, "tick": 1008, "attacker_id": "111", "victim_id": "222",
+        "assister_id": None, "weapon": "ak47", "headshot": True, "wallbang": True,
+        "through_smoke": True, "noscope": False, "attacker_blind": True,
+        "post_match": False, "is_team_kill": False,
+    }])
+    kill = build(kills=kills)["kills"][0]
+    assert kill["headshot"] and kill["wallbang"] and kill["through_smoke"]
+    assert kill["attacker_blind"] and not kill["noscope"]
 
 def test_payload_has_no_steam_ids_and_carries_the_round_and_map():
     payload = build()
@@ -212,14 +260,17 @@ def test_replay_endpoint_serves_one_round(app_env, pg, bundle_dir):
             assert key in frame, key
             assert len(frame[key]) == len(ticks), key
         assert any(value for value in frame["money"] if value)
-        # §C zone overlay: callouts + 5 s control buckets for both teams
-        zones = body["zones"]
-        assert zones["bucket_s"] == 5.0
-        assert zones["zones"] and all({"name", "x", "y"} <= set(z) for z in zones["zones"])
-        assert zones["buckets"]
-        assert all(bucket["second"] % 5 == 0 for bucket in zones["buckets"])
-        assert all(owner in ("a", "b") for bucket in zones["buckets"]
-                   for owner in bucket["owners"].values())
+        # §7.5: the zone-control circles are gone from the replay
+        assert "zones" not in body
+        # §7.3 / §7.4: utility objects and the kill flags the feed needs
+        assert isinstance(body["utility"], list)
+        for item in body["utility"]:
+            assert {"kind", "side", "start", "end", "path", "x", "y"} <= set(item)
+            assert item["path"] and all(len(point) == 4 for point in item["path"])
+        assert isinstance(body["bomb_events"], list)
+        for kill in body["kills"]:
+            assert {"headshot", "wallbang", "through_smoke", "noscope",
+                    "attacker_blind"} <= set(kill)
     finally:
         pg.execute("delete from matches where match_id = %s", (match_id,))
 

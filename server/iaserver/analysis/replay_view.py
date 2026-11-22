@@ -26,6 +26,8 @@ import pandas as pd
 FLAG = {"ducking": 1, "scoped": 2, "defusing": 4, "blind": 8, "has_bomb": 16}
 SMOKE_RADIUS = 144.0            # game units, the radius the visibility model uses (impactagent)
 FIRE_MAX_S = 8.0                # a molotov burns at most this long; the damage ticks say where
+FIRE_BURN_S = 7.0               # CS2 molotov / incendiary burn time (no damage = empty area)
+FIRE_RADIUS = 150.0             # fallback flame radius when there is no damage evidence
 FIRE_NEAR_UNITS = 250.0         # damage inside this distance of a detonation belongs to that fire
 
 FIRE_WEAPONS = {"molotov", "incgrenade", "inferno", "molotovgrenade"}
@@ -87,7 +89,7 @@ def _frames(frame: pd.DataFrame, meta: dict, label_of: dict[str, str], players: 
     order = sorted(by_index)
     rank = {pi: i for i, pi in enumerate(order)}
     keys = ("x", "y", "z", "yaw", "pitch", "hp", "armor", "weapon", "money", "flash", "smoke",
-            "he", "molly", "spotted_by")
+            "he", "molly", "spotted_by", "place")
     columns = {key: [[] for _ in order] for key in keys}
     alive = [[] for _ in order]
     flags = [[] for _ in order]
@@ -128,6 +130,7 @@ def _frames(frame: pd.DataFrame, meta: dict, label_of: dict[str, str], players: 
                     columns[key][rank_i].append(int(row.get(key) or 0))
                 else:                    # an r2 replay: the column does not exist
                     columns[key][rank_i].append(None)
+            columns["place"][rank_i].append(str(row.get("place") or "") or None)
             alive[rank_i].append(int(row.get("alive") or 0))
             flags[rank_i].append(int(row.get("flags") or 0))
     team_of = {p["label"]: p["team"] for p in players if p.get("label")}
@@ -177,6 +180,10 @@ def _round_kills(kills: pd.DataFrame | None, label_of: dict[str, str], round_no:
             "assister": _label(label_of, row.get("assister_id")),
             "weapon": None if pd.isna(row.get("weapon")) else str(row.get("weapon")),
             "headshot": bool(row.get("headshot")),
+            "wallbang": bool(row.get("wallbang")),
+            "through_smoke": bool(row.get("through_smoke")),
+            "noscope": bool(row.get("noscope")),
+            "attacker_blind": bool(row.get("attacker_blind")),
             "team_kill": bool(row.get("is_team_kill")),
             "x": round(pos[0], 1) if pos else None,
             "y": round(pos[1], 1) if pos else None,
@@ -194,15 +201,132 @@ def _bomb_path(bomb: pd.DataFrame | None, round_no: int, scale: float) -> list[l
     return sorted(out, key=lambda r: r[0])
 
 
-def _smokes(smokes: pd.DataFrame | None, round_no: int) -> list[dict]:
-    out = []
+def _utility(paths: pd.DataFrame | None, smokes: pd.DataFrame | None,
+             detonations: pd.DataFrame | None, damages: pd.DataFrame | None,
+             grenades: pd.DataFrame | None, frames: dict, round_no: int,
+             label_of: dict[str, str], players: list[dict], scale: float,
+             tickrate: float) -> list[dict]:
+    """One object per thrown grenade (replay-standard §7.3).
+
+    The flight path is the real projectile track (8 Hz, `events/grenade_paths.parquet`), matched
+    to its detonation by entity id. A smoke keeps its stored lifetime; a molotov's fire is the
+    real damage footprint; flash / HE are a short burst. A bundle parsed before the path table
+    existed still gets the old straight throw -> detonation fallback (marked `approx`).
+    """
+    side_of = {p["label"]: p.get("team") for p in players if p.get("label")}
+    out: list[dict] = []
+    seen: set[int] = set()
+    track = [] if paths is None or not len(paths) else [
+        row for row in _rows(paths) if int(row.get("round_no") or 0) == round_no]
+    by_entity: dict[tuple[int, int], list[dict]] = {}
+    for row in track:
+        entity = int(row.get("entity_id") or 0)
+        segment = int(row.get("segment") or 0)
+        by_entity.setdefault((entity, segment), []).append(row)
+    # smoke lifetimes by entity id, so a smoke's disc lasts exactly as long as the game's
+    smoke_by_entity: dict[int, dict] = {}
     for row in _rows(smokes):
-        if int(row.get("round_no") or 0) != round_no:
+        if int(row.get("round_no") or 0) == round_no:
+            smoke_by_entity[int(row.get("entity_id") or 0)] = row
+    fires = _fires(detonations, damages, round_no, tickrate)
+    pops = _pops(detonations, round_no)
+    covered: set[int] = set()
+    for (entity, segment), rows in sorted(by_entity.items()):
+        rows.sort(key=lambda r: int(r["tick"]))
+        kind = str(rows[0].get("type") or "")
+        thrower = _label(label_of, rows[0].get("thrower_id"))
+        throw_tick = int(rows[0]["tick"])
+        detonate = int(rows[-1]["tick"])
+        # the same entity id can survive a flight (or be reused): the next event of this kind is
+        # the real end of the throw, never "the last row the parser returned"
+        if kind in ("smoke", "molotov", "flash", "he"):
+            later = [int(det["tick"]) for det in _rows(detonations)
+                     if int(det.get("round_no") or 0) == round_no
+                     and str(det.get("type")) == kind
+                     and throw_tick <= int(det["tick"]) <= throw_tick + tickrate * 6]
+            if later:
+                detonate = min(later)
+        path = [[int(r["tick"]), round(float(r["x"]), 1),
+                 round(float(r["y"]), 1), round(float(r.get("z") or 0), 1)]
+                for r in rows if int(r["tick"]) <= detonate]
+        if kind == "smoke":
+            smoke = smoke_by_entity.get(entity)
+            if smoke is not None:
+                detonate = int(smoke.get("detonate_tick") or detonate)
+                path = [point for point in path if point[0] <= detonate] or path
+        elif kind == "molotov":
+            fire = next((f for f in fires if abs(int(f["start"]) - detonate) <= tickrate * 2),
+                        None)
+            if fire is not None:
+                detonate = int(fire["start"])
+                path = [point for point in path if point[0] <= detonate] or path
+        # the projectile entity of a smoke lives on as the cloud: keep the flight only
+        if path and path[-1][0] < throw_tick:
+            path = [path[-1]]
+        start_tick = throw_tick
+        end_tick = detonate
+        item: dict = {"id": entity * 1000 + segment, "kind": kind, "thrower": thrower,
+                      "side": side_of.get(thrower or ""), "throw_tick": throw_tick,
+                      "detonate_tick": detonate, "start": end_tick, "end": end_tick,
+                      "path": path, "approx": False,
+                      "x": path[-1][1] if path else 0.0, "y": path[-1][2] if path else 0.0}
+        if kind == "smoke":
+            smoke = smoke_by_entity.get(entity)
+            if smoke is not None:
+                item["start"] = int(smoke.get("detonate_tick") or start_tick)
+                item["end"] = max(item["start"], int(smoke.get("expire_tick") or end_tick))
+                item["x"] = round(float(smoke["x"]), 1)
+                item["y"] = round(float(smoke["y"]), 1)
+            item["r"] = SMOKE_RADIUS
+        elif kind == "molotov":
+            fire = next((f for f in fires if abs(int(f["start"]) - end_tick) <= tickrate * 2),
+                        None)
+            item["start"], item["end"] = end_tick, end_tick + int(FIRE_BURN_S * tickrate)
+            if fire is not None and len(fire["points"]) > 1:
+                item["start"], item["end"] = int(fire["start"]), max(
+                    int(fire["start"]) + 1, int(fire["end"]))
+                item["points"] = [[round(x, 1), round(y, 1)] for x, y in fire["points"]]
+            else:
+                item["points"] = [[round(float(item["x"]), 1), round(float(item["y"]), 1)]]
+                item["r"] = FIRE_RADIUS
+                item["approx"] = True
+        covered.add(detonate if kind != "smoke" else int(item["start"]))
+        out.append(item)
+        seen.add(entity)
+    # detonations without a path (an old bundle, or a projectile the parser could not track):
+    # keep the layer with the straight throw -> detonation line the first replay drew
+    for throw in _throws(detonations, grenades, round_no, label_of, frames):
+        kind = throw["kind"]
+        start = int(throw["tick"])
+        end = next((int(det["tick"]) for det in _rows(detonations)
+                    if int(det.get("round_no") or 0) == round_no
+                    and str(det.get("type")) == kind and int(det["tick"]) >= start), start)
+        if any(abs(end - covered_tick) <= tickrate for covered_tick in covered):
             continue
-        start, end = int(row.get("detonate_tick") or 0), int(row.get("expire_tick") or 0)
-        out.append({"start": start, "end": max(end, start), "x": round(float(row["x"]), 1),
-                    "y": round(float(row["y"]), 1), "r": SMOKE_RADIUS})
-    return out
+        if any(item["kind"] == kind and int(item.get("throw_tick") or 0) >= start - tickrate * 6
+               for item in out):
+            continue
+        path = [[start, throw["from"][0], throw["from"][1], 0],
+                [end, throw["to"][0], throw["to"][1], 0]]
+        item = {"id": None, "kind": kind, "thrower": throw["thrower"],
+                "side": side_of.get(throw["thrower"] or ""), "throw_tick": start,
+                "detonate_tick": end, "start": end, "end": end,
+                "path": path, "approx": True, "x": throw["to"][0], "y": throw["to"][1]}
+        if kind == "smoke":
+            item["r"] = SMOKE_RADIUS
+            smoke = next((s for s in _rows(smokes)
+                          if int(s.get("round_no") or 0) == round_no
+                          and abs(int(s.get("detonate_tick") or 0) - end) <= tickrate), None)
+            if smoke is not None:
+                item["end"] = max(end, int(smoke.get("expire_tick") or end))
+        elif kind == "molotov":
+            fire = next((f for f in fires if abs(int(f["start"]) - end) <= tickrate * 1.5), None)
+            if fire is not None:
+                item["start"], item["end"] = int(fire["start"]), int(fire["end"])
+                item["points"] = [[round(x * scale, 1), round(y * scale, 1)]
+                                  for x, y in fire["points"]]
+        out.append(item)
+    return sorted(out, key=lambda item: (int(item["start"]), item["kind"]))
 
 
 def _fires(detonations: pd.DataFrame | None, damages: pd.DataFrame | None, round_no: int,
@@ -261,7 +385,7 @@ def _throws(detonations: pd.DataFrame | None, grenades: pd.DataFrame | None, rou
             continue
         out.append({"kind": str(det.get("type")), "from": [round(origin[0], 1), round(origin[1], 1)],
                     "to": [round(float(det["x"]), 1), round(float(det["y"]), 1)],
-                    "tick": int(throw["throw_tick"]), "approx": True})
+                    "tick": int(throw["throw_tick"]), "thrower": label, "approx": True})
     return out
 
 
@@ -278,12 +402,21 @@ def _blinds(blinds: pd.DataFrame | None, round_no: int, label_of: dict[str, str]
     return out
 
 
+def _bomb_events(events: pd.DataFrame | None, round_no: int, label_of: dict[str, str]) -> list[dict]:
+    return [{"tick": int(row["tick"]), "type": str(row.get("type") or ""),
+             "label": _label(label_of, row.get("steam_id")),
+             "has_kit": (None if row.get("has_kit") is None or pd.isna(row.get("has_kit"))
+                          else bool(row.get("has_kit")))}
+            for row in _rows(events) if int(row.get("round_no") or 0) == round_no]
+
+
 def build_round(*, round_meta: dict, replay_meta: dict, replay_round: pd.DataFrame,
                 players: list[dict], label_of: dict[str, str], tickrate: float,
                 bomb: pd.DataFrame | None = None, kills: pd.DataFrame | None = None,
                 smokes: pd.DataFrame | None = None, detonations: pd.DataFrame | None = None,
                 grenades: pd.DataFrame | None = None, damages: pd.DataFrame | None = None,
-                blinds: pd.DataFrame | None = None, plan: dict | None = None) -> dict:
+                blinds: pd.DataFrame | None = None, grenade_paths: pd.DataFrame | None = None,
+                bomb_events: pd.DataFrame | None = None, plan: dict | None = None) -> dict:
     """The `/matches/{id}/replay/{round_no}` body. `players`: label/name/team/redacted."""
     scale = float(replay_meta.get("scale_xyz") or 1.0)
     round_no = int(round_meta["round_no"])
@@ -299,10 +432,9 @@ def build_round(*, round_meta: dict, replay_meta: dict, replay_round: pd.DataFra
         "weapons": replay_meta.get("weapons") or [],
         "frames": frames,
         "bomb": _bomb_path(bomb, round_no, scale),
+        "bomb_events": _bomb_events(bomb_events, round_no, label_of),
         "kills": _round_kills(kills, label_of, round_no, frames, freeze_end, tickrate),
-        "smokes": _smokes(smokes, round_no),
-        "fires": _fires(detonations, damages, round_no, tickrate),
-        "pops": _pops(detonations, round_no),
-        "throws": _throws(detonations, grenades, round_no, label_of, frames),
+        "utility": _utility(grenade_paths, smokes, detonations, damages, grenades, frames,
+                            round_no, label_of, players, scale, tickrate),
         "blinds": _blinds(blinds, round_no, label_of, tickrate),
     }

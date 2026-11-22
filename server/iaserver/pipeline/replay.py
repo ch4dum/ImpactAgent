@@ -33,7 +33,7 @@ import numpy as np
 import pandas as pd
 from demoparser2 import DemoParser
 
-REPLAY_VERSION = "r3"
+REPLAY_VERSION = "r4"
 REPLAY_HZ = 8
 WINDOW_SECONDS = 5.0  # collect this much before freeze end and after round end
 
@@ -46,10 +46,10 @@ TICK_PROPS = [
     "is_alive", "ducking", "is_scoped", "is_defusing",
     # replay-standard §5: money, helmet, defuse kit, airborne, spotted (who sees whom), utility
     "balance", "has_helmet", "has_defuser", "is_airborne", "spotted", "approximate_spotted_by",
-    "inventory",
+    "inventory", "last_place_name",
 ]
 ROUND_COLUMNS = ["tick", "player", "x", "y", "z", "yaw", "pitch", "hp", "armor", "weapon",
-                 "alive", "flags", "money", "flash", "smoke", "he", "molly", "spotted_by"]
+                 "alive", "flags", "money", "flash", "smoke", "he", "molly", "spotted_by", "place"]
 BOMB_COLUMNS = ["round_no", "tick", "x", "y", "z", "carrier", "kind"]
 
 BOMB_DROPPED, BOMB_CARRIED, BOMB_PLANTED = 0, 1, 2
@@ -361,6 +361,7 @@ def build_replay(plain_dem: Path, p) -> Replay:
         "he": _quantize(utility["he"], 1.0, "int8", 0, 20, "he", clip=True),
         "molly": _quantize(utility["molly"], 1.0, "int8", 0, 20, "molly", clip=True),
         "spotted_by": _quantize(spotted_by, 1.0, "int16", 0, 32000, "spotted_by", clip=True),
+        "place": raw["last_place_name"].fillna("").astype(str),
     })
     rounds = {rn: frame[frame["round_no"] == rn].drop(columns="round_no")
               .astype(_ROUND_DTYPES).reset_index(drop=True)

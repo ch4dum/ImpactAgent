@@ -40,6 +40,20 @@ from impactagent.visibility.smoke import SMOKE_COLUMNS, pair_smokes
 
 POS_PROPS = ["team_num", "last_place_name", "X", "Y", "Z"]
 
+# Grenade entities that have a flight path (replay-standard §7.3). The projectile class names
+# come from `DemoParser.parse_grenades()`; the active smoke / decoy entities are not flights.
+GRENADE_PROJECTILES = {
+    "CSmokeGrenadeProjectile": "smoke",
+    "CMolotovProjectile": "molotov",
+    "CIncendiaryGrenadeProjectile": "molotov",
+    "CHEGrenadeProjectile": "he",
+    "CFlashbangProjectile": "flash",
+    "CDecoyProjectile": "decoy",
+}
+GRENADE_PATH_COLUMNS = ["round_no", "tick", "entity_id", "segment", "type", "thrower_id",
+                        "x", "y", "z"]
+BOMB_EVENT_COLUMNS = ["round_no", "tick", "type", "steam_id", "has_kit"]
+
 
 @dataclass
 class ParsedDemo:
@@ -61,6 +75,10 @@ class ParsedDemo:
     smokes: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=SMOKE_COLUMNS))
     engagements: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=ENGAGEMENT_COLUMNS))
     player_zones: pd.DataFrame = field(default_factory=pd.DataFrame)
+    grenade_paths: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(
+        columns=GRENADE_PATH_COLUMNS))
+    bomb_events: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(
+        columns=BOMB_EVENT_COLUMNS))
     visibility_backend: str = ""  # backend used for shots.enemy_spotted / engagements
     client_build: int | None = None  # csgo_v<build> from the header: picks the map mesh release
     warnings: list[str] = field(default_factory=list)
@@ -81,6 +99,8 @@ class ParsedDemo:
             "smokes": self.smokes,
             "engagements": self.engagements,
             "player_zones": self.player_zones,
+            "grenade_paths": self.grenade_paths,
+            "bomb_events": self.bomb_events,
         }
 
 
@@ -648,6 +668,67 @@ def _parse(dem_path: Path, path: Path, sha256: str, fast: bool = False) -> Parse
             victims = kills[["tick", "victim_id"]].rename(columns={"victim_id": "steam_id"}).drop_duplicates()
             death_inventory = inv.merge(victims, on=["tick", "steam_id"])[inv_cols]
 
+    # ---- grenade trajectories (real projectile positions; replay-standard §7.3)
+    # `parse_grenades` is per tick for every grenade entity. The replay only needs the flight
+    # path, so it is downsampled to the replay rate (8 Hz) and the first / last tick are kept.
+    grenade_paths = pd.DataFrame(columns=GRENADE_PATH_COLUMNS)
+    try:
+        raw_grenades = pd.DataFrame(parser.parse_grenades())
+    except Exception as exc:  # noqa: BLE001 - an old demo may not expose grenade entities
+        warnings.append(f"grenade paths unavailable: {type(exc).__name__}: {exc}")
+        raw_grenades = pd.DataFrame()
+    if not raw_grenades.empty and {"grenade_type", "grenade_entity_id", "x", "y", "z", "tick",
+                                   "steamid"} <= set(raw_grenades.columns):
+        raw_grenades = raw_grenades[
+            raw_grenades["grenade_type"].isin(GRENADE_PROJECTILES)
+            & raw_grenades["x"].notna() & raw_grenades["y"].notna()
+        ].copy()
+        if not raw_grenades.empty:
+            raw_grenades["type"] = raw_grenades["grenade_type"].map(GRENADE_PROJECTILES)
+            raw_grenades = raw_grenades.sort_values(["grenade_entity_id", "tick"])
+            # an entity id can be reused after a grenade is gone: a large tick gap starts a new
+            # flight, otherwise two throws would be drawn as one long path
+            gap = raw_grenades.groupby("grenade_entity_id")["tick"].diff()
+            new_flight = (gap.isna()) | (gap > tickrate * 4)
+            raw_grenades["segment"] = new_flight.cumsum().astype("int64")
+            step = max(1, int(round(tickrate / 8)))
+            group = raw_grenades.groupby(["grenade_entity_id", "segment"])["tick"]
+            first = group.transform("min")
+            last = group.transform("max")
+            keep = ((raw_grenades["tick"] - first) % step == 0) | (raw_grenades["tick"] == last)
+            raw_grenades = raw_grenades[keep]
+            raw_grenades = _assign_round(raw_grenades, rounds)
+            grenade_paths = pd.DataFrame({
+                "round_no": raw_grenades["round_no"],
+                "tick": raw_grenades["tick"].astype("int64"),
+                "entity_id": raw_grenades["grenade_entity_id"].astype("int64"),
+                "segment": raw_grenades["segment"].astype("int64"),
+                "type": raw_grenades["type"].astype("string"),
+                "thrower_id": _sid(raw_grenades["steamid"]),
+                "x": raw_grenades["x"].astype(float),
+                "y": raw_grenades["y"].astype(float),
+                "z": raw_grenades["z"].astype(float),
+            })[GRENADE_PATH_COLUMNS].reset_index(drop=True)
+
+    # ---- bomb interactions (plant / defuse start ticks; the HUD draws the progress ring)
+    bomb_events_frames = []
+    for ev, kind in [("bomb_beginplant", "plant_start"),
+                     ("bomb_begindefuse", "defuse_start"),
+                     ("bomb_abortdefuse", "defuse_abort")]:
+        e = _event(parser, ev)
+        if e.empty:
+            continue
+        e = _assign_round(e, rounds)
+        bomb_events_frames.append(pd.DataFrame({
+            "round_no": e["round_no"],
+            "tick": e["tick"],
+            "type": kind,
+            "steam_id": _sid(e["user_steamid"]) if "user_steamid" in e else None,
+            "has_kit": e.get("haskit"),
+        }))
+    bomb_events = (pd.concat(bomb_events_frames, ignore_index=True)
+                   if bomb_events_frames else pd.DataFrame(columns=BOMB_EVENT_COLUMNS))
+
     rounds = rounds.drop(columns=["next_start_tick"])
     grenades.attrs["detonations"] = detonations
     trade_windows, engagements, vis_backend, shots = _build_trade_and_aim(
@@ -673,6 +754,8 @@ def _parse(dem_path: Path, path: Path, sha256: str, fast: bool = False) -> Parse
         smokes=smokes,
         engagements=engagements,
         player_zones=player_zones,
+        grenade_paths=grenade_paths,
+        bomb_events=bomb_events,
         visibility_backend=vis_backend,
         client_build=client_build,
         warnings=warnings,
