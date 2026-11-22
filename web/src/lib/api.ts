@@ -29,6 +29,14 @@ const TTL_MS = 5 * 60_000;
 const MAX_ENTRIES = 80;
 const cache = new Map<string, { at: number; value: Promise<unknown> }>();
 
+/** Endpoints whose answer changes on its own (polling, quota, job progress) are never cached. */
+const NO_CACHE = ["/uploads", "/me/uploads", "/me/coach/usage", "/jobs"];
+
+function cacheablePath(path: string): boolean {
+  return !NO_CACHE.some((prefix) => path === prefix || path.startsWith(`${prefix}/`)
+    || path.startsWith(`${prefix}?`));
+}
+
 export function clearApiCache(): void {
   cache.clear();
 }
@@ -71,7 +79,8 @@ async function request<T>(path: string, init: RequestInit): Promise<T> {
  */
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
-  const cacheable = method === "GET" && init.signal === undefined && init.cache !== "reload";
+  const cacheable = method === "GET" && init.signal === undefined
+    && init.cache !== "reload" && cacheablePath(path);
   if (!cacheable) return request<T>(path, init);
 
   const hit = cache.get(path);

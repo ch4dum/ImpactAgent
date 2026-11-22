@@ -15,47 +15,6 @@ type Props = {
   onReplay: (roundNo: number, seconds?: number) => void;
 };
 
-/** "3 things that decided it" on the Overview: the strongest team items, each opens the replay. */
-export function TeamHighlights({ matchId, onReplay }: Omit<Props, "map">) {
-  const label = useTeamLabel();
-  const [data, setData] = useState<TeamResponse | null>(null);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    api<TeamResponse>(`/matches/${matchId}/team`)
-      .then((body) => {
-        if (!cancelled) setData(body);
-      })
-      .catch((exc: unknown) => {
-        if (cancelled) return;
-        setFailed(exc instanceof ApiError && exc.status === 404);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [matchId]);
-  if (failed) {
-    return (
-      <p className="border-t border-line py-5 text-body text-muted">
-        Team analysis needs the stored replay of this match.
-      </p>
-    );
-  }
-  if (!data) {
-    return <div className="h-40 animate-pulse bg-white/[0.03]" />;
-  }
-  return (
-    <div>
-      <ItemList items={data.items.slice(0, 3)} onReplay={onReplay} />
-      <p className="mt-2 text-caption text-dim">
-        {data.you ? "your team" : label(data.team)} · {data.sides.CT} CT / {data.sides.T} T rounds
-        {" · "}
-        {data.zone_losses.length} zone control losses
-      </p>
-    </div>
-  );
-}
-
 /** The Team tab: the match map with our deaths / their entries, the items and the zone table. */
 export function TeamView({ matchId, map, onReplay }: Props) {
   const label = useTeamLabel();

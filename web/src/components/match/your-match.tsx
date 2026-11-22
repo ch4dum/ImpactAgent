@@ -51,7 +51,7 @@ export function YourMatch({ matchId, player, players, isYou }: Props) {
   const identity = matchIdentity(player, players);
   const stats = topStats(player, players);
   const matches = profile?.totals.matches ?? 0;
-  const rows = cross ? comparisons(player, cross.metrics) : [];
+  const rows = cross ? comparisons(player, cross.metrics, matches) : [];
 
   return (
     <div>

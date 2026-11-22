@@ -47,14 +47,15 @@ function Gauge({ label, value, reference, unit = "pp / round" }: {
   const needlePoint = needle === null ? null : point(needle, 38);
   const tickPoint = tick === null ? null : point(tick, 46);
   const label2 = value === null ? "no rounds" : reference === null ? "no reference"
-    : value >= reference * 1.05 ? "OVERPERFORMING"
-      : value <= reference * 0.95 ? "UNDERPERFORMING" : "ON PAR";
+    : value - reference > 0.02 ? "OVERPERFORMING"
+      : reference - value > 0.02 ? "UNDERPERFORMING" : "ON PAR";
   const tone = value === null ? "text-dim"
-    : value >= (reference ?? 0) ? "text-good" : "text-bad";
+    : value - (reference ?? 0) > 0.02 ? "text-good"
+      : (reference ?? 0) - value > 0.02 ? "text-bad" : "text-muted";
   return (
     <div>
       <p className="text-caption text-dim">{label}</p>
-      <svg viewBox="0 0 120 66" className="mt-1 w-[120px]" role="img"
+      <svg viewBox="0 0 120 66" className="mt-1 w-full max-w-[120px]" role="img"
         aria-label={`${label}: ${value === null ? "no value" : pp(value)} ${unit}`}>
         <path d="M 12 58 A 48 48 0 0 1 108 58" fill="none" stroke="rgba(243,239,230,0.14)"
           strokeWidth="5" />

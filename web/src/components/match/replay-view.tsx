@@ -153,10 +153,14 @@ export function ReplayView({ matchId, rounds, yourTeam, tickrate, onAsk }: Props
   const goRound = useCallback((next: number) => {
     const low = rounds[0]?.round_no ?? 1;
     const high = rounds[rounds.length - 1]?.round_no ?? low;
-    setData(null);
+    const clamped = Math.min(high, Math.max(low, next));
     setTimeParam(null);
-    setRoundParam(String(Math.min(high, Math.max(low, next))));
-  }, [rounds, setRoundParam, setTimeParam]);
+    // re-selecting the round already on screen must not clear the payload: the fetch effect only
+    // depends on roundNo, so clearing it would leave the skeleton forever (review R214)
+    if (clamped === roundNo) return;
+    setData(null);
+    setRoundParam(String(clamped));
+  }, [rounds, roundNo, setRoundParam, setTimeParam]);
 
   if (error) {
     return <div className="border border-line bg-raise/40 px-5 py-8 text-body text-muted">{error}</div>;
@@ -312,6 +316,23 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, wp, onTim
   const [size, setSize] = useState(640);
   const boxRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  // zoom with the wheel without scrolling the page: React's onWheel is passive in Chrome, so the
+  // listener has to be attached natively with { passive: false } (review R217)
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      setZoom((current) => {
+        const next = Math.max(1, Math.min(4, current * (event.deltaY < 0 ? 1.15 : 0.87)));
+        if (next === 1) setPan({ x: 0, y: 0 });
+        return next;
+      });
+    };
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", onWheel);
+  }, []);
   const image = useRef<HTMLImageElement | null>(null);
   const icons = useRef(new Map<string, HTMLImageElement>());
   const drawRef = useRef<() => void>(() => {});
@@ -319,6 +340,7 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, wp, onTim
   const tickRef = useRef(tick);
   const mono = useRef("ui-monospace, monospace");
   const drag = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
+  const dragged = useRef(0);
   const teamLabel = useTeamLabel();
 
   useEffect(() => {
@@ -421,7 +443,10 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, wp, onTim
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
-      if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
+      // never steal a key from a form field, a button/link (Space activates it) or a modifier
+      // shortcut of the browser (review R215)
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (target && (target.closest("input, textarea, select, button, a, [contenteditable=true]"))) return;
       switch (event.code) {
         case "Space":
           event.preventDefault();
@@ -476,15 +501,28 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, wp, onTim
     return () => window.removeEventListener("keydown", onKey);
   }, [copySetpos, data, onRound, seek, tickrate]);
 
-  // level split: the median Z of the round separates the two floors
+  // level split: two Z clusters (1D k-means) separate the two floors. A median would put players
+  // on ramps / stairs on the wrong side (review R218); when the clusters are closer than 120
+  // units there is no real second floor and the toggle does nothing.
   const levelSplit = useMemo(() => {
     const values: number[] = [];
     for (const player of data.frames.players) {
       for (const value of player.z ?? []) if (typeof value === "number") values.push(value);
     }
-    if (!values.length) return null;
-    values.sort((a, b) => a - b);
-    return values[Math.floor(values.length / 2)];
+    if (values.length < 2) return null;
+    let low = Math.min(...values);
+    let high = Math.max(...values);
+    for (let step = 0; step < 20; step += 1) {
+      const lowGroup = values.filter((value) => Math.abs(value - low) <= Math.abs(value - high));
+      const highGroup = values.filter((value) => Math.abs(value - low) > Math.abs(value - high));
+      if (!lowGroup.length || !highGroup.length) break;
+      const lowMean = lowGroup.reduce((sum, value) => sum + value, 0) / lowGroup.length;
+      const highMean = highGroup.reduce((sum, value) => sum + value, 0) / highGroup.length;
+      if (Math.abs(lowMean - low) < 0.5 && Math.abs(highMean - high) < 0.5) break;
+      low = lowMean;
+      high = highMean;
+    }
+    return high - low >= 120 ? (low + high) / 2 : null;
   }, [data.frames]);
 
   // ---------------------------------------------------------------- drawing
@@ -801,15 +839,19 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, wp, onTim
   };
   const markerPercent = (marker: number) => (to > from ? ((marker - from) / (to - from)) * 100 : 0);
   const scores: { a: number; b: number } = rounds.reduce((total, item) => {
-    if (item.round_no > round.round_no || !item.winner_team) return total;
+    const decided = item.round_no < round.round_no
+      || (item.round_no === round.round_no && tick >= (round.end_tick ?? to));
+    if (!decided || !item.winner_team) return total;
     return { ...total, [item.winner_team]: total[item.winner_team] + 1 };
   }, { a: 0, b: 0 });
-  // round clock: the time left in the round, or the C4 countdown once it is planted
+  // round clock: the time left in a 1:55 competitive round, or the C4 countdown once planted
   const roundEnd = round.end_tick ?? to;
+  const roundLength = Math.round(115 * tickrate);
   const planted = round.plant_tick !== null && tick >= round.plant_tick;
   const clockSeconds = planted
-    ? Math.max(0, ((round.plant_tick ?? 0) + 40 * tickrate - tick) / tickrate)
-    : Math.max(0, (roundEnd - tick) / tickrate);
+    ? Math.max(0, Math.min(roundEnd, (round.plant_tick ?? 0) + 40 * tickrate) - tick) / tickrate
+    : Math.max(0, Math.min(roundEnd, (round.freeze_end_tick ?? from) + roundLength) - tick)
+      / tickrate;
   const ctTeam: "a" | "b" = round.ct_team === "a" ? "a" : "b";
   const tTeam: "a" | "b" = ctTeam === "a" ? "b" : "a";
   // the WP of the team on T at this moment: the wp payload stores P(T wins)
@@ -844,14 +886,15 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, wp, onTim
                 const hit = hits.current.find((row) => Math.hypot(row.x - x, row.y - y) < 14);
                 setHover(hit ? { label: hit.label, x: event.clientX - rect.left, y: event.clientY - rect.top } : null);
                 if (drag.current) {
-                  setPan({
-                    x: drag.current.panX + (event.clientX - drag.current.x),
-                    y: drag.current.panY + (event.clientY - drag.current.y),
-                  });
+                  const dx = event.clientX - drag.current.x;
+                  const dy = event.clientY - drag.current.y;
+                  dragged.current = Math.max(dragged.current, Math.hypot(dx, dy));
+                  setPan({ x: drag.current.panX + dx, y: drag.current.panY + dy });
                 }
               }}
               onMouseDown={(event) => {
                 drag.current = { x: event.clientX, y: event.clientY, panX: pan.x, panY: pan.y };
+                dragged.current = 0;
               }}
               onMouseUp={() => {
                 drag.current = null;
@@ -861,19 +904,18 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, wp, onTim
                 setHover(null);
               }}
               onClick={(event) => {
-                if (Math.abs(pan.x) + Math.abs(pan.y) > 2) return;
+                // a click that moved the map is a pan, not a selection; after a pan a fresh click
+                // must still select a player (review R216)
+                if (dragged.current > 3) {
+                  dragged.current = 0;
+                  return;
+                }
                 const rect = event.currentTarget.getBoundingClientRect();
                 const scale = rect.width > 0 ? size / rect.width : 1;
                 const x = (event.clientX - rect.left) * scale;
                 const y = (event.clientY - rect.top) * scale;
                 const hit = hits.current.find((row) => Math.hypot(row.x - x, row.y - y) < 14);
                 setFollow(hit ? (follow === hit.label ? null : hit.label) : null);
-              }}
-              onWheel={(event) => {
-                event.preventDefault();
-                const next = Math.max(1, Math.min(4, zoom * (event.deltaY < 0 ? 1.15 : 0.87)));
-                setZoom(next);
-                if (next === 1) setPan({ x: 0, y: 0 });
               }} />
 
             {/* round clock, top-centre over the map */}
@@ -958,8 +1000,8 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, wp, onTim
                 aria-label="Round timeline"
                 className="absolute inset-x-0 top-0 h-8 w-full cursor-pointer appearance-none bg-transparent" />
             </div>
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button type="button" className="btn-line !px-2 !py-1 text-caption"
                   onClick={() => onRound(round.round_no - 1)} disabled={round.round_no <= firstRound}
                   aria-label="Previous round">
@@ -985,7 +1027,7 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, wp, onTim
                   ))}
                 </div>
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <span className="num text-micro text-dim">{clock(seconds)} / {clock(secondsAt(round, to, tickrate))}</span>
                 {LEVEL_MAPS.has(data.map?.map ?? "") ? (
                   <button type="button" onClick={() => setLevel((value) => (value === "upper" ? "lower" : value === "lower" ? "all" : "upper"))}
@@ -1060,7 +1102,9 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, wp, onTim
           zoom · wheel zoom, drag pan, click a player to follow
         </p>
         <p>
-          {round.winner_side ? `${round.winner_side} won` : "round"}
+          {tick >= (round.end_tick ?? to) && round.winner_side
+            ? `${round.winner_side} won`
+            : `round ${round.round_no}`}
           {round.plant_site ? ` · site ${round.plant_site}` : ""}
           {" · "}WP {wpFor(tTeam) === null ? "–" : `${wpFor(tTeam)}%`} for{" "}
           {yourTeam === tTeam ? "your team" : "the T side"}

@@ -134,6 +134,8 @@ export type Kill = {
   assister_id: string | null;
   weapon: string | null;
   headshot?: boolean;
+  /** A kill after the match was decided: not part of a round on the page. */
+  post_match?: boolean;
   attacker_place?: string | null;
   victim_place?: string | null;
   [key: string]: unknown;

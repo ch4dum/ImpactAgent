@@ -825,7 +825,7 @@
   scopes: [all]
   coach_hint: 0-100 utility score for this match; it rises with grenades that hit and blind enemies and falls with utility wasted on death.
   ref: docs/design/ratings.md
-  note: our own composite metric (not a Leetify formula); the profile shows the mean of the per-match values, the score is not a ratio
+  note: our own composite metric (not a Leetify formula); the profile shows the mean of the per-match values, the score is not a ratio. A player who never died has no "unused utility on death" average, so that component drops out instead of scoring 0 (review R191).
   status: custom
 
 - id: positioning_score

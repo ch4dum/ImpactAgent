@@ -175,7 +175,7 @@ export function ProfileView({ steamId }: Props) {
         <section className="mt-stack border-t border-line pt-4" aria-label="Ratings">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h2 className="text-caption text-dim">
-              Ratings · mean of {countLabel(metrics.matches, "match", "matches")}
+              Ratings · last {countLabel(metrics.matches, "match", "matches")}
             </h2>
             <p className="text-micro text-dim">0–100 · ± points per round · our own formulas</p>
           </div>

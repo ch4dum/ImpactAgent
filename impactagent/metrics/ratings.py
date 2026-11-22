@@ -90,17 +90,27 @@ def _ratio(row: dict, numerator: str, denominator: str) -> float | None:
 def utility_score(row: dict) -> float | None:
     if (_num(row.get("rounds")) or 0) < MIN_ROUNDS:
         return None
+    # "unused utility on death" is NaN when the player never died: that is not "wasted $500 on
+    # every death", it is a component without a denominator, so it drops out (review R191).
+    row = dict(row)
+    if _num(row.get("unused_utility_on_death_avg")) is None:
+        row.pop("unused_utility_on_death_avg", None)
     return composite(row, UTILITY_COMPONENTS, missing_zero=True)
 
 
 def positioning_row(row: dict) -> dict:
-    """The two trade ratios the positioning score needs (they are not registry metrics on their
-    own: a percentage of opportunities is a score input, the counts stay in the registry)."""
-    return {
-        **row,
-        "trade_success_pct": _ratio(row, "trade_kills_succeed", "trade_kill_opportunities"),
-        "traded_death_pct": _ratio(row, "traded_deaths_succeed", "traded_death_opportunities"),
-    }
+    """The two trade ratios the positioning score needs.
+
+    A ratio is only a component when its source columns are there: counts of 0 still mean "no
+    opportunity" (0 points), but a row from an old bundle without the counts is missing data and
+    must stay missing (review R188).
+    """
+    out = dict(row)
+    if "trade_kills_succeed" in row and "trade_kill_opportunities" in row:
+        out["trade_success_pct"] = _ratio(row, "trade_kills_succeed", "trade_kill_opportunities")
+    if "traded_deaths_succeed" in row and "traded_death_opportunities" in row:
+        out["traded_death_pct"] = _ratio(row, "traded_deaths_succeed", "traded_death_opportunities")
+    return out
 
 
 def positioning_score(row: dict) -> float | None:
@@ -135,24 +145,29 @@ def clutch_rating(clutches: pd.DataFrame, rounds_by_player: dict[str, int]) -> p
 def opening_rating(row: dict) -> float | None:
     """± per round: an opening kill +1, an opening death −1, a traded opening death −0.5.
 
-    A stored match may carry the percentages instead of the counts (`opening_success_pct`,
-    `opening_traded_pct` are registry metrics, `opening_wins` is not): the counts are recovered
-    from them, so the same value comes back for an old row (see `backfill`).
+    A missing column is missing data (None), never "lost every duel" (review R189): the counts
+    come from the pipeline's own columns, and a stored match can be reconstructed from the
+    percentage *with its denominator* (`backfill` passes the matching attempts/losses).
     """
     rounds = _num(row.get("rounds")) or 0
     attempts = _num(row.get("opening_attempts"))
-    if attempts is None and rounds:
-        # the registry stores the attempt percentage, not always the count
-        attempts = (_num(row.get("opening_attempt_pct")) or 0.0) * rounds
-    wins = _num(row.get("opening_wins"))
-    if rounds < 1 or attempts is None:
+    if attempts is None:
         return None
+    wins = _num(row.get("opening_wins"))
     if wins is None:
-        wins = attempts * (_num(row.get("opening_success_pct")) or 0.0)
+        success = _num(row.get("opening_success_pct"))
+        if success is None:
+            return None
+        wins = attempts * success
+    if rounds < 1:
+        return None
     losses = max(0.0, attempts - wins)
     traded = _num(row.get("opening_deaths_traded"))
     if traded is None:
-        traded = losses * (_num(row.get("opening_traded_pct")) or 0.0)
+        traded_pct = _num(row.get("opening_traded_pct"))
+        if traded_pct is None:
+            return None
+        traded = losses * traded_pct
     traded = min(losses, max(0.0, traded))
     untraded = max(0.0, losses - traded)
     return round((wins - untraded * 1.0 - traded * 0.5) / rounds, 2)
@@ -181,16 +196,33 @@ def backfill(matches_jsonb: dict, rounds: int | None = None) -> dict[str, float 
     The metric jsonb of an old match has every input of Utility / Positioning / Opening Duels, so
     those three are computed on the way out with the same functions the pipeline uses — the
     Matches table and the profile card never show "–" just because the row predates the metric.
-    `rounds` is the match's round count when the jsonb has no `rounds` key (it is a match-level
-    value, not a registry metric). Clutching needs the per-clutch `vs_n` (only the `clutches`
+    `rounds` is the player's rounds played (the rating's divisor); the opening counts are rebuilt
+    from the metric's **own denominator**, not from it, because `opening_attempt_pct` divides by
+    the match's rounds (review R190). Clutching needs the per-clutch `vs_n` (only the `clutches`
     table has it), so it is not guessed: it comes back from a recompute of that match.
     """
     values: dict[str, float | None] = {}
+    dens: dict[str, float] = {}
     for metric_id, triple in (matches_jsonb or {}).items():
         value = triple[0] if isinstance(triple, (list, tuple)) and triple else triple
         values[metric_id] = float(value) if isinstance(value, (int, float)) else None
+        if isinstance(triple, (list, tuple)) and len(triple) == 3 and isinstance(triple[2], (int, float)):
+            dens[metric_id] = float(triple[2])
     if values.get("rounds") is None and rounds:
         values["rounds"] = float(rounds)
+    # rebuild the opening counts from their percentages and the stored denominators
+    if values.get("opening_attempts") is None:
+        value, den = values.get("opening_attempt_pct"), dens.get("opening_attempt_pct")
+        if value is not None and den:
+            values["opening_attempts"] = value * den
+    if values.get("opening_wins") is None:
+        value, den = values.get("opening_success_pct"), dens.get("opening_success_pct")
+        if value is not None and den:
+            values["opening_wins"] = value * den
+    if values.get("opening_deaths_traded") is None:
+        value, den = values.get("opening_traded_pct"), dens.get("opening_traded_pct")
+        if value is not None and den:
+            values["opening_deaths_traded"] = value * den
     out: dict[str, float | None] = {}
     if values.get("utility_score") is None:
         out["utility_score"] = utility_score(values)

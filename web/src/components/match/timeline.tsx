@@ -48,7 +48,7 @@ export function Timeline({ rounds, kills, players, tickrate, onReplay }: Props) 
       <div className="mt-3 flex gap-2 overflow-x-auto pb-2" aria-label="Rounds and their kills">
         {rounds.map((round, index) => {
           const roundKills = kills
-            .filter((kill) => Number(kill.round_no) === round.round_no)
+            .filter((kill) => Number(kill.round_no) === round.round_no && !kill.post_match)
             .sort((a, b) => a.tick - b.tick);
           const color = sideColor(round.winner_side);
           return (

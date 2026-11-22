@@ -40,7 +40,7 @@ export const MATCH_COLUMNS: Column[] = [
   { id: "map", label: "Map", title: "Map", higher: true, value: (m) => m.map },
   { id: "date", label: "Date", title: "Date played", higher: true,
     value: (m) => new Date(m.played_at).getTime() },
-  { id: "score", label: "Score", title: "Your score first", higher: true, value: scoreOf },
+  { id: "score", label: "Score", title: "Score, team a : team b", higher: true, value: scoreOf },
   { id: "rating", label: "Rating", title: "Rating 1.0", higher: true,
     value: (m) => m.rating ?? null },
   { id: "kills", label: "K", title: "Kills", higher: true, value: (m) => m.kills },

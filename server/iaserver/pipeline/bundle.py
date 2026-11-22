@@ -121,7 +121,8 @@ def write_bundle(b: MatchBundle, out_dir: str | Path) -> dict:
     # the API reads one small table instead of rebuilding MatchData per request (ก้อน 0).
     t0 = time.perf_counter()
     layers["analysis"] = write_analysis(
-        out, build_analysis(manifest, b.events, b.derived, _replay_payload(b.replay)))
+        out, build_analysis(manifest, b.events, b.derived, _replay_payload(b.replay)),
+        b.pipeline_version)
     manifest["analysis_version"] = ANALYSIS_VERSION
     manifest["timings_s"]["analysis"] = round(time.perf_counter() - t0, 3)
     _write_json(out / "manifest.json", manifest)
@@ -203,7 +204,7 @@ def recompute(bundle_dir: str | Path) -> dict:
     except Exception:  # noqa: BLE001 - a bundle without a replay still gets the findings
         replay = None
     m["layers"]["analysis"] = write_analysis(
-        d, build_analysis(m, parsed_tables(p), derived, replay))
+        d, build_analysis(m, parsed_tables(p), derived, replay), pv)
     m["analysis_version"] = ANALYSIS_VERSION
     m["pipeline_version"] = pv
     m["versions"] = comps

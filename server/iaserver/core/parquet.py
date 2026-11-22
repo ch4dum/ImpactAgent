@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 from collections import OrderedDict
 
 import duckdb
@@ -29,7 +30,7 @@ SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 # backend.md §3: events/ + snapshot/ are p{N}, replay is r{N}, derived is a pipeline_version.
 PIPELINE_VERSION = r"p\d+-m[0-9a-f]{8}-wp\d+-c[0-9a-f]{8}-is\d+"
 LAYER_RE = re.compile(
-    rf"^(?:(?:events|snapshot)/p\d+|replay/r\d+|analysis/a\d+|derived/{PIPELINE_VERSION})$")
+    rf"^(?:(?:events|snapshot)/p\d+|replay/r\d+|analysis/a\d+-[0-9a-z-]+|derived/{PIPELINE_VERSION})$")
 REPLAY_PREFIX_RE = re.compile(r"^replay/r\d+$")
 REPLAY_ROUND_RE = re.compile(r"round_(\d+)\.parquet$")
 # Table names a bundle can contain (backend.md §3, §2.2). Anything else is rejected.
@@ -54,13 +55,14 @@ def _lit(value: str) -> str:
 
 class ParquetReader:
     def __init__(self, store: R2Store, settings: Settings | None = None,
-                 cache_size: int = CACHE_MAX):
+                 cache_size: int = CACHE_MAX, cache_ttl_s: float = 60.0):
         self.store = store
         self.settings = settings or get_settings()
         self.cache_size = cache_size
+        self.cache_ttl_s = cache_ttl_s
         self._con: duckdb.DuckDBPyConnection | None = None
         self._lock = threading.Lock()
-        self._cache: OrderedDict[tuple, pd.DataFrame] = OrderedDict()
+        self._cache: OrderedDict[tuple, tuple[float, object]] = OrderedDict()
 
     # ------------------------------------------------------------------ connection
     def _connect(self) -> duckdb.DuckDBPyConnection:
@@ -104,20 +106,29 @@ class ParquetReader:
 
     # ------------------------------------------------------------------ reads
     def read(self, dem_sha256: str, prefix: str, table: str) -> pd.DataFrame:
-        """The whole table as a DataFrame; cached (bounded LRU, copies on the way out)."""
+        """The whole table as a DataFrame; cached (bounded LRU, copies on the way out).
+
+        Entries expire after `cache_ttl_s`: a recompute rewrites the same `analysis/a1-<pv>` prefix
+        when only metric *code* changed, and a permanent cache would keep serving the old rows
+        (review R203).
+        """
         url = self.url(dem_sha256, prefix, table)
         cache_key = (dem_sha256, prefix, table)
+        now = time.monotonic()
         with self._lock:
-            if cache_key in self._cache:
+            hit = self._cache.get(cache_key)
+            if hit is not None and now - hit[0] <= self.cache_ttl_s:
                 self._cache.move_to_end(cache_key)
-                return self._cache[cache_key].copy()
+                return hit[1].copy()
+            if hit is not None:
+                self._cache.pop(cache_key, None)
         try:
             df = self._cursor().execute(
                 f"select * from read_parquet({_lit(url)})").fetch_df()
         except duckdb.Error as exc:
             raise ParquetError(f"read {url}: {exc}") from exc
         with self._lock:
-            self._cache[cache_key] = df
+            self._cache[cache_key] = (now, df)
             self._cache.move_to_end(cache_key)
             while len(self._cache) > self.cache_size:
                 self._cache.popitem(last=False)
@@ -144,10 +155,13 @@ class ParquetReader:
         if not REPLAY_PREFIX_RE.match(str(prefix)):
             raise ValueError(f"not a replay prefix: {prefix!r}")
         cache_key = (dem_sha256, prefix, "replay")
+        now = time.monotonic()
         with self._lock:
-            if cache_key in self._cache:
+            hit = self._cache.get(cache_key)
+            if hit is not None and now - hit[0] <= self.cache_ttl_s:
                 self._cache.move_to_end(cache_key)
-                return self._cache[cache_key]
+                return hit[1]
+            self._cache.pop(cache_key, None)
         key = f"{self.store.bundle_prefix(dem_sha256)}/{prefix}"
         try:
             meta = json.loads(self.store.get_bytes(f"{key}/meta.json").decode("utf-8"))
@@ -173,7 +187,7 @@ class ParquetReader:
                 bomb = None
         result = {"meta": meta, "rounds": rounds, "bomb": bomb}
         with self._lock:
-            self._cache[cache_key] = result
+            self._cache[cache_key] = (now, result)
             self._cache.move_to_end(cache_key)
             while len(self._cache) > self.cache_size:
                 self._cache.popitem(last=False)

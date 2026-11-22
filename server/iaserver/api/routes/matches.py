@@ -144,8 +144,15 @@ def _artifacts(db: psycopg.Connection, match: dict) -> dict[str, dict]:
             analysis.append(row)
     if replay:
         chosen["replay"] = max(replay, key=lambda e: str(e.get("created_at")))
-    if analysis:
-        chosen["analysis"] = max(analysis, key=lambda e: (str(e["version"]), str(e.get("created_at"))))
+    # analysis is versioned with the derived pipeline version: only the layer built for this
+    # match's version may be served (a rollback falls back to computing on request, R202)
+    from iaserver.pipeline.analysis import ANALYSIS_VERSION
+
+    wanted = f"{ANALYSIS_VERSION}-{match.get('pipeline_version')}"
+    for row in analysis:
+        if str(row.get("version")) == wanted:
+            chosen["analysis"] = row
+            break
     return chosen
 
 
@@ -155,7 +162,7 @@ def _match_payload(db: psycopg.Connection, match: dict, *,
     players = db.execute(
         """select steam_id, name, team, rounds_played, kills, deaths, assists, adr, kast_pct,
                   hs_pct, impact, metrics, redacted
-             from match_players where match_id = %s order by kills desc nulls last""",
+             from match_players where match_id = %s order by kills desc nulls last, steam_id""",
         (match["match_id"],)).fetchall()
     # P1..P10, the same labels the coach, export and findings use (team a first, kills desc)
     from iaserver.coach.data import MatchData
@@ -188,7 +195,9 @@ def _display_names(rows: list[dict]) -> dict[str, str]:
     from iaserver.coach.data import MatchData
 
     label_of = MatchData.label_map(rows)
-    by_kills = sorted(range(len(rows)), key=lambda i: -(rows[i].get("kills") or 0))
+    by_kills = sorted(range(len(rows)),
+                      key=lambda i: (-(rows[i].get("kills") or 0),
+                                     str(rows[i].get("steam_id") or "")))
     anon = {i: f"Player {rank + 1}" for rank, i in enumerate(by_kills)}
     out: dict[str, str] = {}
     for i, row in enumerate(rows):
@@ -350,7 +359,7 @@ def get_replay_round(match_id: str, round_no: int, db=Depends(get_db),
 
     rows = [dict(p) for p in db.execute(
         """select steam_id, name, team, kills, redacted from match_players
-            where match_id = %s order by kills desc nulls last""",
+            where match_id = %s order by kills desc nulls last, steam_id""",
         (match["match_id"],)).fetchall()]
     label_of = label_map(rows, _pseudonyms(db, rows))
     players = []
@@ -406,12 +415,12 @@ def get_team(match_id: str, team: str | None = Query(default=None, pattern="^[ab
     match = _match_or_404(db, parse_uuid(match_id, "match_id"))
     rows = [dict(p) for p in db.execute(
         """select steam_id, name, team, kills, redacted from match_players
-            where match_id = %s order by kills desc nulls last""",
+            where match_id = %s order by kills desc nulls last, steam_id""",
         (match["match_id"],)).fetchall()]
     chosen = team or _team_for(db, match, rows, user)
     your_team = _player_team(db, match, user)
     names = _display_names(rows)
-    stored = team_payload(_analysis_tables(db, match, reader), chosen)
+    stored = team_payload(_analysis_tables(db, match, reader, only=("teams",)), chosen)
     if stored:
         result = _fill_team_names(stored, names)
         result["you"] = bool(your_team and your_team == chosen)
@@ -498,11 +507,11 @@ def get_findings(match_id: str, db=Depends(get_db),
     match = _match_or_404(db, parse_uuid(match_id, "match_id"))
     rows = [dict(p) for p in db.execute(
         """select steam_id, name, team, kills, redacted from match_players
-            where match_id = %s order by kills desc nulls last""",
+            where match_id = %s order by kills desc nulls last, steam_id""",
         (match["match_id"],)).fetchall()]
     label_of = MatchData.label_map(rows)
     you = label_of.get(str(user.get("steam_id"))) if user and user.get("steam_id") else None
-    stored = findings_payload(_analysis_tables(db, match, reader))
+    stored = findings_payload(_analysis_tables(db, match, reader, only=("findings",)))
     if stored is not None:
         names = _display_names(rows)
         by_label = {label_of.get(str(r.get("steam_id"))): r for r in rows}
@@ -541,7 +550,7 @@ def get_head_to_head(match_id: str, db=Depends(get_db),
     match = _match_or_404(db, parse_uuid(match_id, "match_id"))
     rows = [dict(p) for p in db.execute(
         """select steam_id, name, team, kills, redacted from match_players
-            where match_id = %s order by kills desc nulls last""",
+            where match_id = %s order by kills desc nulls last, steam_id""",
         (match["match_id"],)).fetchall()]
     label_of = label_map(rows, _pseudonyms(db, rows))
     names = _display_names(rows)
@@ -573,7 +582,7 @@ def get_activity(match_id: str, db=Depends(get_db)) -> dict:
     match = _match_or_404(db, parse_uuid(match_id, "match_id"))
     rows = [dict(p) for p in db.execute(
         """select steam_id, name, team, kills, redacted from match_players
-            where match_id = %s order by kills desc nulls last""",
+            where match_id = %s order by kills desc nulls last, steam_id""",
         (match["match_id"],)).fetchall()]
     label_of = MatchData.label_map(rows)
     names = _display_names(rows)
@@ -628,12 +637,14 @@ def get_zones(match_id: str, db=Depends(get_db),
     match = _match_or_404(db, parse_uuid(match_id, "match_id"))
     rows = [dict(p) for p in db.execute(
         """select steam_id, name, team, kills, redacted from match_players
-            where match_id = %s order by kills desc nulls last""",
+            where match_id = %s order by kills desc nulls last, steam_id""",
         (match["match_id"],)).fetchall()]
     label_of = label_map(rows, _pseudonyms(db, rows))
     events = _event_tables(reader, match, _artifacts(db, match))
     rounds = _rounds_payload(db, match, reader)
     focus = focus_ids(rows, label_of, scope, label)
+    if focus is None:
+        raise HTTPException(status_code=404, detail=f"unknown player label {label!r}")
     body = build_zone_stats(kills=events.get("kills"), damages=events.get("damages"),
                             rounds=rounds, focus=focus, side=side, phase=phase,
                             economy=economy)

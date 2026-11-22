@@ -123,6 +123,7 @@ def player_metrics(steam_id: str, db=Depends(get_db), ids: str | None = None,
     sums: dict[str, dict] = {}
     means: dict[str, list[float]] = {}
     aim_scores: list[float] = []
+    units = {metric["id"]: metric.get("unit") for metric in load_registry()}
     for row in rows:
         metrics = (row["metrics"] or {}).get("all", {})
         from impactagent.metrics.ratings import backfill
@@ -158,7 +159,9 @@ def player_metrics(steam_id: str, db=Depends(get_db), ids: str | None = None,
             out[metric_id] = agg["num"] / agg["den"] if agg["den"] else None
         elif rule == "mean":
             values = means.get(metric_id) or []
-            out[metric_id] = round(sum(values) / len(values), 1) if values else None
+            # ± ratings show two decimals (as the score does); a 0-100 score keeps one
+            digits = 2 if units.get(metric_id) == "pt" else 1
+            out[metric_id] = round(sum(values) / len(values), digits) if values else None
             out[f"{metric_id}_matches"] = len(values)
         elif rule == "sum":
             out[metric_id] = agg["value"]

@@ -129,14 +129,20 @@ const COMPARE: { id: string; label: string; format: (v: number) => string }[] = 
   { id: "kills", label: "Kills", format: (v) => String(Math.round(v)) },
 ];
 
+/** Metrics the profile endpoint aggregates as a sum across matches (`cross_match: sum`). */
+const SUMMED = new Set(["kills"]);
+
 /** "This match vs the last 30 matches": this match's value next to the profile mean. */
 export function comparisons(
   player: Player,
   averages: Record<string, number | null>,
+  matches = 1,
 ): Comparison[] {
   return COMPARE.map((entry) => {
     const value = metric(player, entry.id);
-    const average = typeof averages[entry.id] === "number" ? averages[entry.id] : null;
+    let average = typeof averages[entry.id] === "number" ? averages[entry.id] : null;
+    // the API returns a *sum* for counts: the per-match average is sum / matches (review R206)
+    if (average !== null && SUMMED.has(entry.id) && matches > 0) average /= matches;
     return {
       id: entry.id,
       label: entry.label,

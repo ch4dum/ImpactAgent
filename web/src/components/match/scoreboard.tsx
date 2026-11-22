@@ -151,12 +151,17 @@ export function Scoreboard({ rows, rounds, winner, activeKey, youSteam, onSelect
     });
   };
 
-  // "by team": the two blocks ordered by their total of the sorted column; rows keep kills order.
-  const teamTotal = (team: "a" | "b") => rows
-    .filter((row) => row.player.team === team)
-    .reduce((sum, row) => sum + (sortColumn.value(row) ?? 0), 0);
+  // "by team": the two blocks ordered by their *mean* of the sorted column, in the column's own
+  // direction (a sum would favour the team that simply played more rounds; review R207)
+  const teamMean = (team: "a" | "b") => {
+    const values = rows.filter((row) => row.player.team === team)
+      .map((row) => sortColumn.value(row))
+      .filter((value): value is number => value !== null);
+    return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0;
+  };
   const teams: ("a" | "b")[] = sortMode === "by-team"
-    ? [...(["a", "b"] as const)].sort((left, right) => (teamTotal(right) - teamTotal(left)) * sort.dir)
+    ? [...(["a", "b"] as const)].sort((left, right) =>
+      (teamMean(right) - teamMean(left)) * (sortColumn.higher ? 1 : -1))
     : ["a", "b"];
 
   return (

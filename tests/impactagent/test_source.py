@@ -7,7 +7,7 @@ from iaserver.pipeline.source import SOURCES, detect_source
 
 def test_valve_server_is_matchmaking():
     header = {"server_name": "Valve Counter-Strike 2 asia Server (srcds4003-sgp2.154.111)",
-              "client_name": "SourceTV Demo"}
+              "client_name": "SourceTV Demo", "demo_version_name": "valve_demo_2"}
     assert detect_source(header) == "mm"
 
 
@@ -17,7 +17,9 @@ def test_faceit_server_is_faceit():
 
 
 def test_anything_else_is_an_upload():
-    assert detect_source({"server_name": "my own server"}) == "upload"
+    # a self-hosted server still has demo_version_name=valve_demo_2: only server_name counts
+    assert detect_source({"server_name": "my own server",
+                          "demo_version_name": "valve_demo_2"}) == "upload"
     assert detect_source({}) == "upload"
     assert detect_source(None) == "upload"
 

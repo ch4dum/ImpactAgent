@@ -64,3 +64,26 @@ describe("api GET cache", () => {
     expect(apiCacheSize()).toBe(0);
   });
 });
+
+describe("api cache exclusions", () => {
+  beforeEach(() => {
+    clearApiCache();
+    vi.unstubAllGlobals();
+  });
+
+  it("never caches polling / quota endpoints", async () => {
+    const fetchMock = vi.fn(async () => json({ ok: true }));
+    vi.stubGlobal("fetch", fetchMock);
+    await api("/uploads/abc");
+    await api("/uploads/abc");
+    await api("/me/uploads");
+    await api("/me/uploads");
+    await api("/me/coach/usage");
+    await api("/me/coach/usage");
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+    // a match endpoint stays cacheable
+    await api("/matches/x/findings");
+    await api("/matches/x/findings");
+    expect(fetchMock).toHaveBeenCalledTimes(7);
+  });
+});

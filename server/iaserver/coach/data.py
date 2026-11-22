@@ -101,10 +101,16 @@ class MatchData:
 
     @staticmethod
     def label_map(players: list[dict]) -> dict[str, str]:
-        """steam_id -> label: team a then team b, each by kills desc (stable and readable)."""
+        """steam_id -> label: team a then team b, each by kills desc (stable and readable).
+
+        `steam_id` breaks a kills tie: without it the label of two players on the same kills
+        depended on the query's row order, so a stored analysis could name a different player than
+        the API does (review R197).
+        """
         order = sorted(range(len(players)),
                        key=lambda i: (str(players[i].get("team") or "z"),
-                                      -(players[i].get("kills") or 0)))
+                                      -(players[i].get("kills") or 0),
+                                      str(players[i].get("steam_id") or "")))
         return {str(players[i].get("steam_id")): f"P{n + 1}" for n, i in enumerate(order)}
 
     @classmethod
@@ -116,13 +122,16 @@ class MatchData:
               wp_rounds: list[dict] | None = None,
               site_labels: dict[int, str] | None = None,
               team: dict[str, dict] | None = None) -> MatchData:
-        # "Player N" follows the scoreboard order of GET /matches/{id} (kills desc), §9.
+        # "Player N" follows the scoreboard order of GET /matches/{id} (kills desc, then steam id
+        # as the tiebreak, §9).
         by_kills = sorted(range(len(players)),
-                          key=lambda i: -(players[i].get("kills") or 0))
+                          key=lambda i: (-(players[i].get("kills") or 0),
+                                         str(players[i].get("steam_id") or "")))
         anon = {i: f"Player {rank + 1}" for rank, i in enumerate(by_kills)}
         order = sorted(range(len(players)),
                        key=lambda i: (str(players[i].get("team") or "z"),
-                                      -(players[i].get("kills") or 0)))
+                                      -(players[i].get("kills") or 0),
+                                      str(players[i].get("steam_id") or "")))
         label_of = cls.label_map(players)
         out_players = []
         for n, i in enumerate(order):

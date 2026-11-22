@@ -17,10 +17,15 @@ SOURCES = ("upload", "mm", "faceit")
 
 
 def detect_source(header: dict | None) -> str:
-    """-> one of SOURCES from the demo header (`snapshot/header.json` -> header)."""
-    text = " ".join(str(value) for value in (header or {}).values()).lower()
-    if "faceit" in text:
+    """-> one of SOURCES from the demo header (`snapshot/header.json` -> header).
+
+    Only `server_name` counts, and only when it *starts* with "Valve": every demo header carries
+    `demo_version_name = valve_demo_2` and a `server_name` field, so scanning every header value
+    would classify any self-hosted server as matchmaking (review R195).
+    """
+    name = str((header or {}).get("server_name") or "").strip().lower()
+    if "faceit" in name:
         return "faceit"
-    if "valve" in text and "server" in text:
+    if name.startswith("valve ") or name.startswith("valve counter-strike"):
         return "mm"
     return "upload"

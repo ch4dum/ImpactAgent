@@ -118,5 +118,8 @@ def test_zones_filters_and_shares(app_env, pg, bundle_dir):
 
         bad = app_env.client.get(f"/matches/{match_id}/zones?side=CTX")
         assert bad.status_code == 422
+        # an unknown label must not silently count somebody else (review R199)
+        unknown = app_env.client.get(f"/matches/{match_id}/zones?scope=me&label=P99")
+        assert unknown.status_code == 404
     finally:
         pg.execute("delete from matches where match_id = %s", (match_id,))

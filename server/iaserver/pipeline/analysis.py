@@ -71,10 +71,13 @@ def _match_data(manifest: dict, events: dict, derived: dict, replay: dict | None
     match = payload["match"]
     kills, ticks = events.get("kills"), events.get("rounds")
     site_labels = MatchData.site_labels_from(rounds, kills, replay)
+    # map the raw bomb-target id to A/B here and hand the *mapped* rows to every consumer: the
+    # team analysis would otherwise store the raw entity id in its T-site patterns (review R196)
+    rounds = MatchData._with_sites(rounds, site_labels)
     deaths = build_deaths(replay, kills, derived.get("rating_events"), players, ticks,
                           match.get("tickrate"))
     return MatchData.build(
-        match, players, MatchData._with_sites(rounds, site_labels), payload["player_rounds"],
+        match, players, rounds, payload["player_rounds"],
         kills=kills, round_ticks=ticks, site_labels=site_labels, deaths=deaths,
         wp_rounds=MatchData.wp_rounds_from(derived.get("wp_states"), rounds),
     ), players, rounds
@@ -86,6 +89,8 @@ def head_to_head(events: dict, label_of: dict[str, str]) -> pd.DataFrame:
     kills = events.get("kills")
     if kills is not None and len(kills):
         clean = kills[~kills["is_team_kill"].astype(bool) & ~kills["is_suicide"].astype(bool)]
+        if "post_match" in clean.columns:      # kills after the final round are not part of it
+            clean = clean[~clean["post_match"].astype(bool)]
         for (attacker, victim), group in clean.groupby(["attacker_id", "victim_id"]):
             a, v = label_of.get(str(attacker)), label_of.get(str(victim))
             if a and v:
@@ -158,11 +163,18 @@ def build_analysis(manifest: dict, events: dict, derived: dict,
     }
 
 
-def write_analysis(out: str | Path, analysis: dict[str, pd.DataFrame]) -> dict:
-    """Write `analysis/{version}/` -> the manifest layer dict."""
+def write_analysis(out: str | Path, analysis: dict[str, pd.DataFrame], pv: str) -> dict:
+    """Write `analysis/{version}-{pipeline_version}/` -> the manifest layer dict.
+
+    The prefix carries the derived pipeline version so a rollback (which repoints PG at an older
+    derived prefix) can never serve analysis computed from the newer metric values (review R202).
+    The API looks for the layer of the match's own `pipeline_version` and falls back to
+    computing on request when there is none (for example after a rollback).
+    """
     from iaserver.pipeline.bundle import _file_info
 
-    d = Path(out) / "analysis" / ANALYSIS_VERSION
+    version = f"{ANALYSIS_VERSION}-{pv}"
+    d = Path(out) / "analysis" / version
     d.mkdir(parents=True, exist_ok=True)
     files = {}
     for name in TABLES:
@@ -172,7 +184,7 @@ def write_analysis(out: str | Path, analysis: dict[str, pd.DataFrame]) -> dict:
         path = d / f"{name}.parquet"
         df.to_parquet(path, index=False, compression="zstd")
         files[f"{name}.parquet"] = _file_info(path, len(df))
-    return {"prefix": f"analysis/{ANALYSIS_VERSION}", "files": files}
+    return {"prefix": f"analysis/{version}", "files": files, "version": version}
 
 
 def read_analysis_tables(read, only: tuple[str, ...] | None = None) -> dict[str, pd.DataFrame]:

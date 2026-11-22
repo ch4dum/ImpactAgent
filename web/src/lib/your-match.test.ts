@@ -70,7 +70,7 @@ describe("matchIdentity", () => {
 
 describe("comparisons", () => {
   it("puts this match next to the average, never a fake number", () => {
-    const rows = comparisons(you, { impact: 2.1, aim_score: 75, kills: 20 });
+    const rows = comparisons(you, { impact: 2.1, aim_score: 75, kills: 20 }, 4);
     const impact = rows.find((row) => row.id === "impact")!;
     expect(impact.formatted).toBe("+4.20");
     expect(impact.averageText).toBe("+2.10");

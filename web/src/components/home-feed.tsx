@@ -98,7 +98,7 @@ export function HomeFeed() {
         <section className="mt-stack border-t border-line pt-4" aria-label="Your ratings">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h2 className="text-caption text-dim">
-              Your ratings{cross ? ` · mean of ${countLabel(cross.matches, "match", "matches")}` : ""}
+              Your ratings{cross ? ` · last ${countLabel(cross.matches, "match", "matches")}` : ""}
             </h2>
             <p className="text-micro text-dim">0–100 · ± points per round · our own formulas</p>
           </div>

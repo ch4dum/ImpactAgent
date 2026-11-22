@@ -52,6 +52,12 @@ export const MATCH_TABS = [
 ] as const;
 type TabId = (typeof MATCH_TABS)[number]["id"];
 
+/** Old shared links keep working (`?tab=impact` was the Rating Breakdown tab before this round). */
+const TAB_ALIAS: Record<string, TabId> = {
+  impact: "rating-breakdown",
+  "2d-replay": "replay",
+};
+
 /** MR12: a 24-round regulation match; more rounds means overtime was played. */
 export function matchFormat(roundsPlayed: number): string {
   return roundsPlayed > 24 ? "MR12 + OT" : "MR12";
@@ -233,8 +239,9 @@ export function MatchView({ matchId }: Props) {
   const rating = youRow?.player.metrics.all?.hltv_rating?.[0] ?? null;
   const impact = youRow?.player.impact ?? null;
   const tabs = MATCH_TABS.filter((item) => !item.playersOnly || Boolean(youRow));
-  const tab: TabId = tabs.some((item) => item.id === tabParam)
-    ? (tabParam as TabId)
+  const requested = tabParam ? (TAB_ALIAS[tabParam] ?? tabParam) : null;
+  const tab: TabId = tabs.some((item) => item.id === requested)
+    ? (requested as TabId)
     : (youRow ? "your-match" : "overview");
   const topThree = [...rows]
     .sort((a, b) => ((b.player.impact ?? -99) - (a.player.impact ?? -99)))
@@ -427,7 +434,7 @@ export function MatchView({ matchId }: Props) {
               <MapZones matchId={match.match_id} map={match.map} rows={rows}
                 youKey={youRow?.key ?? null} onReplay={openReplay} />
             ) : tab === "replay" ? (
-              <ReplayView matchId={match.match_id} rounds={rounds} yourTeam={yourTeam ?? activeTeam}
+              <ReplayView matchId={match.match_id} rounds={rounds} yourTeam={yourTeam}
                 tickrate={match.tickrate}
                 onAsk={(roundNo) => askRound(`What happened in round ${roundNo}?`)} />
             ) : tab === "team" ? (

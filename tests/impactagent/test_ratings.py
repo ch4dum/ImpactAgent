@@ -90,6 +90,11 @@ class TestUtilityScore:
     def test_too_few_rounds_is_none(self):
         assert utility_score(utility_row(rounds=MIN_ROUNDS - 1)) is None
 
+    def test_no_death_does_not_punish_unused_utility(self):
+        # review R191: NaN on unused-on-death means "never died", not "$500 wasted"
+        row = utility_row(unused_utility_on_death_avg=float("nan"))
+        assert utility_score(row) == 100.0
+
     def test_weights_renormalise(self):
         # the two NaN columns still count (missing_zero) at 0 points: 0.30 + 0.25 + 0.10 stay
         row = utility_row(he_damage_per_he=float("nan"), flash_blind_duration_avg=float("nan"))
@@ -102,6 +107,11 @@ class TestUtilityScore:
 class TestPositioningScore:
     def test_best_possible_is_100(self):
         assert positioning_score(positioning_row()) == 100.0
+
+    def test_missing_trade_columns_are_missing_not_zero(self):
+        # review R188: without the source counts the trade ratios are not components at all
+        assert positioning_score({"rounds": 20, "kast": 0.85}) is None
+        assert positioning_score({"rounds": 20, "kast": 0.85, "rounds_survived_pct": 0.5}) is None
 
     def test_no_trade_opportunities_scores_0_on_those_components(self):
         row = positioning_row(trade_kill_opportunities=0, traded_death_opportunities=0)
@@ -145,6 +155,15 @@ class TestOpeningRating:
     def test_no_duels_is_zero_not_none(self):
         row = {"rounds": 10, "opening_attempts": 0, "opening_wins": 0, "opening_deaths_traded": 0}
         assert opening_rating(row) == 0.0
+
+    def test_a_missing_column_is_missing_data(self):
+        # review R189: no attempts/wins column is not "lost every duel"
+        assert opening_rating({"rounds": 20}) is None
+        assert opening_rating({"rounds": 20, "opening_attempts": 4}) is None
+        assert opening_rating({"rounds": 20, "opening_attempts": 4, "opening_wins": 2}) is None
+        # percentages with their own denominators are enough
+        assert opening_rating({"rounds": 20, "opening_attempts": 4, "opening_wins": 2,
+                               "opening_traded_pct": 0.5}) == pytest.approx(0.03)
 
     def test_needs_rounds(self):
         assert opening_rating({"rounds": 0, "opening_attempts": 1, "opening_wins": 1}) is None
@@ -201,3 +220,19 @@ def test_backfill_fills_only_what_the_jsonb_can_answer():
     assert "clutch_rating" not in filled
     # an already stored value is never recomputed
     assert "utility_score" not in backfill({**jsonb, "utility_score": [12, None, None]})
+
+
+def test_backfill_uses_the_metric_denominator_for_opening_counts():
+    """R190: opening_attempt_pct divides by the match's rounds, the rating by the player's."""
+    jsonb = {
+        "opening_attempt_pct": [2 / 24, 2, 24],
+        "opening_success_pct": [1.0, 2, 2],
+        "opening_traded_pct": [0.0, 0, 1],
+    }
+    filled = backfill(jsonb, rounds=6)
+    assert filled["opening_rating"] == pytest.approx(round(2 / 6, 2))
+    pipeline = {"rounds": 6, "opening_attempts": 2, "opening_wins": 2, "opening_deaths_traded": 0}
+    assert filled["opening_rating"] == opening_rating(pipeline)
+    # the same stored match read with the match's round count would be wrong, which is why the
+    # denominator travels with the metric
+    assert backfill(jsonb, rounds=24)["opening_rating"] != filled["opening_rating"]

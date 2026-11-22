@@ -14,7 +14,6 @@ green above 1.0, red below, and a zone with no event stays uncoloured — never 
 from __future__ import annotations
 
 import math
-from typing import Any
 
 import pandas as pd
 
@@ -66,7 +65,7 @@ def build_zone_stats(*, kills: pd.DataFrame | None, damages: pd.DataFrame | None
             round_meta = by_round.get(int(row.get("round_no") or 0), {})
             plant_tick = round_meta.get("plant_tick")
             tick = int(row.get("tick") or 0)
-            if phase == "pre" and plant_tick is not None and tick > int(plant_tick):
+            if phase == "pre" and plant_tick is not None and tick >= int(plant_tick):
                 continue
             if phase == "post" and (plant_tick is None or tick < int(plant_tick)):
                 continue
@@ -118,17 +117,28 @@ def zone_tone(kd: float | None) -> str:
 
 
 def focus_ids(rows: list[dict], label_of: dict[str, str], scope: str,
-              label: str | None) -> set[str]:
-    """The steam ids the zone table counts: one player (`me`) or that player's team."""
-    by_label = {label_of.get(str(r.get("steam_id"))): str(r.get("steam_id")) for r in rows}
-    chosen = by_label.get(str(label or "").strip().upper())
+              label: str | None) -> set[str] | None:
+    """The ids the zone table counts: one player (`me`) or that player's team.
+
+    The ids come from `label_of`'s keys, which includes the redacted pseudonyms a redact job wrote
+    into the event tables — otherwise a hidden player's events disappeared from /zones (R198).
+    An unknown label returns None instead of silently counting somebody else (R199).
+    """
+    labels = set(label_of.values())
+    chosen = str(label or "").strip().upper() or None
     if chosen is None:
-        chosen = str(rows[0].get("steam_id")) if rows else None
+        chosen = label_of.get(str(rows[0].get("steam_id"))) if rows else None
+    elif chosen not in labels:
+        return None
+    if chosen is None:
+        return set()
     if scope == "me":
-        return {chosen} if chosen else set()
-    team = next((r.get("team") for r in rows if str(r.get("steam_id")) == chosen), None)
-    return {str(r.get("steam_id")) for r in rows if r.get("team") == team} if team else set()
-
-
-def as_json(value: Any):  # noqa: ANN201 - small helper so NaN never reaches the payload
-    return None if isinstance(value, float) and math.isnan(value) else value
+        wanted = {chosen}
+    else:
+        owner = next((r for r in rows if label_of.get(str(r.get("steam_id"))) == chosen), None)
+        team = owner.get("team") if owner else None
+        if team is None:
+            return set()
+        wanted = {label_of[str(r.get("steam_id"))] for r in rows
+                  if r.get("team") == team and str(r.get("steam_id")) in label_of}
+    return {sid for sid, value in label_of.items() if value in wanted}
