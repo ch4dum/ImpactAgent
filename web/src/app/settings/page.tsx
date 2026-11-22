@@ -77,10 +77,10 @@ export default function SettingsPage() {
       <section className="mt-stack-lg border-t border-line pt-4">
         <h2 className="text-body text-ink">Your data</h2>
         <p className="mt-2 text-caption leading-relaxed text-muted">
-          A demo you upload is parsed into match tables and a round-by-round replay, stored in the
-          product bucket. Your name and Steam id appear on the matches you are in; other players see
-          the match, not your profile. Removing your data hides your name and id in every stored file
-          and deletes your profile; the matches themselves stay for the other players.
+          A demo you upload is parsed into match tables and a round-by-round replay, stored privately
+          in the product file storage. Your name and Steam id appear on the matches you are in;
+          other players see the match, not your profile. Removing your data hides your name and id in
+          every stored file and deletes your profile; the matches themselves stay for the other players.
         </p>
         {notice ? <p className="mt-2 text-caption text-good">{notice}</p> : null}
         {confirming ? (

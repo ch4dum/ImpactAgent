@@ -15,7 +15,7 @@ export function Hero() {
       </h1>
 
       <div className="mt-7 flex flex-col gap-stack border-b border-line pb-8 sm:flex-row sm:items-end sm:justify-between">
-        <p className="max-w-[46ch] text-title-lg leading-relaxed text-muted sm:text-title-lg">
+        <p className="max-w-[46ch] text-title-lg leading-relaxed text-muted">
           Sign in with Steam, upload one demo, and see the three things that decided your match.
         </p>
         <div className="flex shrink-0 flex-wrap items-center gap-3">

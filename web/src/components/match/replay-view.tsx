@@ -16,10 +16,11 @@ import { useQueryParam } from "@/lib/use-query";
 const STEP_SECONDS = 5;
 const SPEEDS = [0.5, 1, 2, 4] as const;
 
-/** A player's name as it fits on the map: the first word, cut to 10 characters. */
+/** A player's name as it fits on the map: the first word, cut to 10 characters. Redacted players
+ * arrive as "Player N" (identical for everyone), so they keep their unmistakable label instead. */
 export function shortName(player: Pick<ReplayPlayer, "name" | "label">): string {
   const name = player.name?.trim() ?? "";
-  if (!name) return player.label ?? "";
+  if (!name || /^Player(\s*\d+)?$/i.test(name)) return player.label ?? "";
   const first = name.split(/\s+/)[0] ?? name;
   const chars = [...first];
   return chars.length <= 10 ? first : `${chars.slice(0, 9).join("")}…`;
@@ -488,6 +489,8 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
   const firstRound = rounds[0]?.round_no ?? round.round_no;
   const lastRound = rounds[rounds.length - 1]?.round_no ?? round.round_no;
   const feed = [...data.kills].reverse();
+  const namesByLabel = new Map(data.players.map((player) => [player.label, player.name]));
+  const nameOf = (label: string | null) => (label ? namesByLabel.get(label) ?? label : "?");
   const markerPercent = (marker: number) => (to > from ? ((marker - from) / (to - from)) * 100 : 0);
   const roundMeta = rounds.find((row) => row.round_no === round.round_no);
 
@@ -696,9 +699,9 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
                     className={`grid w-full grid-cols-[34px_minmax(0,1fr)] items-baseline gap-2 text-left text-caption transition-colors hover:text-ink ${kill.tick > tick ? "text-dim" : "text-muted"}`}>
                     <span className="num text-micro text-dim">{clock(secondsAt(round, kill.tick, tickrate))}</span>
                     <span className="truncate">
-                      <span className="text-ink">{kill.attacker ?? "?"}</span>
+                      <span className="text-ink">{nameOf(kill.attacker)}</span>
                       <span className="text-dim"> {weaponLabel(kill.weapon ?? "")} </span>
-                      <span className={kill.team_kill ? "text-bad" : "text-ink"}>{kill.victim ?? "?"}</span>
+                      <span className={kill.team_kill ? "text-bad" : "text-ink"}>{nameOf(kill.victim)}</span>
                       {kill.headshot ? <span className="text-dim"> · hs</span> : null}
                     </span>
                   </button>

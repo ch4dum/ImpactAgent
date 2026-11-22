@@ -427,7 +427,7 @@ export function MatchView({ matchId }: Props) {
             <>
               <section>
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <h2 className="display text-display-sm text-ink sm:text-display-sm">Three things that decided it</h2>
+                  <h2 className="display text-display-sm text-ink">Three things that decided it</h2>
                   <span className="text-caption text-dim">team level · from the replay</span>
                 </div>
                 <div className="mt-3">

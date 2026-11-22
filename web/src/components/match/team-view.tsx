@@ -199,7 +199,7 @@ export function TeamView({ matchId, map, onReplay }: Props) {
     <div>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 className="display text-display-sm text-ink sm:text-display-sm">
+          <h2 className="display text-display-sm text-ink">
             {data.you ? "Your team" : teamName(data.team)}
           </h2>
           <p className="mt-1 text-caption text-dim">

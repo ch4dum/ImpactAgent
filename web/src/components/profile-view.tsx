@@ -7,7 +7,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useAuth } from "@/components/auth-provider";
 import { AimPanel, InsightBlock, LatestMatchCard } from "@/components/match-summary";
 import { api, ApiError } from "@/lib/api";
-import { teamName } from "@/lib/format";
+import { countLabel, teamName } from "@/lib/format";
 import { useMatchInsight } from "@/lib/insight";
 import type { PlayerMatch } from "@/lib/types";
 
@@ -41,10 +41,6 @@ function pct(value: number | null | undefined, digits = 0): string {
 
 function num(value: number | null | undefined, digits = 1): string {
   return value === null || value === undefined || Number.isNaN(value) ? "–" : value.toFixed(digits);
-}
-
-function count(value: number, noun: string): string {
-  return `${value} ${noun}${value === 1 ? "" : "s"}`;
 }
 
 /** Profile (§A): Overview / Match History / Maps / Teammates, from the player API. */
@@ -100,8 +96,12 @@ export function ProfileView({ steamId }: Props) {
 
   const history = useMemo(() => matches ?? [], [matches]);
   const latest = history[0] ?? null;
-  const insight = useMatchInsight(latest?.match_id ?? null);
   const isMe = me?.steam_id === steamId;
+  const insight = useMatchInsight(latest?.match_id ?? null, {
+    me: isMe,
+    playerName: profile?.persona_name ?? null,
+    team: latest?.team ?? null,
+  });
   const wins = history.filter((match) => match.winner === match.team).length;
   const winRate = history.length ? wins / history.length : null;
   const kd = totals && totals.deaths ? totals.kills / totals.deaths : null;
@@ -150,9 +150,9 @@ export function ProfileView({ steamId }: Props) {
           <div>
             <h1 className="display text-display-sm text-ink sm:text-display">{profile.persona_name ?? "Player"}</h1>
             <p className="mt-1 text-caption text-dim">
-              {count(totals?.matches ?? 0, "match")}
+              {countLabel(totals?.matches ?? 0, "match", "matches")}
               {metrics.matches !== (totals?.matches ?? 0)
-                ? ` · ${count(metrics.matches, "match")} in the last 30`
+                ? ` · ${countLabel(metrics.matches, "match", "matches")} in the last 30`
                 : null}
               {" · "}{isMe ? "this is you" : "profile"}
             </p>
@@ -169,7 +169,7 @@ export function ProfileView({ steamId }: Props) {
             <p className="num mt-1 text-display-sm leading-none text-ink">{num(aim, 0)}</p>
             <p className="mt-1 text-micro text-dim">
               {metrics.metrics.aim_score_matches
-                ? `mean of ${count(metrics.metrics.aim_score_matches, "match")}`
+                ? `mean of ${countLabel(metrics.metrics.aim_score_matches, "match", "matches")}`
                 : "needs a match with gunfights"}
             </p>
           </div>
@@ -199,7 +199,7 @@ export function ProfileView({ steamId }: Props) {
             <div>
               <h2 className="text-body text-ink">Last 30 matches</h2>
               <dl className="mt-3 grid grid-cols-2 gap-x-stack-lg gap-y-4 sm:grid-cols-3">
-                <Figure label="Aim score" value={num(aim, 0)} hint={metrics.metrics.aim_score_matches ? `mean of ${count(metrics.metrics.aim_score_matches, "match")}` : "not enough evidence"} />
+                <Figure label="Aim score" value={num(aim, 0)} hint={metrics.metrics.aim_score_matches ? `mean of ${countLabel(metrics.metrics.aim_score_matches, "match", "matches")}` : "not enough evidence"} />
                 <Figure label="Impact / round" value={impact === null ? "–" : `${impact > 0 ? "+" : ""}${num(impact, 2)}`} hint="win probability points" />
                 <Figure label="KAST" value={pct(kast)} hint="kill, assist, survive or trade" />
                 <Figure label="ADR" value={num(adr, 0)} hint="damage per round" />

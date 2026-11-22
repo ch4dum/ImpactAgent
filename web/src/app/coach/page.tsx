@@ -38,7 +38,7 @@ export default function CoachPage() {
 
   return (
     <div className="max-w-3xl">
-      <h1 className="display text-display-sm text-ink sm:text-[42px]">Ask {COACH_NAME}</h1>
+      <h1 className="display text-display-sm text-ink sm:text-display-md">Ask {COACH_NAME}</h1>
       <p className="mt-2 max-w-xl text-body-lg leading-relaxed text-muted">
         {COACH_NAME} reads one match: the 2D replay, the team analysis and every stat. Open a match
         and the coach is one button away in the corner of the page, so the replay keeps the full

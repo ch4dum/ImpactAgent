@@ -13,23 +13,35 @@ export type Insight = {
   source: string;
 };
 
+/** Whose insight to show: the signed-in user (default), another profile, or the team fallback. */
+export type InsightScope = {
+  me?: boolean;
+  playerName?: string | null;
+  team?: "a" | "b" | null;
+};
+
 /**
- * One sentence that already exists in the API for this match: the player's own strongest finding,
- * with the first team item as the fallback. Home and Profile show the same line for the same match.
- * The state is tagged with its match id, so a slow answer for the old match never paints on the new.
+ * One sentence that already exists in the API for this match: the selected player's strongest
+ * finding, with the team item for that match's side as the fallback. Home shows the signed-in
+ * user; a profile shows that player (never the viewer's findings). The state is tagged with its
+ * match id and scope, so a slow answer for the old match never paints on the new one.
  */
-export function useMatchInsight(matchId: string | null): Insight | null {
-  const [loaded, setLoaded] = useState<{ id: string; insight: Insight | null } | null>(null);
+export function useMatchInsight(matchId: string | null, scope: InsightScope = {}): Insight | null {
+  const me = scope.me ?? true;
+  const playerName = scope.playerName ?? null;
+  const team = scope.team ?? null;
+  const [loaded, setLoaded] = useState<{ key: string; insight: Insight | null } | null>(null);
+  const key = `${matchId ?? ""}|${me ? "me" : "other"}|${playerName ?? ""}|${team ?? ""}`;
 
   useEffect(() => {
     if (!matchId) return;
     let cancelled = false;
     const set = (insight: Insight | null) => {
-      if (!cancelled) setLoaded({ id: matchId, insight });
+      if (!cancelled) setLoaded({ key, insight });
     };
     const loadTeam = () =>
-      api<TeamResponse>(`/matches/${matchId}/team`).then((team) => {
-        const item = team.items?.[0];
+      api<TeamResponse>(`/matches/${matchId}/team${team ? `?team=${team}` : ""}`).then((body) => {
+        const item = body.items?.[0];
         set(item ? {
           sentence: item.sentence,
           value: item.value,
@@ -41,7 +53,12 @@ export function useMatchInsight(matchId: string | null): Insight | null {
     api<FindingsResponse>(`/matches/${matchId}/findings`)
       .then((body) => {
         if (cancelled) return;
-        const finding = (body.you ? body.players[body.you] : null)?.findings?.[0];
+        const players = Object.values(body.players ?? {});
+        const mine = me && body.you ? body.players[body.you] : null;
+        const named = !me && playerName
+          ? players.find((player) => player.name === playerName && (!team || player.team === team))
+          : null;
+        const finding = (mine ?? named)?.findings?.[0];
         if (!finding) {
           void loadTeam().catch(() => set(null));
           return;
@@ -51,7 +68,7 @@ export function useMatchInsight(matchId: string | null): Insight | null {
           value: finding.value,
           valueLabel: finding.value_label,
           round: finding.round_no,
-          source: "your match",
+          source: me ? "your match" : "this match",
         });
       })
       .catch(() => {
@@ -60,7 +77,7 @@ export function useMatchInsight(matchId: string | null): Insight | null {
     return () => {
       cancelled = true;
     };
-  }, [matchId]);
+  }, [matchId, key, me, playerName, team]);
 
-  return loaded && loaded.id === matchId ? loaded.insight : null;
+  return loaded && loaded.key === key ? loaded.insight : null;
 }

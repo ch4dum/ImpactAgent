@@ -36,7 +36,7 @@ export function SiteHeader() {
         <div className="flex items-center gap-3">
           <Link
             href="/upload"
-            className="hidden text-body text-muted transition-colors hover:text-ink sm:block"
+            className="hidden text-body text-muted transition-colors hover:text-ink sm:block md:hidden"
           >
             Upload
           </Link>

@@ -6,6 +6,7 @@ describe("withOpacity", () => {
   it("accepts #rgb and #rgba", () => {
     expect(withOpacity("#fff", 0.5)).toBe("rgba(255, 255, 255, 0.5)");
     expect(withOpacity("#f3e", 1)).toBe("rgba(255, 51, 238, 1)");
+    expect(withOpacity("#f3e8", 0.5)).toBe("rgba(255, 51, 238, 0.5)");
   });
 
   it("accepts #rrggbb and #rrggbbaa", () => {

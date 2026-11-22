@@ -161,7 +161,7 @@ export function WpChart({ points, round, yourTeam, kills, names, tickrate }: Pro
             ) : entry.kind === "plant" ? (
               <rect x={x(entry.tick) - 3.4} y={y(entry.value) - 3.4} width="6.8" height="6.8" fill="var(--color-warn)" transform={`rotate(45 ${x(entry.tick)} ${y(entry.value)})`} />
             ) : (
-              <rect x={x(entry.tick) - 3} y={y(entry.value) - 3} width="6" height="6" fill="var(--color-good)" />
+              <rect x={x(entry.tick) - 3} y={y(entry.value) - 3} width="6" height="6" fill="var(--color-ct)" />
             )}
           </g>
         ))}

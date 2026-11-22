@@ -72,7 +72,7 @@ export function HomeSections() {
           }`}
         >
           <div className="lg:sticky lg:top-24 lg:self-start">
-            <h2 className="display text-display leading-[1.04] text-ink sm:text-[46px]">
+            <h2 className="display text-display leading-[1.04] text-ink sm:text-display-md">
               {section.title}
             </h2>
             <p className="mt-4 max-w-[40ch] text-title leading-relaxed text-muted">{section.intro}</p>
@@ -107,7 +107,7 @@ export function HomeSections() {
       <section className="mt-24 border-t border-line pt-12 sm:mt-32">
         <div className="flex flex-wrap items-end justify-between gap-x-section-lg gap-y-stack">
           <div>
-            <h2 className="display max-w-[18ch] text-display leading-[1.04] text-ink sm:text-[46px]">
+            <h2 className="display max-w-[18ch] text-display leading-[1.04] text-ink sm:text-display-md">
               Start with the demo you already have.
             </h2>
             <p className="mt-3 max-w-[46ch] text-lead leading-relaxed text-muted">

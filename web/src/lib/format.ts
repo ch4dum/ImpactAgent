@@ -158,3 +158,9 @@ export function fileSize(bytes: number | null | undefined): string {
   if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
   return `${mb.toFixed(1)} MB`;
 }
+
+/** "0 matches" / "1 match" / "3 matches" — irregular plurals are passed in, never guessed. */
+export function countLabel(value: number, singular: string, plural?: string): string {
+  const noun = value === 1 ? singular : plural ?? `${singular}s`;
+  return `${value} ${noun}`;
+}
