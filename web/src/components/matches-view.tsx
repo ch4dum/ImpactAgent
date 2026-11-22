@@ -64,10 +64,10 @@ export function MatchesView({ initialQuery = "" }: { initialQuery?: string }) {
   }, [matches, filter, query]);
 
   if (loading || matches === null) {
-    return <div className="mt-block h-64 animate-pulse bg-white/[0.03]" />;
+    return <div className="mt-stack h-64 animate-pulse bg-white/[0.03]" />;
   }
   if (error) {
-    return <p className="mt-block text-body text-bad">{error}</p>;
+    return <p className="mt-stack text-body text-bad">{error}</p>;
   }
   if (!matches.length) {
     return (
@@ -76,7 +76,7 @@ export function MatchesView({ initialQuery = "" }: { initialQuery?: string }) {
         <p className="mt-2 max-w-lg text-body-lg text-muted">
           Upload a demo and the match appears here with its replay, team analysis and coach.
         </p>
-        <Link href="/upload" className="btn-primary mt-block text-body">Upload a demo</Link>
+        <Link href="/upload" className="btn-primary mt-stack text-body">Upload a demo</Link>
       </div>
     );
   }

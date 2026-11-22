@@ -31,7 +31,7 @@
   /* ---------------------------------------------------------------- type */
   --font-display: var(--font-bricolage), var(--font-thai), "Segoe UI", system-ui, sans-serif;
   --font-sans: var(--font-instrument), var(--font-thai), "Segoe UI", system-ui, sans-serif;
-  --font-mono: var(--font-jetbrains), ui-monospace, "Cascadia Mono", monospace;
+  --font-mono: var(--font-jetbrains), var(--font-thai), ui-monospace, "Cascadia Mono", monospace;
 
   --text-micro: 11px;
   --text-micro--line-height: 1.4;
@@ -69,9 +69,9 @@
   /* ---------------------------------------------------------------- spacing */
   --spacing-tight: 0.375rem;
   --spacing-gap: 0.75rem;
-  --spacing-block-sm: 1rem;
-  --spacing-block: 1.5rem;
-  --spacing-block-lg: 2rem;
+  --spacing-stack-sm: 1rem;
+  --spacing-stack: 1.5rem;
+  --spacing-stack-lg: 2rem;
   --spacing-section: 2.5rem;
   --spacing-section-lg: 3rem;
   --spacing-page: 2rem;

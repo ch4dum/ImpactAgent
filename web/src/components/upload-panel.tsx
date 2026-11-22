@@ -168,7 +168,7 @@ export function UploadPanel() {
         When it is ready the match opens by itself.
       </p>
 
-      <div className="mt-block-lg grid gap-block border-t border-line pt-5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+      <div className="mt-stack-lg grid gap-stack border-t border-line pt-5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <div>
           <p className="num text-caption text-dim">Step 1</p>
           <h2 className="mt-1 text-lead text-ink">Get the demo file</h2>
@@ -207,7 +207,7 @@ export function UploadPanel() {
         }}
         onDragLeave={() => setDragging(false)}
         onDrop={onDrop}
-        className="mt-block-lg flex min-h-[380px] flex-col items-center justify-center border border-dashed px-6 py-16 text-center transition-colors sm:min-h-[440px]"
+        className="mt-stack-lg flex min-h-[380px] flex-col items-center justify-center border border-dashed px-6 py-16 text-center transition-colors sm:min-h-[440px]"
         style={{
           borderColor: dragging ? "var(--color-signal)" : "var(--color-line-strong)",
           background: dragging ? "var(--color-signal-soft)" : "transparent",
@@ -266,7 +266,7 @@ export function UploadPanel() {
                 <p className="mt-1 text-body text-muted">
                   .dem, .dem.bz2, .dem.gz or .dem.zst · one file at a time
                 </p>
-                <label className="btn-primary mt-block cursor-pointer text-body">
+                <label className="btn-primary mt-stack cursor-pointer text-body">
                   Choose a file
                   <input
                     type="file"
@@ -289,7 +289,7 @@ export function UploadPanel() {
         ) : null}
       </div>
 
-      <ol className="mt-4 flex flex-wrap items-center gap-x-block gap-y-2 text-caption">
+      <ol className="mt-4 flex flex-wrap items-center gap-x-stack gap-y-2 text-caption">
         {STEPS.map((step, index) => {
           const state = phase === "done" || index < activeStep
             ? "done"

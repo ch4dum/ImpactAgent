@@ -492,7 +492,7 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
   const roundMeta = rounds.find((row) => row.round_no === round.round_no);
 
   return (
-    <div className="grid gap-block lg:grid-cols-[minmax(0,1fr)_260px]">
+    <div className="grid gap-stack lg:grid-cols-[minmax(0,1fr)_260px]">
       <div className="min-w-0">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div className="min-w-0">

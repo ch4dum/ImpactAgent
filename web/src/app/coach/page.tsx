@@ -51,7 +51,7 @@ export default function CoachPage() {
         ))}
       </ul>
 
-      <h2 className="mt-block-lg border-b border-line pb-2 text-body text-ink">Pick a match</h2>
+      <h2 className="mt-stack-lg border-b border-line pb-2 text-body text-ink">Pick a match</h2>
       {loading || matches === null ? (
         <div className="mt-4 h-32 animate-pulse bg-white/[0.03]" />
       ) : matches.length === 0 ? (

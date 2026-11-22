@@ -23,7 +23,7 @@ export default function SettingsPage() {
       .catch(() => setVersion(null));
   }, []);
 
-  if (loading) return <div className="mt-block h-48 animate-pulse bg-white/[0.03]" />;
+  if (loading) return <div className="mt-stack h-48 animate-pulse bg-white/[0.03]" />;
   if (!me) {
     return (
       <div className="mt-section">
@@ -50,7 +50,7 @@ export default function SettingsPage() {
     <div className="max-w-2xl">
       <h1 className="display text-display-sm text-ink">Settings</h1>
 
-      <section className="mt-block border-t border-line pt-4">
+      <section className="mt-stack border-t border-line pt-4">
         <h2 className="text-body text-ink">Account</h2>
         <dl className="mt-2 grid grid-cols-[120px_minmax(0,1fr)] gap-y-1 text-body">
           <dt className="text-dim">Name</dt>
@@ -74,7 +74,7 @@ export default function SettingsPage() {
         </div>
       </section>
 
-      <section className="mt-block-lg border-t border-line pt-4">
+      <section className="mt-stack-lg border-t border-line pt-4">
         <h2 className="text-body text-ink">Your data</h2>
         <p className="mt-2 text-caption leading-relaxed text-muted">
           A demo you upload is parsed into match tables and a round-by-round replay, stored in the

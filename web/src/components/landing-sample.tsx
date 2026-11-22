@@ -76,7 +76,7 @@ export function LandingSample() {
             </span>
           </div>
 
-          <div className="grid gap-x-block-lg gap-y-4 pt-4 sm:grid-cols-[minmax(0,1fr)_230px]">
+          <div className="grid gap-x-stack-lg gap-y-4 pt-4 sm:grid-cols-[minmax(0,1fr)_230px]">
             <div>
               <p className="text-caption text-dim">Three things that decided it</p>
               <div className="mt-1">
@@ -143,7 +143,7 @@ function StaticSample() {
             </div>
             <span className="text-caption text-dim">Team A won · sample data</span>
           </div>
-          <div className="grid gap-x-block-lg gap-y-4 pt-4 sm:grid-cols-[minmax(0,1fr)_230px]">
+          <div className="grid gap-x-stack-lg gap-y-4 pt-4 sm:grid-cols-[minmax(0,1fr)_230px]">
             <div>
               <p className="text-caption text-dim">Three things that decided it</p>
               <div className="mt-1">

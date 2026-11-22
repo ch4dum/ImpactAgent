@@ -129,10 +129,10 @@ export function ProfileView({ steamId }: Props) {
   }, [history]);
 
   if (error) {
-    return <p className="mt-block-lg text-body-lg text-muted">{error}</p>;
+    return <p className="mt-stack-lg text-body-lg text-muted">{error}</p>;
   }
   if (!profile || !metrics || matches === null) {
-    return <div className="mt-block h-64 animate-pulse bg-white/[0.03]" />;
+    return <div className="mt-stack h-64 animate-pulse bg-white/[0.03]" />;
   }
 
   return (
@@ -158,7 +158,7 @@ export function ProfileView({ steamId }: Props) {
             </p>
           </div>
         </div>
-        <div className="flex flex-wrap items-end gap-block text-caption text-muted">
+        <div className="flex flex-wrap items-end gap-stack text-caption text-muted">
           <Stat label="Win rate" value={pct(winRate)} />
           <Stat label="K/D" value={num(kd, 2)} />
           <Stat label="Impact" value={impact === null ? "–" : `${impact > 0 ? "+" : ""}${num(impact, 1)}`} />
@@ -195,10 +195,10 @@ export function ProfileView({ steamId }: Props) {
             kd={kd} winRate={winRate} wins={wins} adr={adr} kast={kast} impact={impact}
             matches={history.length} />
         ) : (
-          <div className="mt-block grid gap-block-lg lg:grid-cols-[minmax(0,1fr)_320px]">
+          <div className="mt-stack grid gap-stack-lg lg:grid-cols-[minmax(0,1fr)_320px]">
             <div>
               <h2 className="text-body text-ink">Last 30 matches</h2>
-              <dl className="mt-3 grid grid-cols-2 gap-x-block-lg gap-y-4 sm:grid-cols-3">
+              <dl className="mt-3 grid grid-cols-2 gap-x-stack-lg gap-y-4 sm:grid-cols-3">
                 <Figure label="Aim score" value={num(aim, 0)} hint={metrics.metrics.aim_score_matches ? `mean of ${count(metrics.metrics.aim_score_matches, "match")}` : "not enough evidence"} />
                 <Figure label="Impact / round" value={impact === null ? "–" : `${impact > 0 ? "+" : ""}${num(impact, 2)}`} hint="win probability points" />
                 <Figure label="KAST" value={pct(kast)} hint="kill, assist, survive or trade" />
@@ -206,7 +206,7 @@ export function ProfileView({ steamId }: Props) {
                 <Figure label="K/D (career)" value={num(kd, 2)} hint={`${totals?.kills ?? 0} kills · ${totals?.deaths ?? 0} deaths`} />
                 <Figure label="Win rate" value={pct(winRate)} hint={`${wins}/${history.length} matches`} />
               </dl>
-              <p className="mt-block text-caption leading-relaxed text-dim">
+              <p className="mt-stack text-caption leading-relaxed text-dim">
                 Averages over the last 30 matches with a value; the aim score is the mean of the
                 per-match scores. Percentages combine every round behind them, never an average of
                 averages.
@@ -238,7 +238,7 @@ export function ProfileView({ steamId }: Props) {
       ) : null}
 
       {tab === "maps" ? (
-        <div className="mt-block overflow-x-auto">
+        <div className="mt-stack overflow-x-auto">
           <table className="w-full min-w-[520px] text-left">
             <thead>
               <tr className="text-caption text-dim">
@@ -266,9 +266,9 @@ export function ProfileView({ steamId }: Props) {
 
       {tab === "teammates" ? (
         teammates === null ? (
-          <div className="mt-block h-32 animate-pulse bg-white/[0.03]" />
+          <div className="mt-stack h-32 animate-pulse bg-white/[0.03]" />
         ) : teammates.length === 0 ? (
-          <p className="mt-block text-body text-muted">No teammates in the last 30 matches.</p>
+          <p className="mt-stack text-body text-muted">No teammates in the last 30 matches.</p>
         ) : (
           <ul className="mt-4 divide-y divide-line">
             {teammates.map((mate) => (
@@ -300,10 +300,10 @@ function LowDataProfile({ latest, insight, isMe, kd, winRate, wins, adr, kast, i
   matches: number;
 }) {
   return (
-    <div className="mt-block grid gap-block lg:grid-cols-[minmax(0,1fr)_320px] lg:gap-block-lg">
-      <div className="flex flex-col gap-block">
+    <div className="mt-stack grid gap-stack lg:grid-cols-[minmax(0,1fr)_320px] lg:gap-stack-lg">
+      <div className="flex flex-col gap-stack">
         <LatestMatchCard match={latest} eyebrow={matches === 1 ? "Your match" : "Latest match"} />
-        <dl className="grid grid-cols-2 gap-x-block-lg gap-y-4 sm:grid-cols-4">
+        <dl className="grid grid-cols-2 gap-x-stack-lg gap-y-4 sm:grid-cols-4">
           <Figure label="K/D (career)" value={num(kd, 2)} hint="all matches so far" />
           <Figure label="Win rate" value={pct(winRate)} hint={`${wins}/${matches} matches`} />
           <Figure label="KAST" value={pct(kast)} hint="kill, assist, survive or trade" />
@@ -311,7 +311,7 @@ function LowDataProfile({ latest, insight, isMe, kd, winRate, wins, adr, kast, i
           <Figure label="Impact / round" value={impact === null ? "–" : `${impact > 0 ? "+" : ""}${num(impact, 1)}`} hint="win probability points" />
         </dl>
       </div>
-      <aside className="flex flex-col gap-block">
+      <aside className="flex flex-col gap-stack">
         <InsightBlock match={latest} insight={insight} />
         <AimPanel match={latest} note="this match · more matches make the profile mean something" />
         {isMe ? (
@@ -332,7 +332,7 @@ function LowDataProfile({ latest, insight, isMe, kd, winRate, wins, adr, kast, i
 
 function EmptyProfile({ isMe }: { isMe: boolean }) {
   return (
-    <div className="mt-block-lg border border-line px-6 py-8 sm:px-10 sm:py-12">
+    <div className="mt-stack-lg border border-line px-6 py-8 sm:px-10 sm:py-12">
       <p className="text-caption text-dim">No matches yet</p>
       <h2 className="display mt-2 max-w-[20ch] text-display-sm text-ink sm:text-display">
         {isMe ? "Your first demo fills this page" : "This player has no recorded matches"}
@@ -343,7 +343,7 @@ function EmptyProfile({ isMe }: { isMe: boolean }) {
           : "When they upload a match, their aim score, K/D and map history appear here."}
       </p>
       {isMe ? (
-        <Link href="/upload" className="btn-primary mt-block text-caption">
+        <Link href="/upload" className="btn-primary mt-stack text-caption">
           <Upload size={14} /> Upload a demo
         </Link>
       ) : null}
@@ -372,10 +372,10 @@ function Figure({ label, value, hint }: { label: string; value: string; hint: st
 
 function History({ rows }: { rows: PlayerMatch[] }) {
   if (!rows.length) {
-    return <p className="mt-block text-body text-muted">No matches yet.</p>;
+    return <p className="mt-stack text-body text-muted">No matches yet.</p>;
   }
   return (
-    <div className="mt-block overflow-x-auto">
+    <div className="mt-stack overflow-x-auto">
       <table className="w-full min-w-[640px] text-left">
         <thead>
           <tr className="text-caption text-dim">

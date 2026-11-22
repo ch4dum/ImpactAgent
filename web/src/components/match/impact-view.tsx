@@ -153,7 +153,7 @@ export function ImpactView({ matchId, rows, rounds, roundsPlayed, onReplay }: Pr
         </div>
       </div>
 
-      <section className="mt-block">
+      <section className="mt-stack">
         <h3 className="text-body text-ink">Where it came from</h3>
         <ul className="mt-2 space-y-1.5">
           {categories.map(([category, sum]) => (
@@ -175,7 +175,7 @@ export function ImpactView({ matchId, rows, rounds, roundsPlayed, onReplay }: Pr
         </ul>
       </section>
 
-      <section className="mt-block">
+      <section className="mt-stack">
         <h3 className="text-body text-ink">Round by round</h3>
         {roundRows.length === 0 ? (
           <p className="mt-2 text-caption text-muted">No rating events for this player.</p>

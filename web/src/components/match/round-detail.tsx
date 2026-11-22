@@ -47,7 +47,7 @@ export function RoundDetail({ round, wp, kills, players, yourTeam, onAsk, onRepl
 
   return (
     <div>
-      <div className="flex flex-wrap items-baseline justify-between gap-x-block gap-y-1">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-stack gap-y-1">
         <h2 className="display text-display-sm text-ink">Round {round.round_no}</h2>
         <p className="text-body text-muted">
           {round.winner_team ? `${teamName(round.winner_team)} won` : "Result unknown"}
@@ -81,7 +81,7 @@ export function RoundDetail({ round, wp, kills, players, yourTeam, onAsk, onRepl
         />
       </div>
 
-      <dl className="mt-2 grid grid-cols-2 gap-x-block-lg gap-y-2 border-t border-line pt-3 sm:grid-cols-4">
+      <dl className="mt-2 grid grid-cols-2 gap-x-stack-lg gap-y-2 border-t border-line pt-3 sm:grid-cols-4">
         {(["a", "b"] as const).map((team) => {
           const { buy, equip } = buyFor(team);
           return (

@@ -28,27 +28,37 @@ export function token(name: TokenName): string {
   const hit = cache.get(name);
   if (hit) return hit;
   const live = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  const value = live || FALLBACK[name];
-  cache.set(name, value);
+  if (!live) return FALLBACK[name]; // stylesheet not applied yet: never cache the fallback
+  cache.set(name, live);
+  return live;
+}
+
+/** The same colour at an exact opacity: accepts #rgb / #rgba / #rrggbb / #rrggbbaa and rgba(). */
+export function withOpacity(value: string, opacity: number): string {
+  const alpha = Math.max(0, Math.min(1, opacity));
+  const hex = /^#([0-9a-f]{3,8})$/i.exec(value.trim());
+  if (hex) {
+    const raw = hex[1];
+    const full = raw.length <= 4
+      ? raw.split("").map((part) => part + part).join("")
+      : raw;
+    if (full.length === 6 || full.length === 8) {
+      const r = Number.parseInt(full.slice(0, 2), 16);
+      const g = Number.parseInt(full.slice(2, 4), 16);
+      const b = Number.parseInt(full.slice(4, 6), 16);
+      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    }
+    return value;
+  }
+  const rgb = /^rgba?\(([^)]+)\)$/i.exec(value.trim());
+  if (rgb) {
+    const [r, g, b] = rgb[1].split(",").map((part) => Number.parseFloat(part));
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
   return value;
 }
 
-/** The same colour at a given opacity, for canvas fills that need a wash rather than a line. */
+/** The colour of a token at a given opacity, for canvas fills that need a wash. */
 export function alpha(name: TokenName, opacity: number): string {
-  const value = token(name);
-  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(value);
-  if (hex) {
-    const raw = hex[1];
-    const full = raw.length === 3 ? raw.split("").map((part) => part + part).join("") : raw;
-    const r = Number.parseInt(full.slice(0, 2), 16);
-    const g = Number.parseInt(full.slice(2, 4), 16);
-    const b = Number.parseInt(full.slice(4, 6), 16);
-    return `rgba(${r}, ${g}, ${b}, ${opacity})`;
-  }
-  const rgb = /^rgba?\(([^)]+)\)$/i.exec(value);
-  if (rgb) {
-    const [r, g, b] = rgb[1].split(",").map((part) => Number.parseFloat(part));
-    return `rgba(${r}, ${g}, ${b}, ${opacity})`;
-  }
-  return value;
+  return withOpacity(token(name), opacity);
 }

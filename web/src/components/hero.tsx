@@ -14,7 +14,7 @@ export function Hero() {
         Every round has a reason.
       </h1>
 
-      <div className="mt-7 flex flex-col gap-block border-b border-line pb-8 sm:flex-row sm:items-end sm:justify-between">
+      <div className="mt-7 flex flex-col gap-stack border-b border-line pb-8 sm:flex-row sm:items-end sm:justify-between">
         <p className="max-w-[46ch] text-title-lg leading-relaxed text-muted sm:text-title-lg">
           Sign in with Steam, upload one demo, and see the three things that decided your match.
         </p>

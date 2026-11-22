@@ -67,7 +67,7 @@ export function HomeSections() {
         <section
           key={section.id}
           id={section.id}
-          className={`mt-24 grid gap-x-14 gap-y-block-lg border-t border-line pt-12 sm:mt-32 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] ${
+          className={`mt-24 grid gap-x-14 gap-y-stack-lg border-t border-line pt-12 sm:mt-32 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] ${
             index === 0 ? "scroll-mt-24" : ""
           }`}
         >
@@ -84,7 +84,7 @@ export function HomeSections() {
                 </li>
               ))}
             </ul>
-            <Link href="#sample" className="btn-line mt-block !px-3.5 !py-1.5 text-caption">
+            <Link href="#sample" className="btn-line mt-stack !px-3.5 !py-1.5 text-caption">
               See it in the sample match
             </Link>
           </div>
@@ -105,7 +105,7 @@ export function HomeSections() {
       ))}
 
       <section className="mt-24 border-t border-line pt-12 sm:mt-32">
-        <div className="flex flex-wrap items-end justify-between gap-x-section-lg gap-y-block">
+        <div className="flex flex-wrap items-end justify-between gap-x-section-lg gap-y-stack">
           <div>
             <h2 className="display max-w-[18ch] text-display leading-[1.04] text-ink sm:text-[46px]">
               Start with the demo you already have.

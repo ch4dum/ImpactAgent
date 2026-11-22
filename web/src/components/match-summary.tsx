@@ -29,7 +29,7 @@ export function LatestMatchCard({ match, eyebrow = "Latest match" }: { match: Pl
         <p className="text-caption text-dim">{eyebrow}</p>
         <p className="num text-caption text-dim">{date}</p>
       </div>
-      <div className="mt-3 flex flex-wrap items-end justify-between gap-x-block gap-y-4">
+      <div className="mt-3 flex flex-wrap items-end justify-between gap-x-stack gap-y-4">
         <div className="min-w-0">
           <h2 className="display text-display-sm capitalize text-ink sm:text-display">
             {match.map.replace(/^de_/, "")}
@@ -152,7 +152,7 @@ export function MatchRow({ match }: { match: PlayerMatch }) {
           <span className="num text-caption text-muted">{match.score_a} : {match.score_b}</span>
         </p>
       </div>
-      <div className="flex shrink-0 items-center gap-4 text-right sm:gap-block">
+      <div className="flex shrink-0 items-center gap-4 text-right sm:gap-stack">
         <Cell value={`${match.kills}/${match.deaths}`} label="K/D" />
         <Cell value={match.impact === null ? "–" : `${match.impact > 0 ? "+" : ""}${match.impact.toFixed(1)}`} label="impact" />
         <Cell value={match.aim_score === null ? "–" : match.aim_score.toFixed(0)} label="aim" />

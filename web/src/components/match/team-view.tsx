@@ -218,7 +218,7 @@ export function TeamView({ matchId, map, onReplay }: Props) {
         </div>
       </div>
 
-      <div className="mt-4 grid gap-block lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+      <div className="mt-4 grid gap-stack lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <div ref={box} className="min-w-0">
           <canvas ref={canvas} className="num block w-full max-w-full border border-line"
             aria-label={`Map of ${layer}`} />
@@ -264,13 +264,13 @@ export function TeamView({ matchId, map, onReplay }: Props) {
         </div>
       </div>
 
-      <section className="mt-block-lg border-t border-line pt-6">
+      <section className="mt-stack-lg border-t border-line pt-6">
         <h3 className="text-title text-ink">Their patterns and ours</h3>
         <p className="mt-1 max-w-[72ch] text-caption leading-relaxed text-muted">
           How predictable each side is: which site the T side hits and with how many players, the
           utility landing spots they repeat, and the CT position a player held at second 15.
         </p>
-        <div className="mt-5 grid gap-x-section gap-y-block-lg lg:grid-cols-2">
+        <div className="mt-5 grid gap-x-section gap-y-stack-lg lg:grid-cols-2">
           <PatternColumn
             title={data.you ? "Your team" : teamName(data.team)}
             patterns={data.patterns.ours}
@@ -296,7 +296,7 @@ export function TeamView({ matchId, map, onReplay }: Props) {
         </details>
       </section>
 
-      <div className="mt-block-lg">
+      <div className="mt-stack-lg">
         <h3 className="border-b border-line pb-2 text-body text-ink">Rounds</h3>
         <div className="mt-2 flex flex-wrap gap-1">
           {data.per_round.map((round) => (

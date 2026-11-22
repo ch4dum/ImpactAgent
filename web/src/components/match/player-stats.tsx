@@ -112,7 +112,7 @@ export function PlayerStats({ player, registry, players, isYou }: Props) {
         </span>
       </div>
 
-      <dl className="mt-4 grid grid-cols-2 gap-x-block-lg sm:grid-cols-3">
+      <dl className="mt-4 grid grid-cols-2 gap-x-stack-lg sm:grid-cols-3">
         {rows.map((row) => (
           <div key={row.label} className="border-t border-line py-3">
             <dt className="text-caption text-dim">{row.label}</dt>
@@ -128,7 +128,7 @@ export function PlayerStats({ player, registry, players, isYou }: Props) {
           <span className="text-caption text-dim group-open:hidden">open</span>
           <span className="hidden text-caption text-dim group-open:inline">close</span>
         </summary>
-        <div className="mt-3 grid gap-x-block-lg sm:grid-cols-2">
+        <div className="mt-3 grid gap-x-stack-lg sm:grid-cols-2">
           {groups.map((group) => (
             <section key={group.category} className="mb-4">
               <h3 className="text-caption text-dim">{group.label}</h3>

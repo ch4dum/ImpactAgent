@@ -53,7 +53,7 @@ export function HomeFeed() {
   const failed = uploads.filter((upload) => upload.status === "failed");
 
   if (matches === null) {
-    return <div className="mt-block h-64 animate-pulse bg-white/[0.03]" />;
+    return <div className="mt-stack h-64 animate-pulse bg-white/[0.03]" />;
   }
 
   return (
@@ -113,9 +113,9 @@ export function HomeFeed() {
         <EmptyHome />
       ) : (
         <>
-          <section className="mt-block grid gap-block lg:grid-cols-[minmax(0,1fr)_320px] lg:gap-block-lg">
+          <section className="mt-stack grid gap-stack lg:grid-cols-[minmax(0,1fr)_320px] lg:gap-stack-lg">
             <LatestMatchCard match={latest} />
-            <aside className="flex flex-col gap-block">
+            <aside className="flex flex-col gap-stack">
               <InsightBlock match={latest} insight={insight} />
               <AimPanel match={latest} />
               <div className="border-t border-line pt-4">
@@ -147,7 +147,7 @@ export function HomeFeed() {
               </ul>
             </section>
           ) : (
-            <p className="mt-block-lg text-caption text-dim">
+            <p className="mt-stack-lg text-caption text-dim">
               One match so far. The trends on your profile start at three.
             </p>
           )}
@@ -170,11 +170,11 @@ function EmptyHome() {
           the upload page: we parse it, build the 2D replay and the team analysis, then the coach
           can answer questions about it.
         </p>
-        <Link href="/upload" className="btn-primary mt-block text-caption">
+        <Link href="/upload" className="btn-primary mt-stack text-caption">
           <Upload size={14} /> Upload a demo
         </Link>
       </div>
-      <ol className="mt-block-lg grid gap-block sm:grid-cols-3">
+      <ol className="mt-stack-lg grid gap-stack sm:grid-cols-3">
         {[
           { title: "Replay", body: "Every round on the map, 8 times a second, with the bomb and the utility." },
           { title: "Three things", body: "The team patterns that decided the match, each linked to its round." },

@@ -209,7 +209,7 @@ export function MatchView({ matchId }: Props) {
         <TriangleAlert className="mx-auto text-bad" size={22} />
         <h1 className="mt-4 text-heading text-ink">Match not available</h1>
         <p className="mt-2 text-body-lg text-muted">{error.message}</p>
-        <Link href="/" className="btn-line mt-block text-body">
+        <Link href="/" className="btn-line mt-stack text-body">
           <ArrowLeft size={14} /> Back
         </Link>
       </div>
@@ -308,7 +308,7 @@ export function MatchView({ matchId }: Props) {
         </details>
       </div>
 
-      <header className="mt-4 flex flex-wrap items-end justify-between gap-x-block-lg gap-y-5 pb-5">
+      <header className="mt-4 flex flex-wrap items-end justify-between gap-x-stack-lg gap-y-5 pb-5">
         <div className="min-w-0">
           <h1 className="display text-display capitalize text-ink sm:text-display-lg">
             {match.map.replace(/^de_/, "")}
@@ -410,7 +410,7 @@ export function MatchView({ matchId }: Props) {
       </nav>
 
       {/* The coach is an overlay drawer, not a third column: Replay and Team get the full width. */}
-      <div className="mt-block">
+      <div className="mt-stack">
         <div className="min-w-0">
           {tab === "replay" ? (
             <ReplayView matchId={match.match_id} rounds={rounds} yourTeam={yourTeam ?? activeTeam}
@@ -449,7 +449,7 @@ export function MatchView({ matchId }: Props) {
                 </div>
               </section>
 
-              <div ref={detailRef} className="mt-block-lg scroll-mt-24 border-t border-line pt-6">
+              <div ref={detailRef} className="mt-stack-lg scroll-mt-24 border-t border-line pt-6">
                 <RoundDetail
                   round={selected}
                   wp={wp}
