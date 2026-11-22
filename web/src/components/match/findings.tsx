@@ -19,20 +19,20 @@ export function FindingsList({ findings, onRound, playerName }: Props) {
         const round = finding.round_no;
         const body = (
           <>
-            <span className="num w-6 shrink-0 pt-1 text-[12px] text-dim">
+            <span className="num w-6 shrink-0 pt-1 text-caption text-dim">
               {String(index + 1).padStart(2, "0")}
             </span>
-            <span className="min-w-0 flex-1 text-[15px] leading-snug text-ink sm:text-[16px]">
+            <span className="min-w-0 flex-1 text-lead leading-snug text-ink sm:text-title">
               {finding.sentence}
             </span>
             <span className="flex shrink-0 flex-col items-end gap-0.5 pl-2 text-right">
-              <span className="num text-[22px] font-medium leading-none text-ink sm:text-[26px]">
+              <span className="num text-heading-lg font-medium leading-none text-ink sm:text-figure">
                 {finding.value}
               </span>
-              <span className="text-[11px] leading-tight text-dim">{finding.value_label}</span>
+              <span className="text-caption leading-tight text-dim">{finding.value_label}</span>
               {round ? (
-                <span className="mt-1 text-[12px] text-signal">
-                  Round {round} <span aria-hidden>→</span>
+                <span className="chip-round mt-1">
+                  round {round} <span aria-hidden>→</span>
                 </span>
               ) : null}
             </span>

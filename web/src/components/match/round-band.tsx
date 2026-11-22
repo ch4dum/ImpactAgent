@@ -36,10 +36,10 @@ export function RoundBand({ rounds, selected, onSelect }: Props) {
         {rounds.map((round, index) => {
           const active = round.round_no === selected;
           const background = round.won === true
-            ? "rgba(143,214,160,0.14)"
+            ? "bg-good/[0.14]"
             : round.won === false
-              ? "rgba(255,122,122,0.12)"
-              : "rgba(243,239,230,0.04)";
+              ? "bg-bad/[0.12]"
+              : "bg-white/[0.04]";
           const bar = round.delta === null
             ? 0
             : Math.min(100, Math.abs(round.delta) * 320);
@@ -47,7 +47,7 @@ export function RoundBand({ rounds, selected, onSelect }: Props) {
             <div
               key={round.round_no}
               role="listitem"
-              className={index === breakAt ? "ml-2 border-l border-line-strong pl-2" : ""}
+              className={`shrink-0 ${index === breakAt ? "ml-2 border-l border-line-strong pl-2" : ""}`}
             >
               <button
                 type="button"
@@ -58,23 +58,22 @@ export function RoundBand({ rounds, selected, onSelect }: Props) {
                   round.site ? `, site ${round.site}` : ""}`}
                 title={`Round ${round.round_no}${round.site ? ` · site ${round.site}` : ""}${
                   round.won === null ? "" : round.won ? " · won" : " · lost"}`}
-                className="group flex h-[74px] w-[30px] flex-col justify-between px-1 py-1.5 text-left transition-[outline-color,background] sm:h-[80px] sm:w-[31px]"
+                className={`group flex h-[74px] w-[38px] flex-col justify-between px-1 py-1.5 text-left transition-[outline-color,background] sm:h-[80px] sm:w-[39px] ${background}`}
                 style={{
-                  background,
                   outline: active ? "1px solid var(--color-signal)" : "1px solid transparent",
                   outlineOffset: 0,
                 }}
               >
                 <span className="flex w-full items-baseline justify-between">
-                  <span className={`num text-[11px] ${active ? "text-ink" : "text-muted"}`}>
+                  <span className={`num text-caption ${active ? "text-ink" : "text-muted"}`}>
                     {round.round_no}
                   </span>
-                  <span className={`text-[9px] font-semibold ${round.side === "CT" ? "text-ct" : "text-terror"}`}>
+                  <span className={`text-micro font-semibold ${round.side === "CT" ? "text-ct" : "text-terror"}`}>
                     {round.side ?? ""}
                   </span>
                 </span>
 
-                <span className="num block w-full text-[10px] leading-none text-muted">
+                <span className="num block w-full text-micro leading-none text-muted">
                   {round.kills === null && round.deaths === null
                     ? ""
                     : `${round.kills ?? "–"}/${round.deaths ?? "–"}`}
@@ -84,7 +83,7 @@ export function RoundBand({ rounds, selected, onSelect }: Props) {
                   {round.plant ? <Glyph label="plant" glyph="◆" /> : null}
                   {round.defuse ? <Glyph label="defuse" glyph="■" /> : null}
                   {round.site ? (
-                    <span className="num ml-auto text-[8px] leading-none text-dim">{round.site}</span>
+                    <span className="num ml-auto text-micro leading-none text-dim">{round.site}</span>
                   ) : null}
                 </span>
 
@@ -111,7 +110,7 @@ export function RoundBand({ rounds, selected, onSelect }: Props) {
 
 function Glyph({ label, glyph }: { label: string; glyph: ReactNode }) {
   return (
-    <span className="text-[8px] leading-none text-ink/80" title={label} aria-label={label}>
+    <span className="text-micro leading-none text-ink/80" title={label} aria-label={label}>
       {glyph}
     </span>
   );

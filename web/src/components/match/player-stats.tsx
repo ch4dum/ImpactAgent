@@ -49,7 +49,7 @@ function fmt(value: number | null, digits = 2): string {
 export function PlayerStats({ player, registry, players, isYou }: Props) {
   if (!player) {
     return (
-      <p className="border-t border-line py-6 text-[14px] text-muted">
+      <p className="border-t border-line py-6 text-body-lg text-muted">
         Select a row in the scoreboard to see that player&apos;s numbers.
       </p>
     );
@@ -103,35 +103,35 @@ export function PlayerStats({ player, registry, players, isYou }: Props) {
   return (
     <div>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-[20px] font-medium text-ink">
+        <h2 className="text-heading font-medium text-ink">
           {player.name}
-          {isYou ? <span className="ml-2 text-[13px] text-signal">you</span> : null}
+          {isYou ? <span className="tag ml-2">you</span> : null}
         </h2>
-        <span className="text-[12px] text-dim">
+        <span className="text-caption text-dim">
           {teamName(player.team)} · {player.rounds_played} rounds
         </span>
       </div>
 
-      <dl className="mt-4 grid grid-cols-2 gap-x-8 sm:grid-cols-3">
+      <dl className="mt-4 grid grid-cols-2 gap-x-block-lg sm:grid-cols-3">
         {rows.map((row) => (
           <div key={row.label} className="border-t border-line py-3">
-            <dt className="text-[12px] text-dim">{row.label}</dt>
-            <dd className="num mt-0.5 text-[24px] leading-none text-ink">{row.value}</dd>
-            {row.context ? <p className="mt-1 text-[11px] text-dim">{row.context}</p> : null}
+            <dt className="text-caption text-dim">{row.label}</dt>
+            <dd className="num mt-0.5 text-heading-lg leading-none text-ink">{row.value}</dd>
+            {row.context ? <p className="mt-1 text-caption text-dim">{row.context}</p> : null}
           </div>
         ))}
       </dl>
 
       <details className="group mt-5 border-t border-line pt-3">
-        <summary className="flex cursor-pointer list-none items-center justify-between py-1 text-[13px] text-muted hover:text-ink [&_summary::-webkit-details-marker]:hidden">
+        <summary className="flex cursor-pointer list-none items-center justify-between py-1 text-body text-muted hover:text-ink [&_summary::-webkit-details-marker]:hidden">
           <span>All stats</span>
-          <span className="text-[11px] text-dim group-open:hidden">open</span>
-          <span className="hidden text-[11px] text-dim group-open:inline">close</span>
+          <span className="text-caption text-dim group-open:hidden">open</span>
+          <span className="hidden text-caption text-dim group-open:inline">close</span>
         </summary>
-        <div className="mt-3 grid gap-x-8 sm:grid-cols-2">
+        <div className="mt-3 grid gap-x-block-lg sm:grid-cols-2">
           {groups.map((group) => (
             <section key={group.category} className="mb-4">
-              <h3 className="text-[12px] text-dim">{group.label}</h3>
+              <h3 className="text-caption text-dim">{group.label}</h3>
               <dl className="mt-1">
                 {group.rows
                   .filter(({ meta }) => !MAIN.includes(meta.id))
@@ -140,13 +140,13 @@ export function PlayerStats({ player, registry, players, isYou }: Props) {
                       key={meta.id}
                       className="flex items-baseline justify-between gap-3 border-t border-line/60 py-1.5"
                     >
-                      <dt className="min-w-0 truncate text-[12px] text-muted" title={meta.coach_hint ?? meta.label}>
+                      <dt className="min-w-0 truncate text-caption text-muted" title={meta.coach_hint ?? meta.label}>
                         {meta.label}
                         {meta.status === "calibrating" ? (
-                          <span className="ml-1 text-dim" title="still being calibrated">≈</span>
+                          <span className="ml-1 text-dim" title="our own estimate, not a value from the game">≈</span>
                         ) : null}
                       </dt>
-                      <dd className="num shrink-0 text-[12px] text-ink">{formatMetric(meta, value)}</dd>
+                      <dd className="num shrink-0 text-caption text-ink">{formatMetric(meta, value)}</dd>
                     </div>
                   ))}
               </dl>

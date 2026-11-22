@@ -61,25 +61,25 @@ export function ImpactView({ matchId, rows, rounds, roundsPlayed, onReplay }: Pr
   }, [matchId, steamId, nonce]);
 
   if (!activeRow) {
-    return <p className="border-t border-line py-6 text-[13px] text-muted">No players in this match.</p>;
+    return <p className="border-t border-line py-6 text-body text-muted">No players in this match.</p>;
   }
   if (errorFor === steamId) {
     return (
       <div className="border-t border-line py-6">
-        <p className="text-[13px] text-muted">
+        <p className="text-body text-muted">
           This player&apos;s impact is not stored for this match (or they are hidden).
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-3">
-          <label className="flex items-center gap-2 text-[12px] text-dim">
+          <label className="flex items-center gap-2 text-caption text-dim">
             Player
             <select value={activeRow.key} onChange={(event) => setSelected(event.target.value)}
-              className="h-8 border border-line bg-transparent px-2 text-[12px] text-ink outline-none">
+              className="h-8 border border-line bg-transparent px-2 text-caption text-ink outline-none">
               {pickable.map((row) => (
                 <option key={row.key} value={row.key} className="bg-paper">{row.player.name}</option>
               ))}
             </select>
           </label>
-          <button type="button" className="btn-line !px-3 !py-1.5 text-[12px]"
+          <button type="button" className="btn-line !px-3 !py-1.5 text-caption"
             onClick={() => setNonce((value) => value + 1)}>
             Try again
           </button>
@@ -119,16 +119,16 @@ export function ImpactView({ matchId, rows, rounds, roundsPlayed, onReplay }: Pr
     <div>
       <div className="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-3">
         <div>
-          <h2 className="display text-[26px] text-ink sm:text-[30px]">Impact</h2>
-          <p className="mt-1 text-[11px] text-dim">
+          <h2 className="display text-figure text-ink sm:text-display-sm">Impact</h2>
+          <p className="mt-1 text-caption text-dim">
             win-probability points this player added, from the replay events (not a formula on stats)
           </p>
         </div>
-        <label className="flex items-center gap-2 text-[12px] text-dim">
+        <label className="flex items-center gap-2 text-caption text-dim">
           Player
           <select value={activeRow.key}
             onChange={(event) => setSelected(event.target.value)}
-            className="h-8 border border-line bg-transparent px-2 text-[12px] text-ink outline-none">
+            className="h-8 border border-line bg-transparent px-2 text-caption text-ink outline-none">
             {pickable.map((row) => (
               <option key={row.key} value={row.key} className="bg-paper">
                 {row.player.name}
@@ -138,26 +138,26 @@ export function ImpactView({ matchId, rows, rounds, roundsPlayed, onReplay }: Pr
         </label>
       </div>
 
-      <div className="mt-4 flex flex-wrap items-end gap-x-10 gap-y-3">
+      <div className="mt-4 flex flex-wrap items-end gap-x-section gap-y-3">
         <div>
-          <p className="text-[11px] text-dim">Impact / round</p>
-          <p className="num text-[34px] leading-none text-ink">{pp(perRound, 2).replace("+", "")}</p>
+          <p className="text-caption text-dim">Impact / round</p>
+          <p className="num text-display-sm leading-none text-ink">{pp(perRound, 2).replace("+", "")}</p>
         </div>
         <div>
-          <p className="text-[11px] text-dim">Total this match</p>
-          <p className={`num text-[22px] leading-none ${data.total >= 0 ? "text-good" : "text-bad"}`}>{pp(data.total)}</p>
+          <p className="text-caption text-dim">Total this match</p>
+          <p className={`num text-heading-lg leading-none ${data.total >= 0 ? "text-good" : "text-bad"}`}>{pp(data.total)}</p>
         </div>
         <div>
-          <p className="text-[11px] text-dim">Rounds</p>
-          <p className="num text-[22px] leading-none text-ink">{roundsPlayed}</p>
+          <p className="text-caption text-dim">Rounds</p>
+          <p className="num text-heading-lg leading-none text-ink">{roundsPlayed}</p>
         </div>
       </div>
 
-      <section className="mt-6">
-        <h3 className="text-[13px] text-ink">Where it came from</h3>
+      <section className="mt-block">
+        <h3 className="text-body text-ink">Where it came from</h3>
         <ul className="mt-2 space-y-1.5">
           {categories.map(([category, sum]) => (
-            <li key={category} className="grid grid-cols-[90px_minmax(0,1fr)_64px] items-center gap-3 text-[11px]">
+            <li key={category} className="grid grid-cols-[90px_minmax(0,1fr)_64px] items-center gap-3 text-caption">
               <span className="text-muted">{CATEGORY_LABEL[category] ?? category}</span>
               <span className="flex h-2 items-center">
                 <span className="h-2 bg-white/[0.06]" style={{ width: "100%" }}>
@@ -175,10 +175,10 @@ export function ImpactView({ matchId, rows, rounds, roundsPlayed, onReplay }: Pr
         </ul>
       </section>
 
-      <section className="mt-6">
-        <h3 className="text-[13px] text-ink">Round by round</h3>
+      <section className="mt-block">
+        <h3 className="text-body text-ink">Round by round</h3>
         {roundRows.length === 0 ? (
-          <p className="mt-2 text-[12px] text-muted">No rating events for this player.</p>
+          <p className="mt-2 text-caption text-muted">No rating events for this player.</p>
         ) : (
           <>
             <div className="mt-2 flex h-32 items-center gap-1 overflow-x-auto">
@@ -199,7 +199,7 @@ export function ImpactView({ matchId, rows, rounds, roundsPlayed, onReplay }: Pr
                       background: positive ? "var(--color-good)" : "var(--color-bad)",
                       opacity: 0.85,
                     }} />
-                    <span className={`num absolute -bottom-4 left-1/2 -translate-x-1/2 text-[9px] ${
+                    <span className={`num absolute -bottom-4 left-1/2 -translate-x-1/2 text-micro ${
                       side === "CT" ? "text-ct" : side === "T" ? "text-terror" : "text-dim"}`}>
                       {row.round_no}
                     </span>
@@ -207,7 +207,7 @@ export function ImpactView({ matchId, rows, rounds, roundsPlayed, onReplay }: Pr
                 );
               })}
             </div>
-            <p className="mt-5 text-[10px] text-dim">
+            <p className="mt-5 text-micro text-dim">
               click a bar to open that round in the 2D replay · green adds win probability, red takes it
             </p>
           </>

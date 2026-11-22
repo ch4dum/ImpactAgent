@@ -9,13 +9,21 @@ import {
   clock, firstTick, interpolate, interpolateAngle, lastTick, pixelsPerUnit, sampleAt, secondsAt,
   secondsFromTick, tickFromSeconds, toPixels, weaponLabel, weaponName, zoneOwnersAt, zoneSide,
 } from "@/lib/replay";
-import type { ReplayResponse, Round } from "@/lib/types";
+import { alpha, token } from "@/lib/theme";
+import type { ReplayResponse, ReplayPlayer, Round } from "@/lib/types";
 import { useQueryParam } from "@/lib/use-query";
 
-const CT = "#6f9cff";
-const T = "#ff9a4d";
 const STEP_SECONDS = 5;
 const SPEEDS = [0.5, 1, 2, 4] as const;
+
+/** A player's name as it fits on the map: the first word, cut to 10 characters. */
+export function shortName(player: Pick<ReplayPlayer, "name" | "label">): string {
+  const name = player.name?.trim() ?? "";
+  if (!name) return player.label ?? "";
+  const first = name.split(/\s+/)[0] ?? name;
+  const chars = [...first];
+  return chars.length <= 10 ? first : `${chars.slice(0, 9).join("")}…`;
+}
 
 type Props = {
   matchId: string;
@@ -36,7 +44,7 @@ type StageProps = {
 };
 
 function sideColor(side: "CT" | "T" | null): string {
-  return side === "CT" ? CT : T;
+  return side === "CT" ? token("--color-ct") : token("--color-terror");
 }
 
 function sideOf(round: Round | undefined, team: "a" | "b" | null): "CT" | "T" | null {
@@ -116,7 +124,7 @@ export function ReplayView({ matchId, rounds, yourTeam, tickrate }: Props) {
   }, [rounds, setRoundParam, setTimeParam]);
 
   if (error) {
-    return <div className="border border-line bg-raise/40 px-5 py-8 text-[13px] text-muted">{error}</div>;
+    return <div className="border border-line bg-raise/40 px-5 py-8 text-body text-muted">{error}</div>;
   }
   if (!data) {
     return (
@@ -151,6 +159,7 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
   const drawRef = useRef<() => void>(() => {});
   const hits = useRef<{ label: string; x: number; y: number }[]>([]);
   const tickRef = useRef(tick);
+  const mono = useRef("ui-monospace, monospace");
 
   useEffect(() => {
     tickRef.current = tick;
@@ -242,6 +251,9 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
+    // canvas font strings cannot resolve CSS variables: read the real family once from the element
+    const family = getComputedStyle(canvas).fontFamily;
+    if (family) mono.current = family;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const pixels = Math.max(240, size);
     if (canvas.width !== Math.round(pixels * dpr)) {
@@ -252,50 +264,55 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
     canvas.style.height = `${pixels}px`;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, pixels, pixels);
-    ctx.fillStyle = "#08080a";
+    ctx.fillStyle = token("--color-paper-deep");
     ctx.fillRect(0, 0, pixels, pixels);
     const plan = payload.map;
     if (!plan) {
-      ctx.fillStyle = "#a49f95";
-      ctx.font = "12px ui-monospace, monospace";
+      ctx.fillStyle = token("--color-muted");
+      ctx.font = `12px ${mono.current}`;
       ctx.fillText("No map plan for this map", 16, 24);
       hits.current = [];
       return;
     }
     if (image.current) {
-      ctx.globalAlpha = 0.55;
+      // the plan is a thin line drawing: lift it off the black floor and push its contrast, or
+      // walls and site names disappear on a laptop screen at a glance
+      ctx.save();
+      ctx.filter = "contrast(1.25) brightness(1.15)";
+      ctx.globalAlpha = 0.94;
       ctx.drawImage(image.current, 0, 0, pixels, pixels);
-      ctx.globalAlpha = 1;
+      ctx.restore();
     }
     const aliveHits: { label: string; x: number; y: number }[] = [];
     const at = (x: number, y: number) => toPixels(plan, { x, y }, pixels);
     const unit = pixelsPerUnit(plan, pixels);
     const tNow = tick;
+    const names = new Map(payload.players.map((player) => [player.label, player]));
 
     // §C zone overlay: which team held each callout in the current 5 s bucket. The dots are
     // coloured by side, so the zones are too (the team is a/b, the side swaps at the half).
     if (showZones && payload.zones) {
       const owners = zoneOwnersAt(payload.zones, secondsAt(payload.round, tNow, tickrate));
       const radius = Math.max(14, unit * 520);
-      ctx.font = "9px ui-monospace, monospace";
+      ctx.font = `9px ${mono.current}`;
       ctx.textAlign = "center";
       for (const zone of payload.zones.zones) {
         const owner = owners[zone.name];
         if (!owner) continue;
         const side = zoneSide(owner, payload.round.ct_team);
         if (!side) continue;
-        const rgb = side === "CT" ? "111, 156, 255" : "255, 154, 77";
+        const tint = side === "CT" ? "--color-ct" : "--color-terror";
         const p = at(zone.x, zone.y);
-        ctx.fillStyle = `rgba(${rgb}, 0.10)`;
+        ctx.fillStyle = alpha(tint, 0.1);
         ctx.beginPath();
         ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = `rgba(${rgb}, 0.45)`;
+        ctx.strokeStyle = alpha(tint, 0.5);
         ctx.setLineDash([5, 5]);
         ctx.lineWidth = 1;
         ctx.stroke();
         ctx.setLineDash([]);
-        ctx.fillStyle = `rgba(${rgb}, 0.9)`;
+        ctx.fillStyle = alpha(tint, 0.95);
         ctx.fillText(zone.name, p.x, p.y + radius + 11);
       }
       ctx.textAlign = "start";
@@ -304,7 +321,7 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
     // fire: the real damage positions inside the burn
     for (const fire of payload.fires) {
       if (tNow < fire.start || tNow > fire.end) continue;
-      ctx.fillStyle = "rgba(255, 122, 40, 0.22)";
+      ctx.fillStyle = alpha("--color-terror", 0.24);
       for (const [x, y] of fire.points) {
         const p = at(x, y);
         ctx.beginPath();
@@ -319,8 +336,8 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
       const p = at(smoke.x, smoke.y);
       const radius = Math.max(6, smoke.r * unit);
       const gradient = ctx.createRadialGradient(p.x, p.y, radius * 0.15, p.x, p.y, radius);
-      gradient.addColorStop(0, "rgba(226, 232, 240, 0.42)");
-      gradient.addColorStop(1, "rgba(226, 232, 240, 0.06)");
+      gradient.addColorStop(0, alpha("--color-ink", 0.46));
+      gradient.addColorStop(1, alpha("--color-ink", 0.07));
       ctx.fillStyle = gradient;
       ctx.beginPath();
       ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
@@ -332,7 +349,7 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
       if (tNow < thrown.tick || tNow > thrown.tick + tickrate * 1.2) continue;
       const from = at(thrown.from[0], thrown.from[1]);
       const to = at(thrown.to[0], thrown.to[1]);
-      ctx.strokeStyle = "rgba(243, 239, 230, 0.28)";
+      ctx.strokeStyle = alpha("--color-ink", 0.3);
       ctx.setLineDash([3, 4]);
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -349,8 +366,8 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
       const p = at(pop.x, pop.y);
       const radius = Math.max(4, unit * (pop.kind === "flash" ? 160 : 120) * (0.4 + age * 2));
       ctx.fillStyle = pop.kind === "flash"
-        ? `rgba(255, 255, 255, ${0.5 * (1 - age / 0.45)})`
-        : `rgba(255, 150, 60, ${0.5 * (1 - age / 0.45)})`;
+        ? alpha("--color-ink", 0.5 * (1 - age / 0.45))
+        : alpha("--color-terror", 0.5 * (1 - age / 0.45));
       ctx.beginPath();
       ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
       ctx.fill();
@@ -361,27 +378,29 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
     if (bomb) {
       const p = at(bomb[1], bomb[2]);
       const planted = bomb[3] === 2;
-      ctx.fillStyle = planted ? "#ffd166" : "#f3efe6";
-      ctx.strokeStyle = "#0b0b0c";
+      ctx.fillStyle = planted ? token("--color-warn") : token("--color-ink");
+      ctx.strokeStyle = token("--color-paper");
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(p.x, p.y, planted ? 5 : 3.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
       if (planted) {
-        ctx.strokeStyle = "rgba(255, 209, 102, 0.5)";
+        ctx.strokeStyle = alpha("--color-warn", 0.5);
         ctx.beginPath();
         ctx.arc(p.x, p.y, 9 + 3 * Math.sin(tNow / 6), 0, Math.PI * 2);
         ctx.stroke();
       }
     }
 
-    // kill marks
+    // kill marks: a neutral X, the accent only for a recent kill and red only for a team kill
     for (const kill of payload.kills) {
       if (kill.x === null || kill.y === null || kill.tick > tNow) continue;
       const p = at(kill.x, kill.y);
       const recent = tNow - kill.tick < tickrate * 1.5;
-      ctx.strokeStyle = recent ? "rgba(255, 122, 122, 0.95)" : "rgba(243, 239, 230, 0.5)";
+      ctx.strokeStyle = kill.team_kill
+        ? alpha("--color-bad", 0.95)
+        : recent ? alpha("--color-ink", 0.9) : alpha("--color-ink", 0.42);
       ctx.lineWidth = recent ? 2 : 1.3;
       ctx.beginPath();
       ctx.moveTo(p.x - 4, p.y - 4);
@@ -404,7 +423,7 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
       const isAlive = (interpolate(sampleAt(ticks, player.alive, tNow)) ?? 0) > 0.5;
       const isYou = follow === player.label;
       if (!isAlive) {
-        ctx.strokeStyle = "rgba(243, 239, 230, 0.35)";
+        ctx.strokeStyle = alpha("--color-ink", 0.4);
         ctx.lineWidth = 1.5;
         ctx.beginPath();
         ctx.moveTo(p.x - 5, p.y - 5);
@@ -426,25 +445,30 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
       ctx.beginPath();
       ctx.arc(p.x, p.y, isYou ? 6.5 : 5, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = "#0b0b0c";
+      ctx.strokeStyle = token("--color-paper");
       ctx.lineWidth = 1.5;
       ctx.stroke();
       if (isYou) {
-        ctx.strokeStyle = "rgba(243, 239, 230, 0.9)";
+        ctx.strokeStyle = alpha("--color-ink", 0.9);
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.arc(p.x, p.y, 11, 0, Math.PI * 2);
         ctx.stroke();
       }
       if ((player.flags[sampleIndex(ticks, tNow)] ?? 0) & 8) {
-        ctx.strokeStyle = "rgba(255, 255, 255, 0.7)";
+        ctx.strokeStyle = alpha("--color-ink", 0.75);
         ctx.beginPath();
         ctx.arc(p.x, p.y, 9, 0, Math.PI * 2);
         ctx.stroke();
       }
-      ctx.fillStyle = "rgba(243, 239, 230, 0.72)";
-      ctx.font = "9px ui-monospace, monospace";
-      ctx.fillText(player.label, p.x + 7, p.y - 6);
+      // the name, not the internal label: P1–P10 mean nothing to a player reading the map
+      const shown = shortName(names.get(player.label) ?? { name: "", label: player.label });
+      ctx.font = `600 10px ${mono.current}`;
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = alpha("--color-paper-deep", 0.9);
+      ctx.strokeText(shown, p.x + 7, p.y - 6);
+      ctx.fillStyle = token("--color-ink");
+      ctx.fillText(shown, p.x + 7, p.y - 6);
       aliveHits.push({ label: player.label, x: p.x, y: p.y });
     }
     hits.current = aliveHits;
@@ -468,36 +492,36 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
   const roundMeta = rounds.find((row) => row.round_no === round.round_no);
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_260px]">
+    <div className="grid gap-block lg:grid-cols-[minmax(0,1fr)_260px]">
       <div className="min-w-0">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-baseline gap-3">
-              <span className="num text-[30px] leading-none text-ink">{round.round_no}</span>
-              <span className="text-[13px] text-muted">
+              <span className="num text-display-sm leading-none text-ink">{round.round_no}</span>
+              <span className="text-body text-muted">
                 {round.winner_side ? `${round.winner_side} won` : "round"}
                 {round.plant_site ? ` · site ${round.plant_site}` : ""}
                 {round.winner_team ? ` · ${teamNameOf(round.winner_team)}` : ""}
               </span>
             </div>
-            <p className="mt-1 text-[11px] text-dim">
+            <p className="mt-1 text-caption text-dim">
               {yourTeam ? `${sideOf(roundMeta, yourTeam) ?? "–"} side for your team` : "sides: Team A / Team B"}
               {" · "}
               <span className="num text-muted">{clock(seconds)}</span> into the round
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <button type="button" className="btn-line !px-2.5 !py-1.5 text-[12px]"
+            <button type="button" className="btn-line !px-2.5 !py-1.5 text-caption"
               onClick={() => onRound(round.round_no - 1)} disabled={round.round_no <= firstRound}
               aria-label="Previous round">
               <ChevronLeft size={14} />
             </button>
-            <button type="button" className="btn-primary !px-3 !py-1.5 !text-[12px]"
+            <button type="button" className="btn-primary !px-3 !py-1.5 !text-caption"
               onClick={() => setPlaying((value) => !value)}
               aria-label={playing ? "Pause" : "Play"}>
               {playing ? <Pause size={13} /> : <Play size={13} />}
             </button>
-            <button type="button" className="btn-line !px-2.5 !py-1.5 text-[12px]"
+            <button type="button" className="btn-line !px-2.5 !py-1.5 text-caption"
               onClick={() => onRound(round.round_no + 1)}
               disabled={round.round_no >= lastRound}
               aria-label="Next round">
@@ -507,21 +531,21 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
               {SPEEDS.map((value) => (
                 <button key={value} type="button" onClick={() => setSpeed(value)}
                   aria-pressed={speed === value}
-                  className={`num px-2 py-1 text-[11px] ${speed === value ? "bg-white/[0.08] text-ink" : "text-dim hover:text-ink"}`}>
+                  className={`num px-2 py-1 text-caption ${speed === value ? "bg-white/[0.08] text-ink" : "text-dim hover:text-ink"}`}>
                   {value}×
                 </button>
               ))}
             </div>
             <button type="button" onClick={() => setShowZones((value) => !value)}
               aria-pressed={showZones}
-              className={`btn-line !px-2.5 !py-1.5 text-[12px] ${showZones ? "!border-line-strong !text-ink" : "!text-dim"}`}>
+              className={`btn-line !px-2.5 !py-1.5 text-caption ${showZones ? "!border-line-strong !text-ink" : "!text-dim"}`}>
               Zones
             </button>
           </div>
         </div>
 
-        <div ref={boxRef} className="relative mt-3 w-full max-w-[760px]">
-          <canvas ref={canvasRef} className="block w-full cursor-crosshair border border-line"
+        <div ref={boxRef} className="relative mt-3 w-full max-w-[900px]">
+          <canvas ref={canvasRef} className="num block w-full max-w-full cursor-crosshair border border-line"
             aria-label={`Top-down replay of round ${round.round_no}`}
             onClick={(event) => {
               const rect = event.currentTarget.getBoundingClientRect();
@@ -532,22 +556,22 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
               setFollow(hit ? (follow === hit.label ? null : hit.label) : null);
             }} />
           {loading ? (
-            <div className="absolute inset-0 flex items-center justify-center bg-paper/60 text-[12px] text-muted">
+            <div className="absolute inset-0 flex items-center justify-center bg-paper/60 text-caption text-muted">
               loading round…
             </div>
           ) : null}
         </div>
 
-        <div className="mt-3 max-w-[760px]">
+        <div className="mt-3 max-w-[900px]">
           <div className="relative h-8">
             <div className="absolute inset-x-0 top-3 h-[2px] bg-white/[0.08]" />
             <div className="absolute top-3 h-[2px] bg-signal" style={{ width: `${progress}%` }} />
             {data.kills.map((kill) => (
-              <span key={`k${kill.tick}`} className="absolute top-[7px] h-3 w-px bg-bad/80"
+              <span key={`k${kill.tick}`} className="absolute top-[7px] h-3 w-px bg-ink/55"
                 style={{ left: `${markerPercent(kill.tick)}%` }} title="kill" />
             ))}
             {round.plant_tick ? (
-              <span className="absolute top-[5px] h-4 w-[2px] bg-[#ffd166]"
+              <span className="absolute top-[5px] h-4 w-[2px] bg-warn"
                 style={{ left: `${markerPercent(round.plant_tick)}%` }} title="plant" />
             ) : null}
             {round.defuse_tick ? (
@@ -559,14 +583,14 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
               aria-label="Round timeline"
               className="absolute inset-x-0 top-0 h-8 w-full cursor-pointer appearance-none bg-transparent" />
           </div>
-          <div className="flex justify-between text-[10px] text-dim">
+          <div className="flex justify-between text-micro text-dim">
             <span>freeze</span>
             <span className="num">{clock(seconds)}</span>
             <span className="num">{clock(secondsAt(round, to, tickrate))}</span>
           </div>
         </div>
 
-        <div className="mt-5 max-w-[760px]">
+        <div className="mt-5 max-w-[900px]">
           <div className="flex gap-[3px] overflow-x-auto pb-1 no-scrollbar" aria-label="Rounds">
             {rounds.map((item) => {
               const itemSide = sideOf(item, yourTeam);
@@ -577,44 +601,51 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
                   onClick={() => onRound(item.round_no)}
                   aria-pressed={active}
                   title={`Round ${item.round_no}${won === null ? "" : won ? " · won" : " · lost"}`}
-                  className="num flex h-9 w-9 shrink-0 flex-col items-center justify-center text-[10px]"
+                  className="num flex h-9 w-9 shrink-0 flex-col items-center justify-center text-micro"
                   style={{
-                    background: won === true ? "rgba(143,214,160,0.14)"
-                      : won === false ? "rgba(255,122,122,0.12)" : "rgba(243,239,230,0.04)",
+                    background: won === true ? alpha("--color-good", 0.14)
+                      : won === false ? alpha("--color-bad", 0.12) : alpha("--color-ink", 0.04),
                     outline: active ? "1px solid var(--color-signal)" : "1px solid transparent",
                     color: active ? "var(--color-ink)" : "var(--color-muted)",
                   }}>
                   {item.round_no}
-                  {itemSide ? <span className="text-[8px]" style={{ color: sideColor(itemSide) }}>{itemSide}</span> : null}
+                  {itemSide ? <span className="text-micro" style={{ color: sideColor(itemSide) }}>{itemSide}</span> : null}
                 </button>
               );
             })}
           </div>
         </div>
 
-        <p className="mt-3 max-w-[760px] text-[11px] text-dim">
+        <p className="mt-3 max-w-[900px] text-caption text-dim">
           space play/pause · ← → {STEP_SECONDS} s · click a player to follow · utility and throw lines
           are our own reconstruction from the demo, not the game&apos;s overlay.
         </p>
         {showZones ? (
-          <p className="mt-1 max-w-[760px] text-[11px] text-dim">
+          <p className="mt-1 max-w-[900px] text-caption text-dim">
             Zone control in 5 s buckets, shown from the end of each bucket:{" "}
-            <span style={{ color: CT }}>CT</span> and{" "}
-            <span style={{ color: T }}>T</span> in the round&apos;s sides — a callout belongs to
-            the team with more alive players in it; a tie is left blank.
+            <span style={{ color: token("--color-ct") }}>CT</span> and{" "}
+            <span style={{ color: token("--color-terror") }}>T</span> in the round&apos;s sides — a
+            callout belongs to the team with more alive players in it; a tie is left blank.
           </p>
         ) : null}
       </div>
 
       <aside className="min-w-0">
         <div className="border-t border-line pt-3">
-          <div className="flex items-baseline justify-between">
-            <h3 className="text-[13px] text-ink">Players</h3>
-            <span className="text-[10px] text-dim">{round.ct_team ? `${teamNameOf(round.ct_team)} CT` : ""}</span>
+          <div className="flex items-baseline justify-between gap-2">
+            <h3 className="text-body text-ink">
+              Players
+              {round.ct_team ? (
+                <span className="ml-2 text-micro font-normal text-dim">{teamNameOf(round.ct_team)} CT</span>
+              ) : null}
+            </h3>
+            <span className="text-micro text-dim">HP / armor</span>
           </div>
           <ul className="mt-2 space-y-1">
             {[...data.players]
-              .sort((a, b) => (a.team === b.team ? a.label.localeCompare(b.label)
+              // same order as the scoreboard: team, then the player number, so P10 stays last
+              .sort((a, b) => (a.team === b.team
+                ? Number(a.label.replace(/\D/g, "")) - Number(b.label.replace(/\D/g, ""))
                 : a.team === "a" ? -1 : 1))
               .map((player) => {
               const frame = data.frames.players.find((row) => row.label === player.label);
@@ -630,20 +661,21 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
                 <li key={player.label}>
                   <button type="button" onClick={() => setFollow(follow === player.label ? null : player.label)}
                     aria-pressed={follow === player.label}
+                    aria-label={`${player.name}, ${isAlive ? `${hp} health, ${armor} armor` : "dead"}`}
                     className={`grid w-full grid-cols-[26px_minmax(0,1fr)_auto] items-center gap-2 px-1 py-1 text-left transition-colors hover:bg-white/[0.05] ${follow === player.label ? "bg-white/[0.05]" : ""}`}>
-                    <span className="num text-[10px]" style={{ color: sideColor(side) }}>{player.label}</span>
-                    <span className={`truncate text-[12px] ${isAlive ? "text-ink" : "text-dim line-through"}`}>
+                    <span className="num text-micro" style={{ color: sideColor(side) }}>{player.label}</span>
+                    <span className={`truncate text-caption ${isAlive ? "text-ink" : "text-dim line-through"}`}>
                       {player.name}
-                      {flags & 8 ? <span className="ml-1 text-[9px] text-muted">blind</span> : null}
-                      {flags & 16 ? <span className="ml-1 text-[9px] text-[#ffd166]">C4</span> : null}
-                      {flags & 4 ? <span className="ml-1 text-[9px] text-good">defusing</span> : null}
+                      {flags & 8 ? <span className="ml-1 text-micro text-muted">blind</span> : null}
+                      {flags & 16 ? <span className="ml-1 text-micro text-warn">C4</span> : null}
+                      {flags & 4 ? <span className="ml-1 text-micro text-good">defusing</span> : null}
                     </span>
-                    <span className="num text-right text-[10px] text-muted">
-                      {isAlive ? `${hp}` : "dead"}
-                      {isAlive && armor > 0 ? <span className="text-dim"> /{armor}</span> : null}
+                    {/* every row uses the same HP/armor shape, dead or alive */}
+                    <span className={`num text-right text-micro ${isAlive ? "text-muted" : "text-dim"}`}>
+                      {hp}/{armor}
                     </span>
                     {weapon && isAlive ? (
-                      <span className="col-start-2 col-end-4 truncate text-[9px] text-dim">{weapon}</span>
+                      <span className="col-start-2 col-end-4 truncate text-micro text-dim">{weapon}</span>
                     ) : null}
                   </button>
                 </li>
@@ -653,20 +685,20 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
         </div>
 
         <div className="mt-5 border-t border-line pt-3">
-          <h3 className="text-[13px] text-ink">Kill feed</h3>
+          <h3 className="text-body text-ink">Kill feed</h3>
           {feed.length === 0 ? (
-            <p className="mt-2 text-[11px] text-dim">No kills in this round.</p>
+            <p className="mt-2 text-caption text-dim">No kills in this round.</p>
           ) : (
             <ul className="mt-2 space-y-1.5">
               {feed.map((kill) => (
                 <li key={`${kill.tick}-${kill.victim}`}>
                   <button type="button" onClick={() => seek(kill.tick)}
-                    className={`grid w-full grid-cols-[34px_minmax(0,1fr)] items-baseline gap-2 text-left text-[11px] transition-colors hover:text-ink ${kill.tick > tick ? "text-dim" : "text-muted"}`}>
-                    <span className="num text-[10px] text-dim">{clock(secondsAt(round, kill.tick, tickrate))}</span>
+                    className={`grid w-full grid-cols-[34px_minmax(0,1fr)] items-baseline gap-2 text-left text-caption transition-colors hover:text-ink ${kill.tick > tick ? "text-dim" : "text-muted"}`}>
+                    <span className="num text-micro text-dim">{clock(secondsAt(round, kill.tick, tickrate))}</span>
                     <span className="truncate">
                       <span className="text-ink">{kill.attacker ?? "?"}</span>
                       <span className="text-dim"> {weaponLabel(kill.weapon ?? "")} </span>
-                      <span className={kill.team_kill ? "text-terror" : "text-bad"}>{kill.victim ?? "?"}</span>
+                      <span className={kill.team_kill ? "text-bad" : "text-ink"}>{kill.victim ?? "?"}</span>
                       {kill.headshot ? <span className="text-dim"> · hs</span> : null}
                     </span>
                   </button>

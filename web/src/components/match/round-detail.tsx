@@ -21,7 +21,7 @@ type Props = {
 export function RoundDetail({ round, wp, kills, players, yourTeam, onAsk, onReplay }: Props) {
   if (!round) {
     return (
-      <p className="border-t border-line py-8 text-[14px] text-muted">
+      <p className="border-t border-line py-8 text-body-lg text-muted">
         Pick a round in the band above.
       </p>
     );
@@ -47,9 +47,9 @@ export function RoundDetail({ round, wp, kills, players, yourTeam, onAsk, onRepl
 
   return (
     <div>
-      <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
-        <h2 className="display text-[32px] text-ink">Round {round.round_no}</h2>
-        <p className="text-[13px] text-muted">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-block gap-y-1">
+        <h2 className="display text-display-sm text-ink">Round {round.round_no}</h2>
+        <p className="text-body text-muted">
           {round.winner_team ? `${teamName(round.winner_team)} won` : "Result unknown"}
           {yourResult ? (
             <>
@@ -81,13 +81,13 @@ export function RoundDetail({ round, wp, kills, players, yourTeam, onAsk, onRepl
         />
       </div>
 
-      <dl className="mt-2 grid grid-cols-2 gap-x-8 gap-y-2 border-t border-line pt-3 sm:grid-cols-4">
+      <dl className="mt-2 grid grid-cols-2 gap-x-block-lg gap-y-2 border-t border-line pt-3 sm:grid-cols-4">
         {(["a", "b"] as const).map((team) => {
           const { buy, equip } = buyFor(team);
           return (
             <div key={team}>
-              <dt className="text-[11px] text-dim">{teamName(team)} buy</dt>
-              <dd className="mt-0.5 text-[13px] text-ink">
+              <dt className="text-caption text-dim">{teamName(team)} buy</dt>
+              <dd className="mt-0.5 text-body text-ink">
                 {buyLabel(buy)}
                 {equip ? <span className="num text-muted"> · ${equip.toLocaleString("en-US")}</span> : null}
               </dd>
@@ -95,8 +95,8 @@ export function RoundDetail({ round, wp, kills, players, yourTeam, onAsk, onRepl
           );
         })}
         <div>
-          <dt className="text-[11px] text-dim">Plant</dt>
-          <dd className="mt-0.5 text-[13px] text-ink">
+          <dt className="text-caption text-dim">Plant</dt>
+          <dd className="mt-0.5 text-body text-ink">
             {round.plant_tick
               ? `${round.plant_site ? siteLabel(round.plant_site) : "Planted"}${
                   plantSecond !== null ? ` · second ${plantSecond}` : ""}`
@@ -104,8 +104,8 @@ export function RoundDetail({ round, wp, kills, players, yourTeam, onAsk, onRepl
           </dd>
         </div>
         <div>
-          <dt className="text-[11px] text-dim">Defuse</dt>
-          <dd className="mt-0.5 text-[13px] text-ink">
+          <dt className="text-caption text-dim">Defuse</dt>
+          <dd className="mt-0.5 text-body text-ink">
             {round.defuse_tick ? (defuseSecond !== null ? `second ${defuseSecond}` : "defused") : "No defuse"}
           </dd>
         </div>
@@ -116,7 +116,7 @@ export function RoundDetail({ round, wp, kills, players, yourTeam, onAsk, onRepl
           <button
             type="button"
             onClick={() => onReplay(round.round_no)}
-            className="btn-primary !px-3 !py-1.5 text-[13px]"
+            className="btn-primary !px-3 !py-1.5 text-body"
           >
             Watch in 2D replay
           </button>
@@ -124,7 +124,7 @@ export function RoundDetail({ round, wp, kills, players, yourTeam, onAsk, onRepl
         <button
           type="button"
           onClick={() => onAsk(`What happened in round ${round.round_no}?`)}
-          className="btn-line !px-3 !py-1.5 text-[13px]"
+          className="btn-line !px-3 !py-1.5 text-body"
         >
           Ask the coach about round {round.round_no}
         </button>

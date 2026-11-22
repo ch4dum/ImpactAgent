@@ -24,7 +24,7 @@ type Column = {
   format: (value: number | null) => string;
 };
 
-const WARN = "#ffd166";
+const WARN = "var(--color-warn)";
 
 function ratingOf(row: PlayerRow): number | null {
   const value = row.player.metrics.all?.hltv_rating?.[0];
@@ -68,7 +68,7 @@ function tone(value: number | null, min: number, max: number, higher: boolean): 
   const ratio = (value - min) / (max - min);
   const good = higher ? ratio : 1 - ratio;
   if (good >= 0.67) return "text-good";
-  if (good >= 0.33) return "text-[#ffd166]";
+  if (good >= 0.33) return "text-warn";
   return "text-bad";
 }
 
@@ -130,7 +130,7 @@ export function Scoreboard({ rows, rounds, winner, activeKey, youSteam, onSelect
     <div className="overflow-x-auto">
       <table className="w-full min-w-[760px] border-collapse text-left">
         <thead>
-          <tr className="text-[11px] text-dim">
+          <tr className="text-caption text-dim">
             <th scope="col" className="pb-2 pr-3 text-left font-normal">Player</th>
             {COLUMNS.map((column) => {
               const active = sort.id === column.id;
@@ -140,7 +140,7 @@ export function Scoreboard({ rows, rounds, winner, activeKey, youSteam, onSelect
                   <button type="button" onClick={() => toggle(column)} title={`Sort by ${column.title}`}
                     className={`inline-flex items-center gap-1 transition-colors hover:text-ink ${active ? "text-ink" : ""}`}>
                     {column.label}
-                    <span aria-hidden className="text-[9px]">{active ? (sort.dir === 1 ? "↑" : "↓") : ""}</span>
+                    <span aria-hidden className="text-micro">{active ? (sort.dir === 1 ? "↑" : "↓") : ""}</span>
                   </button>
                 </th>
               );
@@ -156,12 +156,12 @@ export function Scoreboard({ rows, rounds, winner, activeKey, youSteam, onSelect
               <tr>
                 <th colSpan={COLUMNS.length + 1} className="border-t border-line-strong py-2 text-left">
                   <span className="flex items-baseline gap-2">
-                    <span className="text-[13px] font-semibold text-ink">{teamName(team)}</span>
+                    <span className="text-body font-semibold text-ink">{teamName(team)}</span>
                     {won !== null ? (
-                      <span className={`text-[10px] ${won ? "text-good" : "text-bad"}`}>
+                      <span className={`text-micro ${won ? "text-good" : "text-bad"}`}>
                         {won ? "WIN" : "LOSS"}
                       </span>
-                    ) : null}                    {side ? <span className="text-[11px] text-dim">started {side}</span> : null}
+                    ) : null}                    {side ? <span className="text-caption text-dim">started {side}</span> : null}
                   </span>
                 </th>
               </tr>
@@ -179,13 +179,13 @@ export function Scoreboard({ rows, rounds, winner, activeKey, youSteam, onSelect
                     tabIndex={0}
                     aria-current={active ? "true" : undefined}
                     aria-label={`${row.player.name}, ${teamName(row.player.team)}`}
-                    className={`cursor-pointer text-[13px] transition-colors ${
+                    className={`cursor-pointer text-body transition-colors ${
                       active ? "bg-white/[0.055]" : "hover:bg-white/[0.03]"}`}>
                     <td className="relative py-2 pr-3">
-                      {isYou ? <span className="absolute inset-y-0 left-0 w-[2px] bg-signal" aria-hidden /> : null}
+                      {isYou ? <span className="absolute inset-y-0 left-0 w-[2px] bg-ink/50" aria-hidden /> : null}
                       <span className={`block truncate pl-2 ${isYou ? "text-ink" : "text-muted"}`}>
                         {row.player.name}
-                        {isYou ? <span className="ml-2 text-[11px] text-signal">you</span> : null}
+                        {isYou ? <span className="tag ml-2">you</span> : null}
                       </span>
                     </td>
                     {COLUMNS.map((column) => {
@@ -196,7 +196,7 @@ export function Scoreboard({ rows, rounds, winner, activeKey, youSteam, onSelect
                         <td key={column.id}
                           className={`num px-1.5 py-2 text-right ${tone(value, range.min, range.max, column.higher)}`}>
                           {column.format(value)}
-                          {isBest ? <span className="ml-0.5 text-[9px]" style={{ color: WARN }} aria-label="best in this column">★</span> : null}
+                          {isBest ? <span className="ml-0.5 text-micro" style={{ color: WARN }} aria-label="best in this column">★</span> : null}
                         </td>
                       );
                     })}

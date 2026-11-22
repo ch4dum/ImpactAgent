@@ -67,7 +67,7 @@ export function WpChart({ points, round, yourTeam, kills, names, tickrate }: Pro
 
   if (visible.length === 0) {
     return (
-      <div className="flex h-[180px] items-center justify-center border border-dashed border-line text-[13px] text-dim">
+      <div className="flex h-[180px] items-center justify-center border border-dashed border-line text-body text-dim">
         Win probability is not stored for this round.
       </div>
     );
@@ -118,8 +118,8 @@ export function WpChart({ points, round, yourTeam, kills, names, tickrate }: Pro
       >
         <defs>
           <linearGradient id="wp-fill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#f3efe6" stopOpacity="0.1" />
-            <stop offset="100%" stopColor="#f3efe6" stopOpacity="0" />
+            <stop offset="0%" stopColor="var(--color-ink)" stopOpacity="0.1" />
+            <stop offset="100%" stopColor="var(--color-ink)" stopOpacity="0" />
           </linearGradient>
         </defs>
         {[0, 0.25, 0.5, 0.75, 1].map((value) => (
@@ -129,10 +129,10 @@ export function WpChart({ points, round, yourTeam, kills, names, tickrate }: Pro
               x2={W - PAD.right}
               y1={y(value)}
               y2={y(value)}
-              stroke={value === 0.5 ? "rgba(243,239,230,0.22)" : "rgba(243,239,230,0.07)"}
+              stroke={value === 0.5 ? "var(--color-line-strong)" : "var(--color-line)"}
               strokeDasharray={value === 0.5 ? "3 4" : undefined}
             />
-            <text x={PAD.left - 7} y={y(value) + 3} textAnchor="end" fontSize="9" fill="#6e6a63" fontFamily="var(--font-mono)">
+            <text x={PAD.left - 7} y={y(value) + 3} textAnchor="end" fontSize="10" fill="var(--color-dim)" fontFamily="var(--font-mono)">
               {Math.round(value * 100)}
             </text>
           </g>
@@ -141,13 +141,13 @@ export function WpChart({ points, round, yourTeam, kills, names, tickrate }: Pro
           const tick = t0 + seconds * rate;
           if (tick > t1) return null;
           return (
-            <text key={seconds} x={x(tick)} y={H - 8} textAnchor="middle" fontSize="9" fill="#6e6a63" fontFamily="var(--font-mono)">
+            <text key={seconds} x={x(tick)} y={H - 8} textAnchor="middle" fontSize="10" fill="var(--color-dim)" fontFamily="var(--font-mono)">
               {seconds}s
             </text>
           );
         })}
         <path d={area} fill="url(#wp-fill)" />
-        <path d={line} fill="none" stroke="#f3efe6" strokeWidth="1.7" strokeLinejoin="round" />
+        <path d={line} fill="none" stroke="var(--color-ink)" strokeWidth="1.7" strokeLinejoin="round" />
         {markersAt.map((entry, index) => (
           <g
             key={`${entry.kind}-${index}`}
@@ -157,11 +157,11 @@ export function WpChart({ points, round, yourTeam, kills, names, tickrate }: Pro
           >
             <circle cx={x(entry.tick)} cy={y(entry.value)} r="9" fill="transparent" />
             {entry.kind === "kill" ? (
-              <circle cx={x(entry.tick)} cy={y(entry.value)} r="2.8" fill="#ff5a1f" />
+              <circle cx={x(entry.tick)} cy={y(entry.value)} r="2.8" fill="var(--color-ink)" />
             ) : entry.kind === "plant" ? (
-              <rect x={x(entry.tick) - 3.4} y={y(entry.value) - 3.4} width="6.8" height="6.8" fill="#8fd6a0" transform={`rotate(45 ${x(entry.tick)} ${y(entry.value)})`} />
+              <rect x={x(entry.tick) - 3.4} y={y(entry.value) - 3.4} width="6.8" height="6.8" fill="var(--color-warn)" transform={`rotate(45 ${x(entry.tick)} ${y(entry.value)})`} />
             ) : (
-              <rect x={x(entry.tick) - 3} y={y(entry.value) - 3} width="6" height="6" fill="#6f9cff" />
+              <rect x={x(entry.tick) - 3} y={y(entry.value) - 3} width="6" height="6" fill="var(--color-good)" />
             )}
           </g>
         ))}
@@ -171,17 +171,17 @@ export function WpChart({ points, round, yourTeam, kills, names, tickrate }: Pro
             x2={x(hovered.tick)}
             y1={PAD.top}
             y2={H - PAD.bottom}
-            stroke="rgba(255,90,31,0.5)"
+            stroke="var(--color-signal)" strokeOpacity="0.5"
           />
         )}
-        <text x={W - PAD.right} y={H - 8} textAnchor="end" fontSize="9" fill="#6e6a63">
+        <text x={W - PAD.right} y={H - 8} textAnchor="end" fontSize="10" fill="var(--color-dim)">
           your team
         </text>
       </svg>
 
       {hovered && hover !== null && (
         <div
-          className="pointer-events-none absolute top-0 -translate-x-1/2 border border-line bg-paper px-2.5 py-1.5 text-[11px] text-muted"
+          className="pointer-events-none absolute top-0 -translate-x-1/2 border border-line bg-paper px-2.5 py-1.5 text-caption text-muted"
           style={{ left: `${(x(hovered.tick) / W) * 100}%` }}
         >
           <span className="num text-ink">
@@ -194,7 +194,7 @@ export function WpChart({ points, round, yourTeam, kills, names, tickrate }: Pro
         </div>
       )}
       {marker && (
-        <div className="pointer-events-none absolute bottom-7 left-0 border border-line bg-paper px-2.5 py-1.5 text-[11px] text-ink">
+        <div className="pointer-events-none absolute bottom-7 left-0 border border-line bg-paper px-2.5 py-1.5 text-caption text-ink">
           <span className="text-dim">{marker.kind === "kill" ? "kill" : marker.kind}</span> · {marker.label}
         </div>
       )}
