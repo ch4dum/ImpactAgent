@@ -44,6 +44,12 @@ type StageProps = {
   onRound: (roundNo: number) => void;
 };
 
+/** The name shown in the kill feed: a redacted player keeps the label, because the API names
+ * them "Player N" where N is the order in the kills table, not their map label. */
+export function feedName(player: Pick<ReplayPlayer, "name" | "label" | "redacted">): string {
+  return player.redacted ? player.label ?? "" : player.name;
+}
+
 function sideColor(side: "CT" | "T" | null): string {
   return side === "CT" ? token("--color-ct") : token("--color-terror");
 }
@@ -489,8 +495,12 @@ function ReplayStage({ data, rounds, yourTeam, tickrate, startSeconds, onTime, o
   const firstRound = rounds[0]?.round_no ?? round.round_no;
   const lastRound = rounds[rounds.length - 1]?.round_no ?? round.round_no;
   const feed = [...data.kills].reverse();
-  const namesByLabel = new Map(data.players.map((player) => [player.label, player.name]));
-  const nameOf = (label: string | null) => (label ? namesByLabel.get(label) ?? label : "?");
+  const playersByLabel = new Map(data.players.map((player) => [player.label, player]));
+  const nameOf = (label: string | null) => {
+    if (!label) return "?";
+    const player = playersByLabel.get(label);
+    return player ? feedName(player) : label;
+  };
   const markerPercent = (marker: number) => (to > from ? ((marker - from) / (to - from)) * 100 : 0);
   const roundMeta = rounds.find((row) => row.round_no === round.round_no);
 

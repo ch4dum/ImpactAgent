@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { shortName } from "./replay-view";
+import { feedName, shortName } from "./replay-view";
 
 describe("shortName", () => {
   it("uses the first word of a normal name", () => {
@@ -19,5 +19,13 @@ describe("shortName", () => {
     const short = shortName({ name: "ผู้เล่นชื่อยาวมาก", label: "P2" });
     expect([...short]).toHaveLength(10);
     expect(short.endsWith("…")).toBe(true);
+  });
+});
+
+describe("feedName", () => {
+  it("shows the name of a normal player and the label of a redacted one", () => {
+    expect(feedName({ name: "yyh", label: "P1", redacted: false })).toBe("yyh");
+    // "Player 7" would collide with another match's P7; the in-match label is unambiguous
+    expect(feedName({ name: "Player 7", label: "P7", redacted: true })).toBe("P7");
   });
 });

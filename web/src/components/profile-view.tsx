@@ -99,7 +99,7 @@ export function ProfileView({ steamId }: Props) {
   const isMe = me?.steam_id === steamId;
   const insight = useMatchInsight(latest?.match_id ?? null, {
     me: isMe,
-    playerName: profile?.persona_name ?? null,
+    playerName: latest?.name ?? null,
     team: latest?.team ?? null,
   });
   const wins = history.filter((match) => match.winner === match.team).length;
@@ -204,7 +204,7 @@ export function ProfileView({ steamId }: Props) {
                 <Figure label="KAST" value={pct(kast)} hint="kill, assist, survive or trade" />
                 <Figure label="ADR" value={num(adr, 0)} hint="damage per round" />
                 <Figure label="K/D (career)" value={num(kd, 2)} hint={`${totals?.kills ?? 0} kills · ${totals?.deaths ?? 0} deaths`} />
-                <Figure label="Win rate" value={pct(winRate)} hint={`${wins}/${history.length} matches`} />
+                <Figure label="Win rate" value={pct(winRate)} hint={`${wins} of ${countLabel(history.length, "match", "matches")}`} />
               </dl>
               <p className="mt-stack text-caption leading-relaxed text-dim">
                 Averages over the last 30 matches with a value; the aim score is the mean of the
@@ -275,7 +275,7 @@ export function ProfileView({ steamId }: Props) {
               <li key={mate.name} className="flex items-baseline justify-between gap-4 py-2.5 text-body">
                 <span className="truncate text-ink">{mate.name}</span>
                 <span className="num shrink-0 text-caption text-dim">
-                  {mate.matches} matches · <span className={mate.win_pct >= 50 ? "text-good" : "text-muted"}>{mate.win_pct.toFixed(0)}%</span>
+                  {countLabel(mate.matches, "match", "matches")} · <span className={mate.win_pct >= 50 ? "text-good" : "text-muted"}>{mate.win_pct.toFixed(0)}%</span>
 
                 </span>
               </li>
@@ -302,10 +302,11 @@ function LowDataProfile({ latest, insight, isMe, kd, winRate, wins, adr, kast, i
   return (
     <div className="mt-stack grid gap-stack lg:grid-cols-[minmax(0,1fr)_320px] lg:gap-stack-lg">
       <div className="flex flex-col gap-stack">
-        <LatestMatchCard match={latest} eyebrow={matches === 1 ? "Your match" : "Latest match"} />
+        <LatestMatchCard match={latest}
+          eyebrow={isMe && matches === 1 ? "Your match" : "Latest match"} />
         <dl className="grid grid-cols-2 gap-x-stack-lg gap-y-4 sm:grid-cols-4">
           <Figure label="K/D (career)" value={num(kd, 2)} hint="all matches so far" />
-          <Figure label="Win rate" value={pct(winRate)} hint={`${wins}/${matches} matches`} />
+          <Figure label="Win rate" value={pct(winRate)} hint={`${wins} of ${countLabel(matches, "match", "matches")}`} />
           <Figure label="KAST" value={pct(kast)} hint="kill, assist, survive or trade" />
           <Figure label="ADR" value={num(adr, 0)} hint="damage per round" />
           <Figure label="Impact / round" value={impact === null ? "–" : `${impact > 0 ? "+" : ""}${num(impact, 1)}`} hint="win probability points" />
