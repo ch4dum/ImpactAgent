@@ -6,16 +6,15 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 import { useTeamLabel } from "@/components/team-names";
 import { useQueryParam } from "@/lib/use-query";
 import { api } from "@/lib/api";
-import { API_URL } from "@/lib/env";
 import {
   clock, firstTick, interpolate, interpolateAngle, lastTick, sampleAt, secondsAt,
   secondsFromTick, tickFromSeconds, weaponName as weaponById,
 } from "@/lib/replay";
 import {
-  isLowerLevel, levelImage, loadRadars, meshUnit, radarBounds, radarFor, radarUnit,
+  drawRadar, isLowerLevel, levelImage, loadRadars, radarFor, radarView, viewRadius, viewWorld,
 } from "@/lib/replay-map";
 import type {
-  RadarEntry, RadarIndex,
+  RadarEntry, RadarIndex, RadarView,
 } from "@/lib/replay-map";
 import type {
   ReplayBombEvent, ReplayKill, ReplayResponse, ReplayRoundInfo, ReplayUtility, Round, WpResponse,
@@ -23,7 +22,7 @@ import type {
 import { deathNotices, weaponIcon, weaponName } from "@/lib/weapon-icons";
 
 /**
- * 2D replay, visual spec v2 (docs/design/replay-standard.md §7).
+ * 2D replay, visual spec v3 (docs/design/replay-standard.md §8).
  *
  * The HUD is one component for both modes: in the Replay tab it sits in the page, in fullscreen
  * (button / F, Esc leaves) the same markup fills the screen. State (round, time, speed, zoom)
@@ -32,6 +31,7 @@ import { deathNotices, weaponIcon, weaponName } from "@/lib/weapon-icons";
 
 type Props = {
   matchId: string;
+  map: string;
   rounds: Round[];
   yourTeam: "a" | "b" | null;
   tickrate: number;
@@ -48,10 +48,44 @@ const FLAG = { ducking: 1, scoped: 2, defusing: 4, blind: 8, has_bomb: 16, helme
   defuser: 64, airborne: 128, spotted: 256 };
 const C4_SECONDS = 40;
 const ROUND_SECONDS = 115;
+/** Kill-feed lifetime, measured on cs2lens: 30 s of replay time, then a 1.5 s fade, last 4 rows. */
+const FEED_SECONDS = 30;
+const FEED_FADE = 1.5;
+const FEED_ROWS = 4;
+/** Condensed label face (Saira Semi Condensed, OFL) - resolved from the next/font CSS variable. */
+export const CONDENSED_STACK = "'Saira Semi Condensed','Barlow Condensed','Arial Narrow',system-ui";
 
 const sideColor = (side: Side) => (side === "T" ? "var(--color-terror)" : "var(--color-ct)");
 const SIDE_HEX: Record<Side, string> = { T: "#ff9a4d", CT: "#6f9cff" };
 const sideHex = (side: Side) => SIDE_HEX[side];
+/** Team-panel name bars: cs2lens' muted side colours (T brown / CT teal) with light text. */
+const BAR: Record<Side, string> = { T: "#795322", CT: "#195066" };
+
+/** Win-chance badge: red below 40%, amber to 60%, green above (cs2lens scale, §8.2). */
+export function winChanceTone(probability: number | null): "bad" | "even" | "good" | "none" {
+  if (probability === null) return "none";
+  if (probability < 40) return "bad";
+  if (probability < 60) return "even";
+  return "good";
+}
+
+const WIN_TONE = {
+  bad: { background: "hsl(0, 70%, 20%)", color: "#ffffff" },
+  even: { background: "hsl(60, 70%, 20%)", color: "#ffffff" },
+  good: { background: "hsl(120, 70%, 20%)", color: "#ffffff" },
+  none: { background: "transparent", color: "var(--color-muted)" },
+} as const;
+
+/**
+ * The win-chance badge colour: `hsl(120 x p, 70%, 20%)` - cs2lens' continuous red -> amber ->
+ * green ramp (§8.2), measured from 13 values between 1% and 99%.
+ */
+export function winChanceBackground(probability: number | null): string {
+  if (probability === null) return "transparent";
+  const p = Math.max(0, Math.min(100, probability)) / 100;
+  return `hsl(${Math.round(120 * p)}, 70%, 20%)`;
+}
+
 
 // --------------------------------------------------------------------------- images
 const imageCache = new Map<string, HTMLImageElement>();
@@ -66,6 +100,40 @@ function cachedImage(url: string | null): HTMLImageElement | null {
   }
   return image.complete && image.naturalWidth > 0 ? image : null;
 }
+
+// --------------------------------------------------------------------------- condensed text
+let familyCache: string | null = null;
+
+/** The condensed label family resolved from the next/font variable (fallback stack otherwise). */
+export function condensedFamily(): string {
+  if (familyCache !== null) return familyCache;
+  if (typeof window === "undefined") return CONDENSED_STACK;
+  const raw = getComputedStyle(document.documentElement)
+    .getPropertyValue("--font-condensed").trim();
+  familyCache = raw || CONDENSED_STACK;
+  return familyCache;
+}
+
+/** Canvas font string for a condensed label. */
+export function condensedFont(size: number, weight = 600): string {
+  return `${weight} ${size}px ${condensedFamily()}`;
+}
+
+let fontPromise: Promise<unknown> | null = null;
+
+/** Make sure the condensed face is ready before the first canvas draw. */
+export function ensureCondensedFont(): Promise<unknown> {
+  if (typeof document === "undefined" || !("fonts" in document)) return Promise.resolve();
+  if (!fontPromise) {
+    const family = condensedFamily();
+    fontPromise = Promise.all([
+      document.fonts.load(`600 12px ${family}`),
+      document.fonts.load(`500 12px ${family}`),
+    ]).catch(() => null);
+  }
+  return fontPromise;
+}
+
 
 /** A name that fits the map label (first word, 10 chars) — `P7` for a redacted player. */
 export function shortName(player: { name: string; label: string }): string {
@@ -127,8 +195,36 @@ function pointOnPath(item: ReplayUtility, tick: number): [number, number, number
   return null;
 }
 
-function blindAt(data: ReplayResponse, label: string, tick: number): boolean {
-  return data.blinds.some((blind) => blind.victim === label
+/** Dashed throw tracer along the real trajectory up to `tick` (replay-standard §8.4). */
+function drawTracer(ctx: CanvasRenderingContext2D, item: ReplayUtility, tick: number,
+                    toScreen: (x: number, y: number) => { x: number; y: number },
+                    alpha: number): void {
+  const path = item.path;
+  if (path.length < 2 || alpha <= 0.02) return;
+  ctx.save();
+  ctx.setLineDash([5, 4]);
+  ctx.lineWidth = 1.6;
+  ctx.lineCap = "butt";
+  ctx.strokeStyle = item.kind === "decoy"
+    ? `rgba(120,230,150,${alpha.toFixed(3)})`
+    : `rgba(240,244,255,${alpha.toFixed(3)})`;
+  ctx.beginPath();
+  let started = false;
+  for (const step of path) {
+    if (step[0] > tick) break;
+    const spot = toScreen(step[1], step[2]);
+    if (!started) {
+      ctx.moveTo(spot.x, spot.y);
+      started = true;
+    } else {
+      ctx.lineTo(spot.x, spot.y);
+    }
+  }
+  if (started) ctx.stroke();
+  ctx.restore();
+}
+
+function blindAt(data: ReplayResponse, label: string, tick: number): boolean {  return data.blinds.some((blind) => blind.victim === label
     && tick >= blind.tick && tick <= blind.end);
 }
 
@@ -177,18 +273,20 @@ type StageProps = {
   tickrate: number;
   iconRev: number;
   onZoom: (factor: number) => void;
+  /** show the radar in its original colours instead of the greyscale default (§8.1) */
+  colour: boolean;
 };
 
 function ReplayStage(props: StageProps) {
   const { data, tick, radars, zoom, pan, level, focus, onFocus, onHover, onToggleLevel,
-    onToggleFullscreen, fullscreen, hasLower, yourTeam, tickrate, iconRev, onZoom } = props;
+    onToggleFullscreen, fullscreen, hasLower, yourTeam, tickrate, iconRev, onZoom,
+    colour } = props;
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [box, setBox] = useState({ w: 0, h: 0 });
   const hits = useRef<{ label: string; x: number; y: number }[]>([]);
 
-  const entry = radarFor(radars, data.map?.map);
-  const plan = data.map;
+  const entry = radarFor(radars, data.map_name);
   const lowerMap = Boolean(entry?.lower_image) && hasLower;
 
   // auto = the level most alive players are on; a manual toggle wins
@@ -212,16 +310,13 @@ function ReplayStage(props: StageProps) {
 
   const radarSrc = entry ? `/${levelImage(entry, shownLevel === "lower")}` : null;
   const radarImage = cachedImage(radarSrc);
-  const meshUrl = !entry && plan ? `${API_URL}/maps/${plan.map}` : null;
-  const meshImage = cachedImage(meshUrl);
   const [assetRev, setAssetRev] = useState(0);
   useEffect(() => {
-    const url = radarSrc ?? meshUrl;
-    if (!url) return;
+    if (!radarSrc) return;
     const image = new Image();
-    image.src = url;
+    image.src = radarSrc;
     image.onload = () => setAssetRev((value) => value + 1);
-  }, [radarSrc, meshUrl]);
+  }, [radarSrc]);
 
   useEffect(() => {
     const node = wrapRef.current;
@@ -252,7 +347,6 @@ function ReplayStage(props: StageProps) {
     const canvas = canvasRef.current;
     if (!canvas || !box.w || !box.h) return;
     const ratio = window.devicePixelRatio || 1;
-    const size = Math.min(box.w, box.h);
     canvas.width = Math.floor(box.w * ratio);
     canvas.height = Math.floor(box.h * ratio);
     const ctx = canvas.getContext("2d");
@@ -260,50 +354,20 @@ function ReplayStage(props: StageProps) {
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, box.w, box.h);
 
-    let drawW = box.w;
-    let drawH = box.h;
-    if (entry) {
-      const [bx, by, bw, bh] = radarBounds(entry, shownLevel === "lower");
-      const fit = Math.min(box.w / bw, box.h / bh);
-      drawW = bw * fit;
-      drawH = bh * fit;
-    }
-    const toScreen = (x: number, y: number) => {
-      let unitX: number;
-      let unitY: number;
-      if (entry) {
-        const unit = radarUnit(entry, x, y, shownLevel === "lower");
-        unitX = unit.x;
-        unitY = unit.y;
-      } else if (plan) {
-        const unit = meshUnit(plan, x, y);
-        unitX = unit.x;
-        unitY = unit.y;
-      } else {
-        return { x: 0, y: 0 };
-      }
-      return {
-        x: (unitX - 0.5) * drawW * zoom + box.w / 2 + pan.x,
-        y: (unitY - 0.5) * drawH * zoom + box.h / 2 + pan.y,
-      };
-    };
-    const radiusPx = (world: number) => {
-      if (entry) {
-        const bounds = radarBounds(entry, shownLevel === "lower");
-        return (world / entry.scale) * (drawW / bounds[2]) * zoom;
-      }
-      return (world / (plan?.span ?? 1)) * drawW * zoom;
-    };
+    // the radar rectangle: native resolution, devicePixelRatio-aware, greyscale by default
+    const view: RadarView | null = entry
+      ? radarView(entry, shownLevel === "lower", box.w, box.h, zoom, pan)
+      : null;
+    const viewBox = Math.min(box.w, box.h);
+    const toScreen = (x: number, y: number) => (view ? viewWorld(view, x, y) : { x: 0, y: 0 });
+    const radiusPx = (world: number) => (view ? viewRadius(view, world) : 0);
 
-    const background = entry ? radarImage : meshImage;
-    if (background && background.complete) {
-      ctx.save();
-      ctx.translate(box.w / 2 + pan.x, box.h / 2 + pan.y);
-      ctx.scale(zoom, zoom);
-      ctx.filter = "brightness(1.35) contrast(1.08)";
-      ctx.drawImage(background, -size / 2, -size / 2, size, size);
-      ctx.filter = "none";
-      ctx.restore();
+    if (view) {
+      drawRadar(ctx, radarImage, view, colour);
+      if (!radarImage) {
+        ctx.fillStyle = "#101014";
+        ctx.fillRect(view.x, view.y, view.width, view.height);
+      }
     } else {
       ctx.fillStyle = "#101014";
       ctx.fillRect(0, 0, box.w, box.h);
@@ -315,35 +379,31 @@ function ReplayStage(props: StageProps) {
     // ---- utility (real flight path, then the effect with its real lifetime)
     for (const item of data.utility) {
       const side = item.side === "a" ? sideOfTeam(data.round, "a") : sideOfTeam(data.round, "b");
-      const colour = side ? sideHex(side) : "#c9c9d1";
+      const sideTint = side ? sideHex(side) : "#c9c9d1";
       const inFlight = tick >= item.throw_tick && tick < item.detonate_tick;
       if (inFlight) {
         const point = pointOnPath(item, tick);
         if (!point) continue;
         const screen = toScreen(point[0], point[1]);
-        const trail: { x: number; y: number }[] = [];
-        for (const step of item.path) {
-          if (step[0] <= tick && tick - step[0] <= rate * 1.6) {
-            trail.push(toScreen(step[1], step[2]));
-          }
-        }
-        if (trail.length > 1) {
-          ctx.beginPath();
-          ctx.strokeStyle = item.kind === "decoy" ? "rgba(120,230,150,0.5)" : "rgba(255,255,255,0.3)";
-          ctx.lineWidth = 1.5;
-          ctx.moveTo(trail[0].x, trail[0].y);
-          for (const spot of trail.slice(1)) ctx.lineTo(spot.x, spot.y);
-          ctx.stroke();
-        }
+        drawTracer(ctx, item, tick, toScreen, 0.75);
         const icon = cachedImage(grenadeIcon(item.kind));
-        if (icon) ctx.drawImage(icon, screen.x - 10, screen.y - 10, 20, 20);
-        else {
+        const iconH = 18;
+        if (icon) {
+          const iconW = iconH * (icon.naturalWidth / Math.max(1, icon.naturalHeight));
+          ctx.drawImage(icon, screen.x - iconW / 2, screen.y - iconH / 2, iconW, iconH);
+        } else {
           ctx.beginPath();
           ctx.fillStyle = "#fff";
           ctx.arc(screen.x, screen.y, 3, 0, Math.PI * 2);
           ctx.fill();
         }
         continue;
+      }
+      // after it lands the dashed path fades out (§8.4: "dashed line ... that fades after landing")
+      const landed = item.detonate_tick;
+      if (tick >= landed && tick <= landed + rate * 1.4) {
+        drawTracer(ctx, item, Math.min(tick, item.path[item.path.length - 1]?.[0] ?? tick),
+          toScreen, 0.6 * (1 - (tick - landed) / (rate * 1.4)));
       }
       const burst = item.detonate_tick;
       if (item.kind === "flash" || item.kind === "he") {
@@ -368,7 +428,7 @@ function ReplayStage(props: StageProps) {
         ctx.fillStyle = "rgba(218,222,230,0.55)";
         ctx.arc(centre.x, centre.y, radius, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = colour;
+        ctx.strokeStyle = sideTint;
         ctx.lineWidth = 1.5;
         ctx.stroke();
         const fraction = (item.end - tick) / Math.max(1, item.end - item.start);
@@ -501,19 +561,20 @@ function ReplayStage(props: StageProps) {
     // label layout: dead players first, then alive, pushed up so pills do not overlap
     const sorted = [...labels].sort((a, b) => (a.dead === b.dead ? a.y - b.y : a.dead ? -1 : 1));
     const boxes: { left: number; right: number; top: number; bottom: number }[] = [];
-    const zoomedOut = zoom < 1.08 || size < 520;
+    const zoomedOut = zoom < 1.08 || viewBox < 520;
+    const labelFont = condensedFont(12, 600);
     for (const player of sorted) {
       const screen = toScreen(player.x, player.y);
       const alpha = player.dim ? 0.28 : 1;
       ctx.globalAlpha = alpha;
       if (player.dead) {
         ctx.strokeStyle = sideHex(player.side);
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 2.2;
         ctx.beginPath();
-        ctx.moveTo(screen.x - 4, screen.y - 4);
-        ctx.lineTo(screen.x + 4, screen.y + 4);
-        ctx.moveTo(screen.x + 4, screen.y - 4);
-        ctx.lineTo(screen.x - 4, screen.y + 4);
+        ctx.moveTo(screen.x - 4.5, screen.y - 4.5);
+        ctx.lineTo(screen.x + 4.5, screen.y + 4.5);
+        ctx.moveTo(screen.x + 4.5, screen.y - 4.5);
+        ctx.lineTo(screen.x - 4.5, screen.y + 4.5);
         ctx.stroke();
         ctx.globalAlpha = 1;
         continue;
@@ -523,11 +584,10 @@ function ReplayStage(props: StageProps) {
       const text = zoomedOut ? shortName({ name: full, label: player.label }) : full;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      const font = "600 11px ui-sans-serif, system-ui";
-      ctx.font = font;
-      const width = ctx.measureText(text).width + 12;
-      const height = 16;
-      const labelY = screen.y - 34;
+      ctx.font = labelFont;
+      const width = ctx.measureText(text).width + 10;
+      const height = 15;
+      const labelY = screen.y - 26;
       let top = labelY - height / 2;
       for (let guard = 0; guard < 8; guard += 1) {
         const collision = boxes.find((box) => Math.abs((box.top + box.bottom) / 2 - (top + height / 2)) < height + 2
@@ -537,52 +597,63 @@ function ReplayStage(props: StageProps) {
       }
       boxes.push({ left: screen.x - width / 2, right: screen.x + width / 2, top,
         bottom: top + height });
-      // weapon icon above the pill
+      // leader line when the pill had to move away from its dot
+      const leader = top + height / 2 < labelY - height / 2 - 1;
+      if (leader) {
+        ctx.beginPath();
+        ctx.strokeStyle = "rgba(255,255,255,0.55)";
+        ctx.lineWidth = 1;
+        ctx.moveTo(screen.x, screen.y - 7);
+        ctx.lineTo(screen.x, top + height);
+        ctx.stroke();
+      }
+      // weapon icon above the pill, aspect ratio kept
       const icon = cachedImage(player.weaponUrl);
-      if (icon) ctx.drawImage(icon, screen.x - 11, top - 16, 22, 14);
-      // name pill: side colour with dark text
+      if (icon) {
+        const iconH = 12;
+        const iconW = iconH * (icon.naturalWidth / Math.max(1, icon.naturalHeight));
+        ctx.drawImage(icon, screen.x - iconW / 2, top - iconH - 1, iconW, iconH);
+      }
+      // name pill: side colour with dark text, condensed face
       ctx.fillStyle = sideHex(player.side);
       ctx.beginPath();
-      ctx.roundRect(screen.x - width / 2, top, width, height, 4);
+      ctx.roundRect(screen.x - width / 2, top, width, height, 3);
       ctx.fill();
       ctx.fillStyle = "#0b0b0c";
-      ctx.font = font;
+      ctx.font = labelFont;
       ctx.fillText(text, screen.x, top + height / 2 + 0.5);
       // bomb icon next to the pill
       if (player.bomb) {
         const bombIcon = cachedImage("/killicons/c4.svg");
-        if (bombIcon) ctx.drawImage(bombIcon, screen.x + width / 2 + 2, top - 1, 14, 14);
+        if (bombIcon) ctx.drawImage(bombIcon, screen.x + width / 2 + 2, top + 1, 12, 12);
       }
-      // view cone / direction tick
+      // pin: filled circle with a pointed tip in the facing direction (§8.3)
       const yaw = columnAt(data.frames, player.label, "yaw", tick) ?? 0;
       const radians = (yaw * Math.PI) / 180;
       const dx = Math.cos(radians);
       const dy = -Math.sin(radians);
-      const cone = ctx.createLinearGradient(screen.x, screen.y, screen.x + dx * 22,
-        screen.y + dy * 22);
-      cone.addColorStop(0, sideHex(player.side));
-      cone.addColorStop(1, "rgba(0,0,0,0)");
-      ctx.beginPath();
-      ctx.moveTo(screen.x + dx * 6, screen.y + dy * 6);
-      ctx.lineTo(screen.x + dx * 22 - dy * 5, screen.y + dy * 22 + dx * 5);
-      ctx.lineTo(screen.x + dx * 22 + dy * 5, screen.y + dy * 22 - dx * 5);
-      ctx.closePath();
-      ctx.fillStyle = cone;
-      ctx.fill();
-      // dot
-      ctx.beginPath();
-      ctx.fillStyle = sideHex(player.side);
+      const radius = player.label === focus ? 6.5 : 5.5;
+      const tip = radius * 2.5;
+      const halfBase = radius * 0.8;
+      const pin = new Path2D();
+      pin.arc(screen.x, screen.y, radius, 0, Math.PI * 2);
+      pin.moveTo(screen.x + dx * radius * 0.2 - dy * halfBase,
+        screen.y + dy * radius * 0.2 + dx * halfBase);
+      pin.lineTo(screen.x + dx * tip, screen.y + dy * tip);
+      pin.lineTo(screen.x + dx * radius * 0.2 + dy * halfBase,
+        screen.y + dy * radius * 0.2 - dx * halfBase);
+      pin.closePath();
       ctx.strokeStyle = "#ffffff";
-      ctx.lineWidth = 1.5;
-      ctx.arc(screen.x, screen.y, player.label === focus ? 6.5 : 5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+      ctx.lineWidth = 3;
+      ctx.stroke(pin);
+      ctx.fillStyle = sideHex(player.side);
+      ctx.fill(pin);
       // blind ring
       if (player.blind) {
         ctx.beginPath();
         ctx.strokeStyle = "rgba(255,255,255,0.9)";
         ctx.lineWidth = 2;
-        ctx.arc(screen.x, screen.y, 10, 0, Math.PI * 2);
+        ctx.arc(screen.x, screen.y, 11, 0, Math.PI * 2);
         ctx.stroke();
       }
       // plant / defuse progress
@@ -590,21 +661,21 @@ function ReplayStage(props: StageProps) {
         ctx.beginPath();
         ctx.strokeStyle = player.defusing ? SIDE_HEX.CT : SIDE_HEX.T;
         ctx.lineWidth = 3;
-        ctx.arc(screen.x, screen.y, 9, -Math.PI / 2,
+        ctx.arc(screen.x, screen.y, 10, -Math.PI / 2,
           -Math.PI / 2 + Math.PI * 2 * Math.max(0, Math.min(1, player.progress)));
         ctx.stroke();
       }
       if (player.scoped) {
         ctx.beginPath();
-        ctx.fillStyle = "rgba(255,255,255,0.6)";
-        ctx.arc(screen.x + 7, screen.y - 7, 2, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(255,255,255,0.7)";
+        ctx.arc(screen.x + 8, screen.y - 8, 2, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.globalAlpha = 1;
     }
     ctx.globalAlpha = 1;
-  }, [data, tick, box, zoom, pan, level, focus, entry, plan, radarImage, meshImage, radars,
-    shownLevel, lowerMap, tickrate, iconRev, assetRev]);
+  }, [data, tick, box, zoom, pan, level, focus, entry, radarImage, radars,
+    shownLevel, lowerMap, tickrate, iconRev, assetRev, colour]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -637,8 +708,8 @@ function ReplayStage(props: StageProps) {
         <canvas ref={canvasRef} className="block h-full w-full border border-line bg-paper-deep"
           aria-label={`Top-down replay of round ${data.round.round_no}`} />
         {/* clock, top-centre over the map */}
-        <div className="pointer-events-none absolute left-1/2 top-1 -translate-x-1/2 border border-line bg-paper/85 px-2 py-0.5">
-          <span className={`num text-caption ${data.round.plant_tick !== null && tick >= data.round.plant_tick ? "text-bad" : "text-ink"}`}>
+        <div className="pointer-events-none absolute left-1/2 top-1 -translate-x-1/2 rounded border border-line bg-paper/85 px-2.5 py-1">
+          <span className={`num text-body-lg font-semibold ${data.round.plant_tick !== null && tick >= data.round.plant_tick ? "text-bad" : "text-ink"}`}>
             {clock(data.round.plant_tick !== null && tick >= data.round.plant_tick
               ? Math.max(0, C4_SECONDS - (tick - data.round.plant_tick) / tickrate)
               : (tick >= (data.round.end_tick ?? Infinity) ? 0
@@ -655,12 +726,12 @@ function ReplayStage(props: StageProps) {
           </button>
         ) : null}
         <button type="button" onClick={onToggleFullscreen}
-          className="absolute right-1 top-1 border border-line bg-paper/85 px-2 py-1 text-micro text-muted hover:text-ink"
+          className="absolute bottom-1 right-1 border border-line bg-paper/85 px-1.5 py-0.5 text-micro text-muted hover:text-ink"
           title="Fullscreen (F) · Esc leaves">
-          {fullscreen ? "Exit" : "Fullscreen"}
+          {fullscreen ? "Exit" : "⛶"}
         </button>
         <span className="pointer-events-none absolute bottom-1 left-1 text-micro text-faint">
-          {data.map?.map}
+          {data.map_name}
           {yourTeam ? " · your team's replay" : ""}
         </span>
       </div>
@@ -678,25 +749,27 @@ function KillFeed({ data, tick }: { data: ReplayResponse; tick: number }) {
   };
   const rate = data.round.tickrate || 64;
   const rows = data.kills
-    .filter((kill) => kill.tick <= tick && tick - kill.tick <= 5 * rate)
-    .slice(-5);
+    .filter((kill) => kill.tick <= tick && tick - kill.tick <= FEED_SECONDS * rate)
+    .slice(-FEED_ROWS);
   if (!rows.length) return null;
   return (
-    <ul className="pointer-events-none absolute right-1 top-8 w-[250px] space-y-0.5 text-right">
+    <ul className="pointer-events-none absolute right-1.5 top-9 w-[260px] space-y-0.5 text-right">
       {rows.map((kill) => {
         const age = (tick - kill.tick) / rate;
         return (
           <li key={`${kill.tick}-${kill.victim}`}
-            className="flex items-center justify-end gap-1.5 text-caption [text-shadow:0_1px_2px_rgba(0,0,0,0.9)]"
-            style={{ opacity: Math.max(0.15, 1 - age / 5) }}>
+            className="flex items-center justify-end gap-1.5 text-body [text-shadow:0_1px_2px_rgba(0,0,0,0.9)]"
+            style={{ opacity: Math.max(0, 1 - Math.max(0, age - FEED_SECONDS + FEED_FADE) / FEED_FADE) }}>
             <span style={{ color: sideColor(sideOfTeam(data.round, teams.get(kill.attacker ?? "") ?? null) ?? "T") }}>
               {display(kill.attacker)}
             </span>
             {weaponIcon(kill.weapon) ? (
-              <img src={weaponIcon(kill.weapon)!} alt={weaponName(kill.weapon)} className="h-4 w-7 opacity-95" />
+              <img src={weaponIcon(kill.weapon)!} alt={weaponName(kill.weapon)}
+                className="h-4 w-auto max-w-8 opacity-95" />
             ) : null}
             {deathNotices(kill).map((flag) => (
-              <img key={flag} src={`/killicons/deathnotice/${flag}.svg`} alt={flag} className="h-3.5 w-3.5" />
+              <img key={flag} src={`/killicons/deathnotice/${flag}.svg`} alt={flag}
+                className="h-4 w-4" />
             ))}
             <span style={{ color: sideColor(sideOfTeam(data.round, teams.get(kill.victim ?? "") ?? null) ?? "CT") }}>
               {display(kill.victim)}
@@ -719,51 +792,58 @@ type PanelPlayer = {
 function TeamPanel({ title, side, score, winProbability, players, focus, onFocus }:
   { title: string; side: Side; score: number; winProbability: number | null;
     players: PanelPlayer[]; focus: string | null; onFocus: (label: string | null) => void }) {
+  const tone = { background: winChanceBackground(winProbability), color: "#ffffff" };
   return (
-    <aside className="flex w-[168px] shrink-0 flex-col justify-center gap-2 max-lg:w-full">
-      <header className="flex items-center gap-1.5 text-caption">
-        <span className="grid h-5 w-5 place-items-center text-micro font-bold text-paper"
+    <aside className="flex w-full shrink-0 flex-col justify-center gap-2 lg:w-[var(--replay-panel)]">
+      <header className="flex h-7 items-center gap-2">
+        <span className="grid h-7 w-7 shrink-0 place-items-center text-micro font-bold text-paper"
           style={{ background: sideColor(side) }}>{side === "T" ? "T" : "CT"}</span>
-        <span className="truncate text-ink">{title}</span>
-        <span className="ml-auto border border-line px-1 text-micro text-muted">
+        <span className="min-w-0 flex-1 truncate text-body-lg font-bold uppercase tracking-wide text-ink">
+          {title}
+        </span>
+        <span className="num rounded px-1.5 py-1 text-caption font-bold"
+          style={tone} title="live win chance">
           {winProbability === null ? "–" : `${winProbability}%`}
         </span>
-        <span className="num text-body text-ink">{score}</span>
+        <span className="num text-body-lg font-bold leading-none text-ink">{score}</span>
       </header>
       <ul className="space-y-1">
         {players.map((player) => (
           <li key={player.label}>
             <button type="button" onClick={() => onFocus(focus === player.label ? null : player.label)}
-              className={`w-full border px-1.5 py-1 text-left transition-colors ${player.alive ? "border-line bg-raise/30 hover:bg-raise/60" : "border-transparent bg-white/[0.02] opacity-45"} ${focus === player.label ? "ring-1 ring-signal" : ""}`}>
-              <div className="flex h-[18px] items-center gap-1" style={{ background: player.alive ? sideColor(side) : "transparent" }}>
-                <span className="truncate px-1 text-micro font-semibold" style={{ color: player.alive ? "#0b0b0c" : "var(--color-muted)", textDecoration: player.alive ? "none" : "line-through" }}>
+              className={`w-full text-left transition-opacity ${player.alive ? "opacity-100" : "opacity-55"} ${focus === player.label ? "outline outline-1 outline-signal" : ""}`}>
+              <div className="flex h-[26px] items-center gap-1 rounded-sm px-1.5"
+                style={{ background: player.alive ? BAR[side] : "rgba(255,255,255,0.06)" }}>
+                <span className={`truncate text-body font-medium ${player.alive ? "text-ink" : "text-muted line-through"}`}>
                   {player.name}
                 </span>
-                <span className="num ml-auto pr-1 text-micro" style={{ color: player.alive ? "#0b0b0c" : "var(--color-muted)", textDecoration: player.alive ? "none" : "line-through" }}>
+                <span className={`num ml-auto text-body ${player.alive ? "text-ink" : "text-muted line-through"}`}>
                   {player.alive ? (player.money === null ? "–" : `$${player.money}`) : ""}
                 </span>
               </div>
-              <div className="mt-1 flex items-center gap-1 text-micro text-muted">
+              <div className="mt-0.5 flex h-[22px] items-center gap-1.5 px-0.5 text-caption text-muted">
                 {player.alive ? (
                   <>
                     <ArmorIcon helmet={player.helmet} value={player.armor} />
                     {player.weapon && weaponIcon(player.weapon) ? (
-                      <img src={weaponIcon(player.weapon)!} alt={weaponName(player.weapon)} className="h-3.5 w-6" />
+                      <img src={weaponIcon(player.weapon)!} alt={weaponName(player.weapon)}
+                        className="h-4 w-auto max-w-9" />
                     ) : null}
-                    <span className="ml-auto flex items-center gap-0.5">
+                    <span className="ml-auto flex items-center gap-1">
                       <UtilIcon kind="smoke" count={player.smoke} />
                       <UtilIcon kind="flash" count={player.flash} />
                       <UtilIcon kind="he" count={player.he} />
                       <UtilIcon kind="molly" count={player.molly} />
-                      {player.kit ? <span className="border border-ct px-0.5 text-micro text-ct">kit</span> : null}
-                      {player.bomb ? <img src="/killicons/c4.svg" alt="C4" className="h-3 w-3" /> : null}
+                      {player.kit ? <span className="text-caption text-ct">kit</span> : null}
+                      {player.bomb ? <img src="/killicons/c4.svg" alt="C4" className="h-3.5 w-3.5" /> : null}
                     </span>
                   </>
                 ) : (
-                  <span className="flex items-center gap-1">
-                    <span>killed by</span>
+                  <span className="flex items-center gap-1.5">
+                    <span className="text-faint">killed by</span>
                     {player.killerWeapon && weaponIcon(player.killerWeapon) ? (
-                      <img src={weaponIcon(player.killerWeapon)!} alt={weaponName(player.killerWeapon)} className="h-3.5 w-6 opacity-80" />
+                      <img src={weaponIcon(player.killerWeapon)!} alt={weaponName(player.killerWeapon)}
+                        className="h-4 w-auto max-w-9 opacity-80" />
                     ) : null}
                   </span>
                 )}
@@ -779,12 +859,12 @@ function TeamPanel({ title, side, score, winProbability, players, focus, onFocus
 function ArmorIcon({ helmet, value }: { helmet: boolean; value: number | null }) {
   return (
     <span className="flex items-center gap-0.5" title={`armor ${value ?? 0}${helmet ? " + helmet" : ""}`}>
-      <svg viewBox="0 0 12 14" className="h-3.5 w-3" aria-hidden>
+      <svg viewBox="0 0 12 14" className="h-4 w-3.5" aria-hidden>
         <path d="M6 1 11 3v4c0 3-2.2 5.2-5 6-2.8-.8-5-3-5-6V3z"
           fill={value ? "var(--color-muted)" : "none"} stroke="var(--color-muted)" />
         {helmet ? <path d="M3 4h6" stroke="var(--color-paper)" strokeWidth="1.5" /> : null}
       </svg>
-      {value ? <span className="num text-micro">{value}</span> : null}
+      {value ? <span className="num text-caption">{value}</span> : null}
     </span>
   );
 }
@@ -793,8 +873,8 @@ function UtilIcon({ kind, count }: { kind: string; count: number | null }) {
   if (!count) return null;
   return (
     <span className="flex items-center" title={`${count} ${kind}`}>
-      <img src={grenadeIcon(kind) ?? ""} alt={kind} className="h-3 w-3" />
-      <span className="num text-micro">{count}</span>
+      <img src={grenadeIcon(kind) ?? ""} alt={kind} className="h-3.5 w-auto max-w-5" />
+      <span className="num text-caption">{count}</span>
     </span>
   );
 }
@@ -902,7 +982,7 @@ function RoundStrip({ rounds, current, onPick, compact = false }: {
             {halfBreak ? <span className="mx-1 h-4 w-px bg-line" aria-hidden /> : null}
             <button type="button" onClick={() => onPick(round.round_no)}
               title={`Round ${round.round_no}${winningSide ? ` · ${winningSide} won` : ""}`}
-              className={`num border py-0.5 text-micro ${compact ? "w-3 px-0" : "min-w-7 px-1"} ${round.round_no === current ? "border-signal text-ink" : "border-line text-muted hover:text-ink"}`}
+              className={`num border py-0.5 text-caption ${compact ? "h-4 w-3 px-0" : "h-6 min-w-6 px-1"} ${round.round_no === current ? "border-signal text-ink" : "border-line text-muted hover:text-ink"}`}
               style={round.round_no === current ? {} : { background: `color-mix(in srgb, ${colour} 28%, transparent)` }}>
               {compact ? "" : String(round.round_no).padStart(2, "0")}
             </button>
@@ -948,7 +1028,7 @@ function PlaybackBar({ tick, from, to, tickrate, freezeEnd, playing, speed, kill
             ))}
           </div>
         </div>
-        <span className="num w-12 text-right text-caption text-muted">
+        <span className="num w-14 text-right text-body text-ink">
           {secondsFromTick({ round: { freeze_end_tick: freezeEnd } }, tick, tickrate)}s
         </span>
         <div className="flex flex-wrap items-center gap-0.5">
@@ -974,7 +1054,7 @@ function PlaybackBar({ tick, from, to, tickrate, freezeEnd, playing, speed, kill
 }
 
 // --------------------------------------------------------------------------- main
-export function ReplayView({ matchId, rounds, yourTeam, tickrate, onAsk }: Props) {
+export function ReplayView({ matchId, map, rounds, yourTeam, tickrate, onAsk }: Props) {
   const [roundParam, setRoundParam] = useQueryParam("round");
   const [timeParam, setTimeParam] = useQueryParam("t");
   const roundNo = useMemo(() => {
@@ -1006,9 +1086,57 @@ export function ReplayView({ matchId, rounds, yourTeam, tickrate, onAsk }: Props
   const autoPlayRef = useRef(false);
   const [roundFilter, setRoundFilter] = useState<"all" | "CT" | "T">("all");
   const [compactRounds, setCompactRounds] = useState(false);
+  const [radarColour, setRadarColour] = useState(false);
+  // the HUD fills the rest of the viewport on desktop (the map stays the biggest element, §8.2);
+  // on a phone the panels stack under the map and the page scrolls like cs2lens' mobile layout
+  const [hudHeight, setHudHeight] = useState<number | null>(null);
+  const [wide, setWide] = useState(true);
 
   useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const query = window.matchMedia("(min-width: 1024px)");
+    const update = () => setWide(query.matches);
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
+
+  useEffect(() => {
+    if (fullscreen || !wide) {
+      setHudHeight(null);
+      return;
+    }
+    let frame = 0;
+    let left = 120;                     // the shell only exists once the round has loaded
+    const tick = () => {
+      const node = shellRef.current;
+      if (node) {
+        const next = Math.max(430, Math.round(window.innerHeight - node.getBoundingClientRect().top - 56));
+        setHudHeight((current) => (current === next ? current : next));
+      }
+      left -= 1;
+      if (left > 0) frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    window.addEventListener("resize", tick);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("resize", tick);
+    };
+  }, [fullscreen, data, wide]);
+  useEffect(() => {
     loadRadars().then(setRadars).catch(() => setRadars(null));
+  }, []);
+
+  // the condensed label face is a webfont: draw again once it is ready (§8.3)
+  useEffect(() => {
+    let alive = true;
+    void ensureCondensedFont().then(() => {
+      if (alive) setIconRev((value) => value + 1);
+    });
+    return () => {
+      alive = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -1270,30 +1398,36 @@ export function ReplayView({ matchId, rounds, yourTeam, tickrate, onAsk }: Props
 
   return (
     <div ref={shellRef}
+      style={fullscreen || hudHeight === null ? undefined : { height: hudHeight }}
       className={fullscreen
         ? "fixed inset-0 z-50 flex flex-col bg-paper p-2"
-        : "rounded border border-line bg-paper/40 p-2"}>
-      <div className={fullscreen ? "flex min-h-0 flex-1 flex-col" : "flex flex-col"}>
+        : "flex flex-col rounded border border-line bg-paper/40 p-2"}>
+      <div className={fullscreen
+        ? "flex min-h-0 flex-1 flex-col"
+        : "flex min-h-0 flex-1 flex-col"}>
         <div className="mb-1 flex items-center justify-between gap-2 text-micro text-faint">
           <span>Round {roundNo} · {data.round.plant_site ? `site ${data.round.plant_site}` : "no plant"} · {Math.round(seconds)}s</span>
           <span className="hidden sm:inline">space play · ←→ 5 s · ↑↓ rounds · −+ speed · L level · C setpos · Z reset · F fullscreen</span>
         </div>
         <div className={fullscreen
-          ? "grid min-h-0 flex-1 grid-cols-[168px_minmax(0,1fr)_168px] gap-2 max-lg:grid-cols-1 max-lg:overflow-y-auto"
-          : "grid min-h-0 grid-cols-[168px_minmax(0,1fr)_168px] gap-2 max-lg:grid-cols-1"}>
-          <div className="order-2 flex h-full min-h-0 flex-col justify-center lg:order-1">
+          ? "grid min-h-0 flex-1 grid-cols-[var(--replay-panel)_minmax(0,1fr)_var(--replay-panel)] gap-2.5 max-lg:grid-cols-1 max-lg:overflow-y-auto"
+          : "grid min-h-0 flex-1 grid-cols-[var(--replay-panel)_minmax(0,1fr)_var(--replay-panel)] gap-2.5 max-lg:grid-cols-1"}>
+          <div className="order-2 flex min-h-0 flex-col justify-center lg:order-1">
             <TeamPanel title={teamLabel(tTeam ?? "a")} side="T" score={tTeam ? scores[tTeam] : 0}
               winProbability={wpAt(tTeam ?? "a")} players={panelPlayers(tTeam ?? "a")}
               focus={focus} onFocus={setFocus} />
           </div>
-          <div className={`${layer} order-1 lg:order-2`}>
-            <div className={fullscreen ? "relative flex min-h-0 flex-1" : "relative flex h-[calc(100vh-330px)] min-h-[380px] max-h-[72vh]"}>
+          <div className={`${layer} order-1 min-h-0 lg:order-2`}>
+            <div className={fullscreen
+              ? "relative flex min-h-0 flex-1"
+              : "relative flex h-[46vh] min-h-[300px] flex-1 lg:h-auto"}>
               <ReplayStage data={data} tick={tick} radars={radars} zoom={zoom} pan={pan}
                 level={level} focus={focus} onFocus={setFocus} onHover={setHover}
                 onToggleLevel={(next) => setLevel(next)}
                 onToggleFullscreen={toggleFullscreen} fullscreen={fullscreen}
-                hasLower={Boolean(radarFor(radars, data.map?.map)?.lower_image)}
+                hasLower={Boolean(radarFor(radars, data.map_name)?.lower_image)}
                 yourTeam={yourTeam} tickrate={tickrate} iconRev={iconRev}
+                colour={radarColour}
                 onZoom={(factor) => setZoom((current) => {
                   const next = Math.max(1, Math.min(4, current * factor));
                   if (next === 1) setPan({ x: 0, y: 0 });
@@ -1335,6 +1469,11 @@ export function ReplayView({ matchId, rounds, yourTeam, tickrate, onAsk }: Props
                       onClick={() => window.dispatchEvent(new CustomEvent("ia-paint-clear"))}>clear</button>
                   </div>
                 ) : null}
+                <button type="button" onClick={() => setRadarColour(!radarColour)}
+                  className={`border px-1.5 py-0.5 text-micro ${radarColour ? "border-signal text-ink" : "border-line text-muted hover:text-ink"}`}
+                  title={radarColour ? "Radar: original colours (click for grey)" : "Radar: grey like cs2lens (click for colours)"}>
+                  {radarColour ? "colour" : "grey"}
+                </button>
                 <button type="button" onClick={() => setTool(tool === "paint" ? "none" : "paint")}
                   className={`border px-1.5 py-0.5 text-micro ${tool === "paint" ? "border-signal text-ink" : "border-line text-muted hover:text-ink"}`}
                   title="Paint (P)">✎</button>
@@ -1377,13 +1516,6 @@ export function ReplayView({ matchId, rounds, yourTeam, tickrate, onAsk }: Props
                 </div>
               ) : null}
             </div>
-            <PlaybackBar tick={tick} from={from} to={to} tickrate={tickrate} freezeEnd={data.round.freeze_end_tick} playing={playing}
-              speed={speed} kills={data.kills} plant={data.round.plant_tick}
-              defuse={data.round.defuse_tick} onSeek={seek} onPlay={() => setPlaying((value) => !value)}
-              onSpeed={setSpeed} onStep={(step) => goRound(roundNo + step)}
-              onFullscreen={toggleFullscreen} fullscreen={fullscreen}
-              onAsk={onAsk ? () => onAsk(roundNo, Math.round(seconds)) : undefined}
-              roundNo={roundNo} />
           </div>
           <div className="order-3 flex h-full min-h-0 flex-col justify-center">
             <TeamPanel title={teamLabel(ctTeam ?? "b")} side="CT" score={ctTeam ? scores[ctTeam] : 0}
@@ -1391,8 +1523,16 @@ export function ReplayView({ matchId, rounds, yourTeam, tickrate, onAsk }: Props
               focus={focus} onFocus={setFocus} />
           </div>
         </div>
-        <div className="mt-1 border-t border-line pt-1">
+        {/* bottom bar, full width like cs2lens: round strip, then playback */}
+        <div className="mt-1.5 shrink-0 border-t border-line pt-1.5">
           <RoundStrip rounds={rounds.filter((round) => roundFilter === "all" || round.winner_side === roundFilter)} current={roundNo} compact={compactRounds} onPick={goRound} />
+          <PlaybackBar tick={tick} from={from} to={to} tickrate={tickrate} freezeEnd={data.round.freeze_end_tick} playing={playing}
+            speed={speed} kills={data.kills} plant={data.round.plant_tick}
+            defuse={data.round.defuse_tick} onSeek={seek} onPlay={() => setPlaying((value) => !value)}
+            onSpeed={setSpeed} onStep={(step) => goRound(roundNo + step)}
+            onFullscreen={toggleFullscreen} fullscreen={fullscreen}
+            onAsk={onAsk ? () => onAsk(roundNo, Math.round(seconds)) : undefined}
+            roundNo={roundNo} />
         </div>
       </div>
     </div>

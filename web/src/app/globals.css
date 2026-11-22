@@ -328,3 +328,33 @@ body {
     animation-duration: 0.01ms !important;
   }
 }
+
+/*
+ * Replay HUD geometry (docs/design/replay-standard.md 8.2), taken from cs2lens at 1440 and 1920:
+ * the team panel is 20vw - 40 wide (248 px at 1440, 344 at 1920) and never wider than 340 px; the
+ * map keeps the rest and the whole HUD fits one viewport without scrolling.
+ */
+:root {
+  --replay-panel: clamp(232px, calc(20vw - 40px), 340px);
+}
+
+/*
+ * Replay / Map Zones need the viewport: the match header collapses to one compact row on those two
+ * tabs so the HUD (map + team panels + playback) fits without scrolling (replay-standard 8.2).
+ */
+.match-compact {
+  margin-top: 0.25rem;
+  padding-bottom: 0.5rem;
+  gap: 0.5rem;
+}
+.match-compact h1 {
+  font-size: var(--text-heading);
+  line-height: 1.1;
+}
+.match-compact p.num {
+  font-size: var(--text-figure);
+  line-height: 1;
+}
+.match-compact > div:last-child {
+  display: none;
+}

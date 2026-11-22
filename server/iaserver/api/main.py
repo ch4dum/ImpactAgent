@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from psycopg_pool import ConnectionPool
 
 from iaserver.api.ratelimit import DailyLimiter, RateLimiter, client_ip
-from iaserver.api.routes import (admin, auth, coach, maps, matches, meta, players, privacy,
+from iaserver.api.routes import (admin, auth, coach, matches, meta, players, privacy,
                                  uploads)
 from iaserver.core.db import api_pool
 from iaserver.core.parquet import ParquetReader
@@ -101,7 +101,7 @@ def create_app(settings: Settings | None = None, *, pool: ConnectionPool | None 
         max_age=600,
     )
 
-    for module in (meta, auth, uploads, matches, maps, coach, players, privacy, admin):
+    for module in (meta, auth, uploads, matches, coach, players, privacy, admin):
         app.include_router(module.router)
     return app
 

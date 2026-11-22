@@ -204,9 +204,6 @@ export type RatingBreakdown = {
 };
 export type ChatHistoryItem = { role: "user" | "assistant"; text: string };
 
-/** Our own top-down map drawing (scripts/build_radar.py, served at `/maps/{map}`). */
-export type MapPlan = { map: string; size: number; x0: number; y0: number; span: number; image: string };
-
 export type ReplayPlayer = { label: string; name: string; team: "a" | "b"; redacted: boolean };
 
 export type ReplayFramePlayer = {
@@ -304,7 +301,8 @@ export type ReplayBombEvent = {
 
 export type ReplayResponse = {
   round: ReplayRoundInfo;
-  map: MapPlan | null;
+  /** the map the round was played on (`de_dust2`): the radar index and the zone file key */
+  map_name: string | null;
   players: ReplayPlayer[];
   weapons: { id: number; name: string | null }[];
   frames: { ticks: number[]; players: ReplayFramePlayer[] };
@@ -438,10 +436,32 @@ export type ZoneEvent = {
   round_no: number;
   tick: number;
   kind: "kill" | "death";
+  /** our position (where the event happened) */
   x: number | null;
   y: number | null;
+  /** the other player: the victim of our kill, or the killer when we died */
+  x2?: number | null;
+  y2?: number | null;
+  /** replay time for the round link (seconds from freeze end), null when unknown */
+  second?: number | null;
   weapon: string | null;
   headshot: boolean;
+};
+
+/** One callout's real nav-mesh polygons (`web/public/zones/<map>.json`, §9). */
+export type ZonePolygon = { outer: [number, number][]; holes: [number, number][][] };
+
+export type ZoneShape = {
+  polygons: ZonePolygon[];
+  /** 0..1 of the full radar image */
+  centroid: [number, number];
+  areas: number;
+};
+
+export type ZonesFile = {
+  map: string;
+  projection: { pos_x: number; pos_y: number; scale: number; width: number; height: number };
+  places: Record<string, ZoneShape>;
 };
 
 export type ZoneStat = {

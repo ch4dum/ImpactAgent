@@ -47,3 +47,5 @@ docs/cs2-maps/
 *.mesh
 *.tri
 *.nav
+# Map Zones build cache (demo place votes; rebuild with scripts/build_zones.py)
+data/zones/

@@ -335,7 +335,6 @@ def get_replay_round(match_id: str, round_no: int, db=Depends(get_db),
 
     One request per round; no steam id (redacted players are just a dot without a name).
     """
-    from iaserver.analysis.radar import map_plan
     from iaserver.analysis.replay_view import build_round, label_map
 
     match = _match_or_404(db, parse_uuid(match_id, "match_id"))
@@ -368,7 +367,6 @@ def get_replay_round(match_id: str, round_no: int, db=Depends(get_db),
         players.append({"label": label_of.get(str(p.get("steam_id"))),
                         "name": f"Player {i + 1}" if redacted else p.get("name"),
                         "team": p.get("team"), "redacted": redacted})
-    plan = map_plan(match.get("map"))
     events = _event_tables(reader, match, arts)
     body = build_round(round_meta={k: round_meta.get(k) for k in (
                           "round_no", "start_tick", "freeze_end_tick", "end_tick", "plant_tick",
@@ -377,7 +375,7 @@ def get_replay_round(match_id: str, round_no: int, db=Depends(get_db),
                        replay_meta=data.get("meta") or {}, replay_round=frame,
                        players=players, label_of=label_of,
                        tickrate=float(match.get("tickrate") or 64), bomb=data.get("bomb"),
-                       plan=plan,
+                       map_name=match.get("map"),
                        kills=events.get("kills"), smokes=events.get("smokes"),
                        detonations=events.get("detonations"), grenades=events.get("grenades"),
                        damages=events.get("damages"), blinds=events.get("blinds"),
@@ -632,7 +630,7 @@ def get_zones(match_id: str, db=Depends(get_db),
         raise HTTPException(status_code=404, detail=f"unknown player label {label!r}")
     body = build_zone_stats(kills=events.get("kills"), damages=events.get("damages"),
                             rounds=rounds, focus=focus, side=side, phase=phase,
-                            economy=economy)
+                            economy=economy, tickrate=int(match.get("tickrate") or 64))
     for zone in body["zones"]:
         zone["tone"] = zone_tone(zone["kd"])
     body["scope"] = scope

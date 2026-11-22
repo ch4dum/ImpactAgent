@@ -1,26 +1,30 @@
-"""Build the replay radar assets (replay-standard §7.1). Not part of the API runtime.
+"""Build the replay / Map Zones radar index (replay-standard §8.1, §9). Not part of the runtime.
 
-    python scripts/replay_maps.py                 # docs/cs2-maps + awpy map_data -> web/public/radar
-    python scripts/replay_maps.py --check         # verify the committed files instead of writing
+    python scripts/replay_maps.py            # web/public/radar + docs/cs2-radars -> maps.json
+    python scripts/replay_maps.py --check    # verify the committed index against the assets
 
-What it does, per map:
- 1. copies `docs/cs2-maps/<map>/radar.png` (+ `radar_lower.png`) to `web/public/radar/`;
- 2. writes `web/public/radar/maps.json` with the game's overview values — `pos_x`, `pos_y`,
-    `scale` and the `verticalsections` altitude bands — taken from awpy's cached `map_data.json`
-    (release 2000940). Nothing here is guessed: a missing entry means "no radar for this map".
- 3. records anchor points sampled from the real collision mesh (`~/.awpy/*/geometry/<map>.mesh`):
-    world position + the pixel it must land on, and only when that pixel is opaque on the radar.
-    The unit tests re-project every anchor and check the image, so a wrong transform fails per map.
+Input (both from ONE pinned game build, see `scripts/fetch_radars.py`):
 
-The mesh format is awpy's: b"AWMH" + u32 version + u32 vertices + u32 triangles, then vertices as
-float32 xyz and triangles as uint32 indices. PNG decoding is pure zlib so the script and the tests
-run in the ImpactAgent environment without Pillow.
+- `web/public/radar/<map>.png` (+ `<map>_lower.png`): Valve's overhead textures, native size;
+- `docs/cs2-radars/<map>.txt`: the game's `resource/overviews/<map>.txt` - `pos_x`, `pos_y`,
+  `scale`, `verticalsections` and the loading-screen spawn / bombsite positions.
+
+Output: `web/public/radar/maps.json` - one entry per map with the projection, the opaque content box,
+the spawn / bombsite anchors and mesh anchors sampled from the nav/collision geometry. Nothing is
+guessed: a map whose texture or overview is missing is simply absent and the replay says so.
+
+Projection. The game's overview values are world units per pixel of a **1024 px** reference image.
+Valve's textures are 1024 wide (so the factor is 1) and the three community maps render at their own
+size through RadGen, whose `scale` is already per image pixel. Either way we store the effective
+`scale` (world units per *image* pixel) so the browser can do `px = (x - pos_x) / scale` and
+`py = (pos_y - y) / scale` for both the image and every overlay drawn on it.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import struct
 import sys
 import zlib
@@ -29,11 +33,12 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
-ASSETS = ROOT / "docs" / "cs2-maps"
 OUT = ROOT / "web" / "public" / "radar"
+INFO = ROOT / "docs" / "cs2-radars"
 CACHE = Path.home() / ".awpy"
+NAV_RELEASE = 2000940
 ANCHORS_PER_MAP = 24
-SAMPLE_STRIDE = 37          # mesh vertices are ordered by triangle; a prime stride spreads them
+SAMPLE_STRIDE = 37          # nav corners are ordered by area; a prime stride spreads them
 
 
 # --------------------------------------------------------------------------- png
@@ -41,7 +46,7 @@ def read_png(path: Path) -> tuple[int, int, np.ndarray]:
     """-> (width, height, rgba uint8[h, w, 4]); 8-bit, non-interlaced.
 
     Supports the colour types the map radars use: 0 grey, 2 RGB, 3 palette, 4 grey+alpha,
-    6 RGBA. Raises ValueError for anything else (the caller then skips the opacity filter).
+    6 RGBA. Raises ValueError for anything else.
     """
     data = path.read_bytes()
     if data[:8] != b"\x89PNG\r\n\x1a\n":
@@ -78,28 +83,35 @@ def read_png(path: Path) -> tuple[int, int, np.ndarray]:
     at = 0
     for y in range(height):
         kind = raw[at]
-        line = np.frombuffer(raw[at + 1:at + 1 + stride], dtype=np.uint8).copy()
-        at += 1 + stride
-        if kind == 1:      # Sub
+        line = np.frombuffer(raw, dtype=np.uint8, count=stride, offset=at + 1).astype(np.int16)
+        at += stride + 1
+        if kind == 0:
+            cur = line
+        elif kind == 1:
+            cur = line.copy()
             for i in range(channels, stride):
-                line[i] = (int(line[i]) + int(line[i - channels])) & 0xFF
-        elif kind == 2:    # Up
-            line = (line.astype(np.int16) + prev).astype(np.uint8)
-        elif kind == 3:    # Average
+                cur[i] = (cur[i] + cur[i - channels]) & 0xFF
+        elif kind == 2:
+            cur = (line + prev) & 0xFF
+        elif kind == 3:
+            cur = np.zeros(stride, dtype=np.int16)
             for i in range(stride):
-                left = int(line[i - channels]) if i >= channels else 0
-                line[i] = (int(line[i]) + ((left + int(prev[i])) >> 1)) & 0xFF
-        elif kind == 4:    # Paeth
+                left = cur[i - channels] if i >= channels else 0
+                cur[i] = (line[i] + ((int(left) + int(prev[i])) >> 1)) & 0xFF
+        elif kind == 4:
+            cur = np.zeros(stride, dtype=np.int16)
             for i in range(stride):
-                a = int(line[i - channels]) if i >= channels else 0
+                a = cur[i - channels] if i >= channels else 0
                 b = int(prev[i])
                 c = int(prev[i - channels]) if i >= channels else 0
                 p = a + b - c
                 pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
                 pred = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-                line[i] = (int(line[i]) + pred) & 0xFF
-        out[y] = line
-        prev = line
+                cur[i] = (line[i] + pred) & 0xFF
+        else:
+            raise ValueError(f"{path.name}: unsupported PNG filter {kind}")
+        out[y] = cur.astype(np.uint8)
+        prev = out[y]
     pixels = out.reshape(height, width, channels)
     if color == 3:
         table = np.frombuffer(palette, dtype=np.uint8).reshape(-1, 3)
@@ -119,33 +131,97 @@ def read_png(path: Path) -> tuple[int, int, np.ndarray]:
     return width, height, rgba
 
 
-# --------------------------------------------------------------------------- data
-def find_map_data() -> tuple[str, dict]:
-    """The newest cached awpy release that has `map_data.json` (real game overview values)."""
-    found = sorted((p for p in CACHE.glob("*/map_data.json")), key=lambda p: p.parent.name)
-    if not found:
-        raise SystemExit("no awpy map_data.json cached: run `python -c "
-                         "\"from awpy.data import map_data; map_data(2000940)\"` first")
-    path = found[-1]
-    return path.parent.name, json.loads(path.read_text(encoding="utf-8"))
+# --------------------------------------------------------------------------- radar_info
+def parse_info(text: str) -> dict:
+    """The game's overview txt -> flat dict of the scalar keys (pos_x, pos_y, scale, ...)."""
+    out: dict = {}
+    for line in text.splitlines():
+        line = line.split("//")[0].replace("{", " ").replace("}", " ").strip()
+        parts = line.replace('"', " ").split()
+        if len(parts) >= 2:
+            try:
+                out[parts[0]] = float(parts[1])
+            except ValueError:
+                pass
+    return out
 
 
-def find_mesh(map_name: str) -> Path | None:
-    found = sorted(CACHE.glob(f"*/geometry/{map_name}.mesh"), key=lambda p: p.parent.parent.name)
+def vertical_bands(text: str) -> dict[str, dict[str, float]]:
+    """`verticalsections` -> {"default": {"max": .., "min": ..}, "lower": {...}}.
+
+    The block is a KV3-ish nested structure, so it is read with a small targeted scan instead of
+    a full parser: section name, then its AltitudeMin / AltitudeMax.
+    """
+    start = text.find("verticalsections")
+    if start < 0:
+        return {}
+    block = text[start:]
+    out: dict[str, dict[str, float]] = {}
+    for match in re.finditer(r'"(\w+)"[^{}]*\{([^}]*)\}', block):
+        name, body = match.group(1), match.group(2)
+        bounds: dict[str, float] = {}
+        for key, sign in (("AltitudeMax", "max"), ("AltitudeMin", "min")):
+            found = re.search(rf'"{key}"\s*"?(-?\d+(?:\.\d+)?)"?', body)
+            if found:
+                bounds[sign] = float(found.group(1))
+        if bounds:
+            out[name] = bounds
+    return out
+
+
+# --------------------------------------------------------------------------- nav anchors
+def find_nav(map_name: str) -> Path | None:
+    found = sorted(CACHE.glob(f"*/navs/{map_name}.nav"))
     return found[-1] if found else None
 
 
-def load_mesh(path: Path) -> np.ndarray:
-    data = path.read_bytes()
-    if data[:4] != b"AWMH":
-        raise ValueError(f"{path.name}: not an awpy mesh")
-    _version, n_verts, _n_tris = struct.unpack("<III", data[4:16])
-    verts = np.frombuffer(data[16:16 + n_verts * 12], dtype="<f4")
-    return verts.reshape(-1, 3).astype(np.float64)
+def nav_anchors(map_name: str, entry: dict, size: tuple[int, int],
+                rgba: np.ndarray, lower: bool) -> list[dict]:
+    """Sample nav-area corners, keep the ones that land on an opaque pixel of this level.
+
+    The read is a plain scan of the `.nav` area headers via awpy's `NavMesh` (release
+    pinned), so the anchors come from the same geometry the game walks on.
+    """
+    nav_file = find_nav(map_name)
+    if nav_file is None:
+        return []
+    from awpy import NavMesh
+
+    nav = NavMesh(str(nav_file))
+    areas = nav.areas
+    width, height = size
+    lower_z = entry.get("lower_z")
+    out: list[dict] = []
+    corners: list[tuple[float, float, float]] = []
+    for row in areas.iter_rows(named=True):
+        if row["hull_index"] != 0:
+            continue
+        if lower_z is not None:
+            is_lower = row["centroid_z"] < lower_z
+            if is_lower != lower:
+                continue
+        area = nav.area(row["area_id"])
+        if area is None:
+            continue
+        corners.extend(tuple(corner) for corner in area["corners"])
+    for x, y, z in corners[::SAMPLE_STRIDE]:
+        px, py = world_to_pixel(entry, x, y)
+        if not (2 <= px < width - 2 and 2 <= py < height - 2):
+            continue
+        if rgba[int(py), int(px), 3] < 128:
+            continue
+        if any(abs(px - a["pixel"][0]) < 20 and abs(py - a["pixel"][1]) < 20 for a in out):
+            continue
+        out.append({"world": [round(float(x), 1), round(float(y), 1), round(float(z), 1)],
+                    "pixel": [round(px, 2), round(py, 2)]})
+        if len(out) >= ANCHORS_PER_MAP:
+            break
+    return out
 
 
+# --------------------------------------------------------------------------- geometry
 def world_to_pixel(entry: dict, x: float, y: float) -> tuple[float, float]:
-    """Game world (x, y) -> radar pixel, origin top-left (replay-standard §7.1)."""
+    """Game world (x, y) -> radar pixel, origin top-left (replay-standard §8.1)."""
     return ((x - entry["pos_x"]) / entry["scale"], (entry["pos_y"] - y) / entry["scale"])
 
 
@@ -154,7 +230,7 @@ def bounds_of(rgba: np.ndarray) -> list[int]:
 
     The radar PNGs carry transparent padding *and* opaque black padding; cropping only by alpha
     left Nuke as a small island in a black square. A pixel counts when it is visible and not
-    near-black, and a row / column counts when at least 0.5% of it is map (ignores stray pixels).
+    near-black, and a row / column counts when at least 0.5% of it is map.
     """
     height, width = rgba.shape[:2]
     alpha = rgba[:, :, 3]
@@ -170,82 +246,88 @@ def bounds_of(rgba: np.ndarray) -> list[int]:
     return [x0, y0, x1 - x0, y1 - y0]
 
 
-def anchors_for(map_name: str, entry: dict, rgba: np.ndarray) -> list[dict]:
-    mesh = find_mesh(map_name)
-    if mesh is None:
-        return []
-    verts = load_mesh(mesh)[::SAMPLE_STRIDE]
-    height, width = rgba.shape[:2]
-    out: list[dict] = []
-    for x, y, z in verts:
-        px, py = world_to_pixel(entry, float(x), float(y))
-        if not (2 <= px < width - 2 and 2 <= py < height - 2):
-            continue
-        if rgba[int(py), int(px), 3] < 128:      # transparent padding is not a map pixel
-            continue
-        # keep the anchors spread over the image instead of one dense corner
-        if any(abs(px - a["pixel"][0]) < 24 and abs(py - a["pixel"][1]) < 24 for a in out):
-            continue
-        out.append({"world": [round(float(x), 1), round(float(y), 1), round(float(z), 1)],
-                    "pixel": [round(px, 2), round(py, 2)]})
-        if len(out) >= ANCHORS_PER_MAP:
-            break
-    return out
-
-
 def build() -> int:
-    version, map_data = find_map_data()
-    OUT.mkdir(parents=True, exist_ok=True)
+    manifest_path = INFO / "manifest.json"
+    if not manifest_path.is_file():
+        raise SystemExit("docs/cs2-radars/manifest.json missing: run scripts/fetch_radars.py")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     maps: dict[str, dict] = {}
-    for folder in sorted(p for p in ASSETS.iterdir() if p.is_dir()):
-        radar = folder / "radar.png"
+    for map_name, meta in sorted(manifest["files"].items()):
+        if not map_name.endswith(".txt"):
+            continue
+        stem = map_name.removeprefix("radar_info/").removesuffix(".txt")
+        radar = OUT / f"{stem}.png"
         if not radar.is_file():
+            print(f"skip {stem}: no radar image")
             continue
-        map_name = folder.name
-        if map_name not in map_data:
-            print(f"skip {map_name}: no awpy map_data")
-            continue
-        lower_img = folder / "radar_lower.png"
+        info = parse_info((INFO / f"{stem}.txt").read_text(encoding="utf-8"))
         width, height, rgba = read_png(radar)
-        entry = {"pos_x": float(map_data[map_name]["pos_x"]),
-                 "pos_y": float(map_data[map_name]["pos_y"]),
-                 "scale": float(map_data[map_name]["scale"])}
-        (OUT / f"{map_name}.png").write_bytes(radar.read_bytes())
+        generated = manifest["files"].get(f"{stem}.png", {}).get("generated") == "RadGen"
+        raw_scale = float(info["scale"])
+        # Valve textures are 1024 px wide; RadGen writes its own size and its scale is per pixel.
+        factor = 1.0 if generated else width / 1024.0
+        entry = {
+            "pos_x": float(info["pos_x"]),
+            "pos_y": float(info["pos_y"]),
+            "scale": raw_scale / factor,
+        }
         item = {
-            "image": f"radar/{map_name}.png",
+            "image": f"radar/{stem}.png",
             "width": width,
             "height": height,
             **entry,
+            "raw_scale": raw_scale,
+            "pixel_factor": round(factor, 6),
+            "rotate": info.get("rotate"),
+            "zoom": info.get("zoom"),
             "lower_image": None,
             "lower_z": None,
             "bounds": bounds_of(rgba),
             "lower_bounds": None,
-            "anchors": anchors_for(map_name, entry, rgba),
+            "anchors": nav_anchors(stem, {**entry, "lower_z": None}, (width, height), rgba, False),
+            # loading-screen anchors from Valve's own overview file: [x, y] as image fractions
+            "overview_anchors": {
+                key: [float(info[f"{key}_x"]), float(info[f"{key}_y"])]
+                for key in ("CTSpawn", "TSpawn", "bombA", "bombB")
+                if f"{key}_x" in info and f"{key}_y" in info
+            },
+            "source": "radgen" if generated else "valve",
         }
+        lower_img = OUT / f"{stem}_lower.png"
         if lower_img.is_file():
-            _lw, _lh, lower_pixels = read_png(lower_img)
-            (OUT / f"{map_name}_lower.png").write_bytes(lower_img.read_bytes())
-            sections = (map_data[map_name].get("verticalsections") or {})
-            lower = sections.get("lower") or {}
-            item["lower_image"] = f"radar/{map_name}_lower.png"
+            lower_width, lower_height, lower_pixels = read_png(lower_img)
+            bands = vertical_bands((INFO / f"{stem}.txt").read_text(encoding="utf-8"))
+            lower_band = bands.get("lower") or {}
+            lower_z = lower_band.get("max")
+            item["lower_image"] = f"radar/{stem}_lower.png"
             item["lower_bounds"] = bounds_of(lower_pixels)
-            item["lower_z"] = float(lower.get("AltitudeMax")) if lower.get("AltitudeMax") else None
-            item["lower_anchors"] = anchors_for(map_name, entry, lower_pixels)
-        maps[map_name] = item
-        print(f"{map_name}: {width}x{height}, {len(item['anchors'])} anchors"
-              f"{' + lower' if item['lower_image'] else ''}")
+            item["lower_z"] = float(lower_z) if lower_z is not None else None
+            if item["lower_z"] is not None:
+                entry["lower_z"] = item["lower_z"]
+                item["anchors"] = nav_anchors(stem, entry, (width, height), rgba, False)
+                item["lower_anchors"] = nav_anchors(stem, entry, (lower_width, lower_height),
+                                                    lower_pixels, True)
+        maps[stem] = item
+        print(f"{stem}: {width}x{height} scale={item['scale']:.4f} "
+              f"anchors={len(item['anchors'])}"
+              f"{' + lower ' + str(len(item.get('lower_anchors', []))) if item['lower_image'] else ''}"
+              f" bounds={item['bounds']}")
+
     payload = {
         "source": {
-            "images": "docs/cs2-maps (counterstrike.fandom.com, Valve game assets)",
-            "overview": f"awpy map_data.json release {version} (pos_x / pos_y / scale / "
-                        "verticalsections)",
             "built_by": "scripts/replay_maps.py",
+            "images": f"MurkyYT/cs2-map-icons @ {manifest['commit']} (Valve overhead textures; "
+                      "RadGen renders for de_debris / de_eldorado / de_poseidon)",
+            "overview": "the game's resource/overviews/<map>.txt from the same commit "
+                        "(pos_x / pos_y / scale / verticalsections)",
+            "commit": manifest["commit"],
+            "commit_date": manifest["commit_date"],
         },
         "maps": maps,
     }
     (OUT / "maps.json").write_text(json.dumps(payload, indent=1, sort_keys=True) + "\n",
                                    encoding="utf-8")
-    print(f"wrote {OUT / 'maps.json'} ({len(maps)} maps)")
+    print(f"wrote web/public/radar/maps.json ({len(maps)} maps)")
     return 0
 
 
@@ -264,22 +346,36 @@ def check() -> int:
         width, height, rgba = read_png(image)
         if (width, height) != (entry["width"], entry["height"]):
             problems.append(f"{name}: size changed")
-        for anchor in entry.get("anchors", []):
-            px, py = world_to_pixel(entry, anchor["world"][0], anchor["world"][1])
-            if abs(px - anchor["pixel"][0]) > 0.6 or abs(py - anchor["pixel"][1]) > 0.6:
-                problems.append(f"{name}: anchor moved ({anchor})")
-                break
-            if rgba[int(py), int(px), 3] < 128:
-                problems.append(f"{name}: anchor is transparent ({anchor['pixel']})")
-                break
+        for group in ("anchors", "lower_anchors"):
+            if not entry.get(group):
+                continue
+            pixels = rgba
+            if group == "lower_anchors":
+                lower = OUT / f"{name}_lower.png"
+                if not lower.is_file():
+                    problems.append(f"{name}: missing lower image")
+                    continue
+                _w, _h, pixels = read_png(lower)
+            for anchor in entry.get(group, []):
+                px, py = world_to_pixel(entry, anchor["world"][0], anchor["world"][1])
+                if abs(px - anchor["pixel"][0]) > 0.6 or abs(py - anchor["pixel"][1]) > 0.6:
+                    problems.append(f"{name}: {group} moved ({anchor['world']})")
+                    break
+                if pixels[int(py), int(px), 3] < 128:
+                    problems.append(f"{name}: {group} on a transparent pixel ({anchor['pixel']})")
+                    break
     for problem in problems:
         print(problem)
     print("maps: OK" if not problems else f"maps: {len(problems)} problems")
     return 0 if not problems else 1
 
 
-if __name__ == "__main__":
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="verify the committed assets")
-    args = parser.parse_args()
-    sys.exit(check() if args.check else build())
+    parser.add_argument("--check", action="store_true", help="verify the committed index")
+    args = parser.parse_args(argv)
+    return check() if args.check else build()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

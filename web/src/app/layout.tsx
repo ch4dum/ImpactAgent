@@ -4,6 +4,7 @@ import {
   IBM_Plex_Sans_Thai,
   Instrument_Sans,
   JetBrains_Mono,
+  Saira_Semi_Condensed,
 } from "next/font/google";
 
 import { AppShell } from "@/components/app-shell";
@@ -36,6 +37,14 @@ const mono = JetBrains_Mono({
   variable: "--font-jetbrains",
   display: "swap",
 });
+// Replay / Map Zones labels: a condensed face keeps a player name readable over the radar at
+// 11-12 px (replay-standard §8.3). Saira Semi Condensed is OFL, self-hosted by next/font.
+const condensed = Saira_Semi_Condensed({
+  weight: ["500", "600", "700"],
+  subsets: ["latin"],
+  variable: "--font-condensed",
+  display: "swap",
+});
 
 export const metadata: Metadata = {
   title: `${PRODUCT_NAME} — match review`,
@@ -46,7 +55,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
   return (
     <html
       lang="en"
-      className={`${display.variable} ${body.variable} ${thai.variable} ${mono.variable}`}
+      className={`${display.variable} ${body.variable} ${thai.variable} ${mono.variable} ${condensed.variable}`}
     >
       <body className="min-h-screen">
         <AuthProvider>

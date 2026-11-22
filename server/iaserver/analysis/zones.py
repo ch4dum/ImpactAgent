@@ -13,8 +13,6 @@ green above 1.0, red below, and a zone with no event stays uncoloured — never 
 
 from __future__ import annotations
 
-import math
-
 import pandas as pd
 
 from iaserver.analysis.team import _zones_from_events
@@ -40,11 +38,24 @@ def _buy_of(round_meta: dict, side: str | None) -> str | None:
     return None
 
 
+def _coord(value) -> float | None:
+    """A world coordinate or None for a missing / NaN cell (never a silent 0)."""
+    if value is None or pd.isna(value):
+        return None
+    return round(float(value), 1)
+
+
 def build_zone_stats(*, kills: pd.DataFrame | None, damages: pd.DataFrame | None,
                      rounds: list[dict], focus: set[str],
                      side: str = "all", phase: str = "all",
-                     economy: str = "all", max_points: int = 400) -> dict:
-    """-> {"zones": [...], "kills": n, "deaths": n, "events": n} for the focused players."""
+                     economy: str = "all", max_points: int = 400,
+                     tickrate: int = 64) -> dict:
+    """-> {"zones": [...], "kills": n, "deaths": n, "events": n} for the focused players.
+
+    Every point carries both positions the Map Zones map draws (replay-standard §9): `x`/`y` is
+    where *we* stood (the event's zone) and `x2`/`y2` the other player (the victim of our kill, or
+    the killer when we died), plus `second` - the replay time the round link opens at.
+    """
     by_round = {int(r["round_no"]): r for r in rounds}
     zones = _zones_from_events(kills, damages)
     stats = {name: {"name": name, "x": zone["x"], "y": zone["y"],
@@ -87,10 +98,15 @@ def build_zone_stats(*, kills: pd.DataFrame | None, damages: pd.DataFrame | None
             if len(entry["points"]) < max_points:
                 x = row.get("attacker_x") if we_attacked else row.get("victim_x")
                 y = row.get("attacker_y") if we_attacked else row.get("victim_y")
+                x2 = row.get("victim_x") if we_attacked else row.get("attacker_x")
+                y2 = row.get("victim_y") if we_attacked else row.get("attacker_y")
+                freeze = round_meta.get("freeze_end_tick")
+                second = (round((tick - int(freeze)) / max(1, tickrate))
+                          if freeze is not None and tick >= int(freeze) else None)
                 entry["points"].append({
                     "round_no": int(row.get("round_no") or 0), "tick": tick, "kind": kind,
-                    "x": None if x is None or (isinstance(x, float) and math.isnan(x)) else round(float(x), 1),
-                    "y": None if y is None or (isinstance(y, float) and math.isnan(y)) else round(float(y), 1),
+                    "second": second,
+                    "x": _coord(x), "y": _coord(y), "x2": _coord(x2), "y2": _coord(y2),
                     "weapon": None if pd.isna(row.get("weapon")) else str(row.get("weapon")),
                     "headshot": bool(row.get("headshot")),
                 })

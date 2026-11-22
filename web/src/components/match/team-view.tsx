@@ -3,10 +3,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, ApiError } from "@/lib/api";
-import { API_URL } from "@/lib/env";
-import { toPixels } from "@/lib/replay";
 import { alpha, token } from "@/lib/theme";
-import type { MapPlan, TeamItem, TeamPatterns, TeamResponse } from "@/lib/types";
+import { condensedFont, ensureCondensedFont } from "@/components/match/replay-view";
+import {
+  drawRadar, loadRadars, radarFor, radarView, viewWorld,
+} from "@/lib/replay-map";
+import type { RadarIndex } from "@/lib/replay-map";
+import type { TeamItem, TeamPatterns, TeamResponse } from "@/lib/types";
 import { useTeamLabel } from "@/components/team-names";
 
 type Props = {
@@ -20,12 +23,11 @@ export function TeamView({ matchId, map, onReplay }: Props) {
   const label = useTeamLabel();
   const [data, setData] = useState<TeamResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [plan, setPlan] = useState<MapPlan | null>(null);
+  const [radars, setRadars] = useState<RadarIndex | null>(null);
   const [layer, setLayer] = useState<"deaths" | "entries">("deaths");
   const canvas = useRef<HTMLCanvasElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const image = useRef<HTMLImageElement | null>(null);
-  const mono = useRef("ui-monospace, monospace");
   const drawRef = useRef<() => void>(() => {});
   const [size, setSize] = useState(420);
 
@@ -46,21 +48,24 @@ export function TeamView({ matchId, map, onReplay }: Props) {
     };
   }, [matchId]);
 
+  // the real radar (same asset set as the replay / Map Zones): no mesh drawing anywhere
   useEffect(() => {
     let cancelled = false;
-    api<MapPlan>(`/maps/${map}/meta`)
-      .then((body) => {
+    void ensureCondensedFont();
+    loadRadars()
+      .then((index) => {
         if (cancelled) return;
-        setPlan(body);
+        setRadars(index);
+        const entry = radarFor(index, map);
+        if (!entry) return;
         const img = new Image();
-        img.crossOrigin = "anonymous";
-        img.src = `${API_URL}/maps/${map}`;
+        img.src = `/${entry.image}`;
         img.onload = () => {
           image.current = img;
           drawRef.current();
         };
       })
-      .catch(() => setPlan(null));
+      .catch(() => setRadars(null));
     return () => {
       cancelled = true;
     };
@@ -79,11 +84,10 @@ export function TeamView({ matchId, map, onReplay }: Props) {
 
   const draw = useCallback(() => {
     const element = canvas.current;
-    if (!element || !plan || !data) return;
+    const entry = radarFor(radars, map);
+    if (!element || !entry || !data) return;
     const ctx = element.getContext("2d");
     if (!ctx) return;
-    const family = getComputedStyle(element).fontFamily;
-    if (family) mono.current = family;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const boxWidth = box.current?.clientWidth ?? size;
     const pixels = Math.max(240, Math.min(size, boxWidth));
@@ -97,38 +101,33 @@ export function TeamView({ matchId, map, onReplay }: Props) {
     ctx.clearRect(0, 0, pixels, pixels);
     ctx.fillStyle = token("--color-paper-deep");
     ctx.fillRect(0, 0, pixels, pixels);
-    if (image.current) {
-      ctx.save();
-      ctx.filter = "contrast(1.25) brightness(1.15)";
-      ctx.globalAlpha = 0.94;
-      ctx.drawImage(image.current, 0, 0, pixels, pixels);
-      ctx.restore();
-    }
-    // callout labels at their centroids
-    ctx.font = `9px ${mono.current}`;
-    ctx.fillStyle = alpha("--color-ink", 0.45);
+    const view = radarView(entry, false, pixels, pixels);
+    drawRadar(ctx, image.current, view, false);
+    // callout labels at their centroids, condensed face like the replay
+    ctx.font = condensedFont(11, 500);
+    ctx.fillStyle = alpha("--color-ink", 0.55);
     for (const zone of data.zones) {
-      const point = toPixels(plan, { x: zone.x, y: zone.y }, pixels);
+      const point = viewWorld(view, zone.x, zone.y);
       ctx.fillText(zone.name, point.x + 3, point.y - 3);
     }
     if (layer === "deaths") {
       ctx.fillStyle = alpha("--color-bad", 0.9);
       for (const death of data.deaths) {
-        const point = toPixels(plan, { x: death.x, y: death.y }, pixels);
+        const point = viewWorld(view, death.x, death.y);
         ctx.beginPath();
         ctx.arc(point.x, point.y, 3, 0, Math.PI * 2);
         ctx.fill();
       }
     } else {
-      for (const entry of data.entries) {
-        const point = toPixels(plan, { x: entry.x, y: entry.y }, pixels);
-        ctx.fillStyle = entry.enemy_attacked ? token("--color-terror") : token("--color-ct");
+      for (const entry2 of data.entries) {
+        const point = viewWorld(view, entry2.x, entry2.y);
+        ctx.fillStyle = entry2.enemy_attacked ? token("--color-terror") : token("--color-ct");
         ctx.beginPath();
         ctx.arc(point.x, point.y, 3.5, 0, Math.PI * 2);
         ctx.fill();
       }
     }
-  }, [data, layer, plan, size]);
+  }, [data, layer, map, radars, size]);
 
   useEffect(() => {
     drawRef.current = draw;

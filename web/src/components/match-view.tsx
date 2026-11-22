@@ -306,7 +306,7 @@ export function MatchView({ matchId }: Props) {
           </details>
         </div>
 
-        <header className="mt-4 flex flex-wrap items-end justify-between gap-x-stack-lg gap-y-5 pb-5">
+        <header className={`mt-4 flex flex-wrap items-end justify-between gap-x-stack-lg gap-y-5 pb-5${tab === "replay" || tab === "map-zones" ? " match-compact" : ""}`}>
           <div className="min-w-0">
             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
               <h1 className="display text-display capitalize text-ink sm:text-display-lg">
@@ -434,8 +434,8 @@ export function MatchView({ matchId }: Props) {
               <MapZones matchId={match.match_id} map={match.map} rows={rows}
                 youKey={youRow?.key ?? null} onReplay={openReplay} />
             ) : tab === "replay" ? (
-              <ReplayView matchId={match.match_id} rounds={rounds} yourTeam={yourTeam}
-                tickrate={match.tickrate}
+              <ReplayView matchId={match.match_id} map={match.map} rounds={rounds}
+                yourTeam={yourTeam} tickrate={match.tickrate}
                 onAsk={(roundNo, second) => askRound(`What happened in round ${roundNo}${second === null ? "" : ` around ${second}s`}?`)} />
             ) : tab === "team" ? (
               <>

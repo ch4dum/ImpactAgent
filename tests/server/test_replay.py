@@ -39,8 +39,7 @@ def frame() -> pd.DataFrame:
 
 def build(**overrides) -> dict:
     kwargs = dict(round_meta=ROUND, replay_meta=META, replay_round=frame(), players=PLAYERS,
-                  label_of=LABELS, tickrate=64.0, plan={"map": "de_test", "size": 1024,
-                                                        "x0": 0.0, "y0": 0.0, "span": 1000.0})
+                  label_of=LABELS, tickrate=64.0, map_name="de_test")
     kwargs.update(overrides)
     return build_round(**kwargs)
 
@@ -214,7 +213,7 @@ def test_payload_has_no_steam_ids_and_carries_the_round_and_map():
         assert steam_id not in text
     assert payload["round"]["round_no"] == 2
     assert payload["round"]["tickrate"] == 64.0
-    assert payload["map"]["map"] == "de_test"
+    assert payload["map_name"] == "de_test"
     assert {p["label"] for p in payload["players"]} == {"P1", "P2"}
 
 
@@ -252,7 +251,7 @@ def test_replay_endpoint_serves_one_round(app_env, pg, bundle_dir):
         assert all(sid not in text for sid in stealth)
         # one round only: no other round's kills or bomb path
         assert all(kill["tick"] >= body["frames"]["ticks"][0] for kill in body["kills"])
-        assert "de_" in (body["map"] or {}).get("map", "")
+        assert (body["map_name"] or "").startswith("de_")
         # r3 (replay-standard §5): the HUD data is in the frames, one value per tick
         frame = body["frames"]["players"][0]
         ticks = body["frames"]["ticks"]
@@ -362,12 +361,8 @@ def test_replay_keeps_a_redacted_player_after_the_redact_job(app_env, pg, worker
 
 
 @pytest.mark.integration
-def test_map_plan_is_served_as_a_png(app_env):
-    response = app_env.client.get("/maps/de_mirage")
-    assert response.status_code == 200
-    assert response.headers["content-type"] == "image/png"
-    assert response.content[:8] == b"\x89PNG\r\n\x1a\n"
-    meta = app_env.client.get("/maps/de_mirage/meta").json()
-    assert meta["span"] > 0 and meta["size"] > 0
-    assert app_env.client.get("/maps/not_a_map").status_code == 404
-    assert "de_mirage" in app_env.client.get("/maps").json()["maps"]
+def test_the_mesh_map_plan_endpoints_are_gone(app_env):
+    """§8.1 removed the mesh drawing: the replay uses web/public/radar, not the API."""
+    assert app_env.client.get("/maps/de_mirage").status_code == 404
+    assert app_env.client.get("/maps/de_mirage/meta").status_code == 404
+    assert app_env.client.get("/maps").status_code == 404

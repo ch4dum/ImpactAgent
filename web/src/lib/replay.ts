@@ -1,33 +1,7 @@
-import type { MapPlan } from "@/lib/types";
 import { weaponName as weaponText } from "@/lib/weapon-icons";
 
 /** A 2D point in game units. */
 export type Point = { x: number; y: number };
-
-/**
- * Map plan box (from `GET /maps/{map}/meta`): world -> normalised position.
- *
- * The PNG is drawn with game +y pointing up, so the browser flips y: 0.0 is the bottom of the
- * picture. Keeping the flip here (and not in the image) means one formula for the canvas, the
- * heatmap and the deep-link maths.
- */
-export function project(plan: MapPlan, point: Point): Point {
-  return {
-    x: (point.x - plan.x0) / plan.span,
-    y: 1 - (point.y - plan.y0) / plan.span,
-  };
-}
-
-/** World units -> canvas pixels for a square canvas of `size` CSS pixels. */
-export function toPixels(plan: MapPlan, point: Point, size: number): Point {
-  const unit = project(plan, point);
-  return { x: unit.x * size, y: unit.y * size };
-}
-
-/** Pixels per world unit on a square canvas (utility radii and hit areas scale with it). */
-export function pixelsPerUnit(plan: MapPlan, size: number): number {
-  return plan.span ? size / plan.span : 0;
-}
 
 function lowerBound(ticks: number[], tick: number): number {
   let lo = 0;

@@ -416,7 +416,7 @@ def build_round(*, round_meta: dict, replay_meta: dict, replay_round: pd.DataFra
                 smokes: pd.DataFrame | None = None, detonations: pd.DataFrame | None = None,
                 grenades: pd.DataFrame | None = None, damages: pd.DataFrame | None = None,
                 blinds: pd.DataFrame | None = None, grenade_paths: pd.DataFrame | None = None,
-                bomb_events: pd.DataFrame | None = None, plan: dict | None = None) -> dict:
+                bomb_events: pd.DataFrame | None = None, map_name: str | None = None) -> dict:
     """The `/matches/{id}/replay/{round_no}` body. `players`: label/name/team/redacted."""
     scale = float(replay_meta.get("scale_xyz") or 1.0)
     round_no = int(round_meta["round_no"])
@@ -426,7 +426,7 @@ def build_round(*, round_meta: dict, replay_meta: dict, replay_round: pd.DataFra
         "round": {**round_meta, "tickrate": tickrate,
                   "hz": int(replay_meta.get("hz") or 8),
                   "step_ticks": int(replay_meta.get("step_ticks") or 1)},
-        "map": plan,
+        "map_name": map_name,
         "players": [{"label": p["label"], "name": p["name"], "team": p["team"],
                      "redacted": bool(p.get("redacted"))} for p in players if p.get("label")],
         "weapons": replay_meta.get("weapons") or [],

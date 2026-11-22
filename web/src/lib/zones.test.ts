@@ -1,0 +1,89 @@
+import { describe, expect, it } from "vitest";
+
+import fs from "node:fs";
+import path from "node:path";
+
+import { insideZone, kdColours, zoneBox } from "./zones";
+import type { ZoneShape } from "./types";
+
+const zonesDir = path.join(process.cwd(), "public", "zones");
+const files = fs.existsSync(zonesDir)
+  ? fs.readdirSync(zonesDir).filter((name) => name.endsWith(".json"))
+  : [];
+
+const square: ZoneShape = {
+  polygons: [{ outer: [[0.1, 0.1], [0.3, 0.1], [0.3, 0.3], [0.1, 0.3]], holes: [] }],
+  centroid: [0.2, 0.2],
+  areas: 4,
+};
+
+describe("zone files (§9)", () => {
+  it("exist for the maps we have demos of", () => {
+    expect(files).toEqual(expect.arrayContaining([
+      "de_ancient.json", "de_dust2.json", "de_inferno.json", "de_mirage.json",
+    ]));
+  });
+
+  it("hold real polygons in 0..1 image space with a projection that matches the radar", () => {
+    const radar = JSON.parse(
+      fs.readFileSync(path.join(process.cwd(), "public", "radar", "maps.json"), "utf-8"),
+    ) as { maps: Record<string, { pos_x: number; pos_y: number; scale: number; width: number }> };
+    for (const name of files) {
+      const payload = JSON.parse(fs.readFileSync(path.join(zonesDir, name), "utf-8"));
+      const map = radar.maps[payload.map];
+      expect(map, payload.map).toBeTruthy();
+      expect(payload.projection.pos_x).toBeCloseTo(map.pos_x, 4);
+      expect(payload.projection.pos_y).toBeCloseTo(map.pos_y, 4);
+      expect(payload.projection.scale).toBeCloseTo(map.scale, 4);
+      expect(payload.projection.width).toBe(map.width);
+      const places = Object.entries(payload.places);
+      expect(places.length).toBeGreaterThan(8);
+      for (const [place, zone] of places as [string, ZoneShape][]) {
+        expect(zone.polygons.length, place).toBeGreaterThan(0);
+        for (const polygon of zone.polygons) {
+          expect(polygon.outer.length, place).toBeGreaterThanOrEqual(3);
+          for (const [x, y] of polygon.outer) {
+            expect(x, place).toBeGreaterThanOrEqual(0);
+            expect(x, place).toBeLessThanOrEqual(1);
+            expect(y, place).toBeGreaterThanOrEqual(0);
+            expect(y, place).toBeLessThanOrEqual(1);
+          }
+        }
+        expect(zone.areas, place).toBeGreaterThan(0);
+      }
+    }
+  });
+});
+
+describe("zone helpers", () => {
+  it("hit-tests the real polygon, holes included", () => {
+    expect(insideZone(square, 0.2, 0.2)).toBe(true);
+    expect(insideZone(square, 0.05, 0.2)).toBe(false);
+    const withHole: ZoneShape = {
+      ...square,
+      polygons: [{ outer: square.polygons[0].outer, holes: [[[0.15, 0.15], [0.25, 0.15], [0.25, 0.25], [0.15, 0.25]]] }],
+    };
+    expect(insideZone(withHole, 0.2, 0.2)).toBe(false);
+  });
+
+  it("colours by distance from K/D 1.0 (red -> amber -> green)", () => {
+    const low = kdColours(0.2);
+    const even = kdColours(1);
+    const high = kdColours(2.5);
+    expect(low.strength).toBeGreaterThan(0.4);
+    expect(even.strength).toBe(0);
+    expect(high.strength).toBeGreaterThan(0.4);
+    expect(low.fill).toContain("hsla");
+    expect(high.fill).toContain("hsla");
+    // hue: low near red, high near green
+    const hue = (value: string) => Number(value.match(/hsla\((\d+)/)![1]);
+    expect(hue(low.fill)).toBeLessThan(45);
+    expect(hue(high.fill)).toBeGreaterThan(90);
+    // a zone with no events is only outlined
+    expect(kdColours(null).strength).toBe(0);
+  });
+
+  it("reports a bounding box for the label fit test", () => {
+    expect(zoneBox(square)).toEqual({ x: 0.1, y: 0.1, w: expect.closeTo(0.2, 6), h: expect.closeTo(0.2, 6) });
+  });
+});

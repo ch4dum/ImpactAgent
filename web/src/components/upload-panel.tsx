@@ -12,13 +12,40 @@ import { fileSize } from "@/lib/format";
 import { hashFile, putToPresigned } from "@/lib/hash";
 import type { UploadCreate, UploadRequest } from "@/lib/types";
 
-type Phase = "idle" | "hashing" | "uploading" | "processing" | "done" | "error";
+type Phase = "idle" | "hashing" | "uploading" | "processing" | "done" | "error" | "duplicate";
 
 const STEPS: { key: Phase[]; label: string }[] = [
   { key: ["hashing"], label: "hash" },
   { key: ["uploading"], label: "upload" },
-  { key: ["processing", "done"], label: "parse" },
+  { key: ["processing", "duplicate", "done"], label: "parse" },
 ];
+
+/**
+ * The worker's sub-steps while parsing (`jobs.stage`, server/iaserver/worker). Each carries a rough
+ * budget so the page can show which step is running and how long is left; the parse dominates and
+ * scales with the file size (a ~120 MB demo takes ~40-70 s on the homelab worker).
+ */
+const WORKER_STAGES = [
+  { key: "downloading", label: "downloading the file" },
+  { key: "verifying", label: "verifying the hash" },
+  { key: "parsing", label: "parsing the demo" },
+  { key: "computing", label: "computing metrics" },
+  { key: "storing", label: "storing the match" },
+] as const;
+
+/** Estimated milliseconds per stage for a demo of `megabytes`. */
+function stageBudget(megabytes: number): number[] {
+  const size = Math.max(20, Math.min(400, megabytes));
+  return [4000 + size * 30, 3000 + size * 10, 15000 + size * 260, 8000 + size * 40, 3000 + size * 10];
+}
+
+function humanSeconds(seconds: number): string {
+  if (seconds < 1) return "under a second";
+  if (seconds < 60) return `about ${Math.round(seconds)}s`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = Math.round(seconds % 60);
+  return `about ${minutes}m ${rest}s`;
+}
 
 const ACCEPT = ".dem,.dem.bz2,.dem.gz,.dem.zst";
 
@@ -48,6 +75,7 @@ export function UploadPanel() {
   const [error, setError] = useState<string | null>(null);
   const [matchId, setMatchId] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [stage, setStage] = useState<string | null>(null);
   const mounted = useRef(true);
   const navigated = useRef(false);
 
@@ -59,9 +87,10 @@ export function UploadPanel() {
   }, []);
 
   useEffect(() => {
-    if (phase !== "done" || !matchId || navigated.current) return;
+    if ((phase !== "done" && phase !== "duplicate") || !matchId || navigated.current) return;
     navigated.current = true;
-    const timer = window.setTimeout(() => router.push(`/matches/${matchId}`), 900);
+    const timer = window.setTimeout(() => router.push(`/matches/${matchId}`),
+      phase === "duplicate" ? 1800 : 900);
     return () => window.clearTimeout(timer);
   }, [phase, matchId, router]);
 
@@ -84,6 +113,7 @@ export function UploadPanel() {
           setError(request.error ? "The demo could not be parsed. Try another file." : `The upload ${request.status}.`);
           return;
         }
+        if (request.stage) setStage(String(request.stage).split(" ")[0]);
         setPhase("processing");
       } catch (exc) {
         if (!mounted.current) return;
@@ -125,9 +155,11 @@ export function UploadPanel() {
           body: JSON.stringify({ filename: file.name, size: file.size, sha256 }),
         });
         if (created.status === "done" && created.match_id) {
+          // the hash matched a match we already parsed: link it, never parse the same bytes twice
           setMatchId(created.match_id);
           setProgress(1);
-          setPhase("done");
+          setStage("storing");
+          setPhase("duplicate");
           window.dispatchEvent(new Event("ia:upload-finished"));
           return;
         }
@@ -151,6 +183,13 @@ export function UploadPanel() {
 
   const busy = phase === "hashing" || phase === "uploading" || phase === "processing";
   const activeStep = STEPS.findIndex((step) => step.key.includes(phase));
+  const megabytes = (size ?? 0) / 1_000_000;
+  const budget = stageBudget(megabytes);
+  const totalMs = budget.reduce((sum, value) => sum + value, 0);
+  const stageIndex = WORKER_STAGES.findIndex((entry) => entry.key === stage);
+  const before = budget.slice(0, Math.max(0, stageIndex)).reduce((sum, value) => sum + value, 0);
+  const remainingS = Math.max(0, (totalMs - before - (stageIndex >= 0 ? budget[stageIndex] * 0.35 : 0)) / 1000);
+  const overall = stageIndex < 0 ? 0.02 : Math.min(0.99, (before + budget[stageIndex] * 0.35) / totalMs);
 
   const onDrop = (event: React.DragEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -221,6 +260,16 @@ export function UploadPanel() {
               Open it now
             </Link>
           </>
+        ) : phase === "duplicate" && matchId ? (
+          <>
+            <p className="text-heading-lg text-ink">This demo is already parsed</p>
+            <p className="mt-1 max-w-[44ch] text-body leading-relaxed text-muted">
+              The hash matched a match you can already open — nothing is parsed twice. Opening it…
+            </p>
+            <Link href={`/matches/${matchId}`} className="btn-line mt-5 text-body">
+              Open the existing match
+            </Link>
+          </>
         ) : loading ? (
           <Loader2 size={22} className="animate-spin text-dim" />
         ) : !me ? (
@@ -247,18 +296,31 @@ export function UploadPanel() {
                     ? `hashing · ${Math.round(progress * 100)}%`
                     : phase === "uploading"
                       ? `uploading · ${Math.round(progress * 100)}%`
-                      : "parsing on the worker"}
+                      : `${WORKER_STAGES[stageIndex]?.label ?? "queued on the worker"} · ${humanSeconds(remainingS)} left`}
                   {size ? ` · ${fileSize(size)}` : ""}
                 </p>
                 <div className="mt-4 h-[3px] w-56 overflow-hidden bg-white/10">
                   <div
-                    className="h-full bg-signal transition-[width] duration-200"
+                    className="h-full bg-signal transition-[width] duration-300"
                     style={{
-                      width: `${phase === "processing" ? 100 : Math.max(2, progress * 100)}%`,
-                      opacity: phase === "processing" ? 0.4 : 1,
+                      width: `${phase === "processing" ? Math.max(2, overall * 100) : Math.max(2, progress * 100)}%`,
                     }}
                   />
                 </div>
+                {phase === "processing" ? (
+                  <ol className="mt-4 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-caption">
+                    {WORKER_STAGES.map((entry, index) => {
+                      const state = index < stageIndex ? "done" : index === stageIndex ? "active" : "todo";
+                      return (
+                        <li key={entry.key}
+                          className={state === "done" ? "text-ink" : state === "active" ? "text-signal" : "text-dim"}>
+                          <span className="num mr-1">{state === "done" ? "✓" : index + 1}</span>
+                          {entry.label}
+                        </li>
+                      );
+                    })}
+                  </ol>
+                ) : null}
               </>
             ) : (
               <>
