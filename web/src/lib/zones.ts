@@ -113,3 +113,8 @@ export function pickZone(places: Record<string, ZoneShape> | null | undefined,
   }
   return best?.name ?? null;
 }
+
+/** Where a zone's name goes: the pole of inaccessibility from the build, else the centroid. */
+export function zoneAnchor(shape: ZoneShape): [number, number] {
+  return shape.label ?? shape.centroid;
+}

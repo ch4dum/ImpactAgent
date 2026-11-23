@@ -104,3 +104,25 @@ describe("zone picking (R227)", () => {
     expect(pickZone(null, centres, [0, 0], { x: 61, y: 59 })).toBe("Big");
   });
 });
+
+describe("zone label anchor", () => {
+  it("uses the pole of inaccessibility from the build, else the centroid", async () => {
+    const { zoneAnchor } = await import("./zones");
+    const base = { polygons: [], centroid: [0.1, 0.2] as [number, number], areas: 1 };
+    expect(zoneAnchor(base)).toEqual([0.1, 0.2]);
+    expect(zoneAnchor({ ...base, label: [0.3, 0.4] })).toEqual([0.3, 0.4]);
+  });
+
+  it("every committed zone file carries a label inside the image", async () => {
+    const { readFileSync, readdirSync } = await import("node:fs");
+    const dir = `${process.cwd()}/public/zones`;
+    for (const file of readdirSync(dir).filter((name) => name.endsWith(".json"))) {
+      const body = JSON.parse(readFileSync(`${dir}/${file}`, "utf8"));
+      for (const zone of Object.values(body.places) as { label?: number[] }[]) {
+        expect(zone.label).toBeDefined();
+        expect(zone.label![0]).toBeGreaterThanOrEqual(0);
+        expect(zone.label![1]).toBeLessThanOrEqual(1);
+      }
+    }
+  });
+});

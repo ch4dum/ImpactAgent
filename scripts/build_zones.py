@@ -52,8 +52,39 @@ DEMOS: dict[str, list[str]] = {
     "de_ancient": ["scripts/demos/ancient.dem"],
 }
 SAMPLE_STEP = 16          # ticks between samples per player
-SIMPLIFY_WORLD = 3.0      # Douglas-Peucker tolerance, Hammer units (~0.6 px at scale 5)
-MIN_AREA_WORLD = 100.0    # drop slivers smaller than ~10x10 Hammer units
+
+# --- smoothing (owner 2026-11-23: no spikes, thin strands, stair steps or pin holes) -----------
+# Every value is in world (Hammer) units, so it means the same on every map; at the usual radar
+# scale of ~5 units/px, 10 units is 2 px.
+#: closing radius: the nav areas of one callout meet with cracks of a few units (hull steps, stair
+#: lips, areas that end 1-8 units apart); buffer(+8).buffer(-8) seals cracks up to 16 units wide
+#: without bridging two rooms (a wall between two rooms is thicker than that).
+CLOSE_WORLD = 8.0
+#: opening radius: buffer(-8).buffer(+8) removes everything narrower than 16 units. The player
+#: hull is 32 units wide, so a strip that thin is never floor a player can stand on - it is a nav
+#: artefact (a ledge, a door frame, a corner spike) that only made the outline spiky.
+OPEN_WORLD = 8.0
+#: Douglas-Peucker per edge before rounding: 6 units (~1 px) removes the stair steps of the area grid.
+SIMPLIFY_WORLD = 6.0
+#: holes smaller than a 48 x 48 pillar are noise at radar scale (~10 x 10 px) and are filled.
+MIN_HOLE_WORLD = 48.0 * 48.0
+#: detached pieces smaller than 40 x 40 (one crouch spot) are dropped.
+MIN_PART_WORLD = 40.0 * 40.0
+#: Chaikin corner cutting: 2 passes, each cut 25% of an edge but never more than 8 units, so a
+#: corner gets a small round and a long wall stays straight.
+CHAIKIN_PASSES = 2
+CHAIKIN_MAX_CUT_WORLD = 8.0
+#: after Chaikin: 3 units (0.6 px) removes the extra points of nearly straight runs only.
+POST_SIMPLIFY_WORLD = 3.0
+#: no corner of the output may be sharper than this (owner: "no spikes"); see drop_spikes.
+MIN_CORNER_DEG = 20.0
+#: a needle that lies along a neighbour's edge is cut from its own ring when its triangle is at
+#: most 3 px^2 - the gap / overlap that leaves is far below anything visible (tests: epsilon).
+SLIVER_AREA_PX = 3.0
+#: seams: a gap piece within this distance of two zones is a seam left by the smoothing.
+SEAM_TOUCH_WORLD = 0.5
+#: label anchor: pole of inaccessibility (shapely polylabel), precise to 2 units.
+POLE_TOLERANCE_WORLD = 2.0
 
 
 # --------------------------------------------------------------------------- demos
@@ -159,7 +190,7 @@ def assign_places(nav, votes: dict[int, Counter]) -> dict[int, str]:
 def build_map(map_name: str, demos: list[str], verbose: bool = True) -> dict | None:
     from awpy import NavMesh
     from shapely.geometry import Polygon, box
-    from shapely.ops import unary_union
+    from shapely.ops import polylabel, unary_union
 
     index = json.loads((RADAR / "maps.json").read_text(encoding="utf-8"))["maps"]
     entry = index.get(map_name)
@@ -185,6 +216,7 @@ def build_map(map_name: str, demos: list[str], verbose: bool = True) -> dict | N
                     entry["pos_x"] + width * entry["scale"], entry["pos_y"])
     grouped: dict[str, list] = defaultdict(list)
     area_ids: dict[str, list[int]] = defaultdict(list)
+    heights: dict[str, list[tuple[float, float]]] = defaultdict(list)
     skipped = 0
     for area_id, place in places.items():
         detail = nav.area(area_id)
@@ -205,35 +237,66 @@ def build_map(map_name: str, demos: list[str], verbose: bool = True) -> dict | N
             continue
         grouped[place].append(clipped)
         area_ids[place].append(int(area_id))
+        zs = [z for _x, _y, z in detail["corners"]]
+        heights[place].append((clipped, sum(zs) / len(zs)))
 
-    tolerance = SIMPLIFY_WORLD
+    raw = {place: unary_union(polygons) for place, polygons in sorted(grouped.items())}
+    # where two floors overlap on the radar, the upper one is the floor the radar image shows: every
+    # nav area keeps its height so a face can be given to the callout that is on top THERE
+    smooth = smooth_zones(raw, image_box, heights)
+    # the point count the unsmoothed outline needs (the pre-2026-11-23 output: union simplified at
+    # 3 units), so the test can show that the smoothing also made the files lighter
+    unsmoothed_points = sum(
+        len(part.exterior.coords) + sum(len(ring.coords) for ring in part.interiors)
+        for shape in raw.values()
+        for part in _parts(shape.simplify(3.0, preserve_topology=True))
+        if part.area >= 100.0)
     out_places: dict[str, dict] = {}
-    for place, polygons in sorted(grouped.items()):
-        merged = unary_union(polygons)
-        if merged.is_empty:
-            continue
-        simplified = merged.simplify(tolerance, preserve_topology=True)
-        parts = [simplified] if simplified.geom_type == "Polygon" else list(simplified.geoms)
-        entries = []
-        for part in parts:
-            if part.is_empty or part.area < MIN_AREA_WORLD:
-                continue
-            # world -> 0..1 of the image, y down, the radar's own projection
-            def project(coords):
-                return [[round((x - entry["pos_x"]) / entry["scale"] / width, 5),
-                         round((entry["pos_y"] - y) / entry["scale"] / height, 5)]
-                        for x, y in coords]
 
-            entries.append({"outer": project(part.exterior.coords),
-                            "holes": [project(ring.coords) for ring in part.interiors]})
-        if not entries:
-            continue
+    def project(coords):
+        # world -> 0..1 of the image, y down, the radar's own projection
+        return [[round((x - entry["pos_x"]) / entry["scale"] / width, 5),
+                 round((entry["pos_y"] - y) / entry["scale"] / height, 5)]
+                for x, y in coords]
+
+    projected: dict[str, list[dict]] = {}
+    for place in sorted(smooth):
+        parts = [part for part in _parts(smooth[place]) if not part.is_empty]
+        if parts:
+            projected[place] = [{"outer": project(part.exterior.coords),
+                                 "holes": [project(ring.coords) for ring in part.interiors]}
+                                for part in parts]
+    # needles left where smoothed edges were noded together: removed from every ring at once
+    all_rings = [ring for entries in projected.values() for entry in entries
+                 for ring in [entry["outer"], *entry["holes"]]]
+    spikes = 0
+    for _ in range(3):                   # a cut sliver can leave a new needle next to it
+        found = drop_spikes(all_rings, sliver_area=SLIVER_AREA_PX / (width * height),
+                            pixel=1.0 / max(width, height))
+        spikes += found
+        if not found:
+            break
+    if verbose and spikes:
+        print(f"{map_name}: {spikes} needle corners fixed")
+    for place, entries in projected.items():
+        # a ring that collapsed to < 3 distinct points (or a sliver hole) is not a shape
+        projected[place] = [{"outer": entry["outer"],
+                             "holes": [hole for hole in entry["holes"] if len(hole) >= 5]}
+                            for entry in entries if len(entry["outer"]) >= 4]
+
+    for place in sorted(projected):
+        parts = [part for part in _parts(smooth[place]) if not part.is_empty]
+        entries = projected[place]
         biggest = max(parts, key=lambda part: part.area)
-        point = biggest.representative_point()
+        pole = polylabel(biggest, tolerance=POLE_TOLERANCE_WORLD)
+        if not biggest.contains(pole):
+            pole = biggest.representative_point()
+        anchor = project([(pole.x, pole.y)])[0]
         out_places[place] = {
             "polygons": entries,
-            "centroid": [round((point.x - entry["pos_x"]) / entry["scale"] / width, 5),
-                         round((entry["pos_y"] - point.y) / entry["scale"] / height, 5)],
+            # the label sits at the pole of inaccessibility: the deepest point of the zone
+            "label": anchor,
+            "centroid": anchor,
             "areas": len(area_ids[place]),
             "area_ids": sorted(area_ids[place]),
         }
@@ -244,10 +307,19 @@ def build_map(map_name: str, demos: list[str], verbose: bool = True) -> dict | N
             "built_by": "scripts/build_zones.py",
             "geometry": f"awpy NavMesh (awpy-data release {NAV_RELEASE}, .nav version 36, hull 0)",
             "places": "measured from demo frames: last_place_name x NavMesh.find_area",
-            "simplify_world_units": SIMPLIFY_WORLD,
+            "smoothing_world_units": {
+                "close": CLOSE_WORLD, "open": OPEN_WORLD, "simplify": SIMPLIFY_WORLD,
+                "min_hole_area": MIN_HOLE_WORLD, "min_part_area": MIN_PART_WORLD,
+                "chaikin_passes": CHAIKIN_PASSES, "chaikin_max_cut": CHAIKIN_MAX_CUT_WORLD,
+            },
             "sample_step_ticks": SAMPLE_STEP,
         },
         "projection": {key: entry[key] for key in ("pos_x", "pos_y", "scale", "width", "height")},
+        "stats": {
+            "points": sum(len(entry["outer"]) + sum(len(hole) for hole in entry["holes"])
+                          for zone in out_places.values() for entry in zone["polygons"]),
+            "points_unsmoothed": unsmoothed_points,
+        },
         "places": out_places,
         "skipped_areas": skipped,
         "occupied_note": "callouts with no measured area are absent, so they are never drawn",
@@ -259,6 +331,352 @@ def build_map(map_name: str, demos: list[str], verbose: bool = True) -> dict | N
     print(f"{map_name}: {len(out_places)} callouts, {len(places)} labelled areas, "
           f"{size // 1024} KiB -> {target.relative_to(ROOT)}")
     return payload
+
+
+# --------------------------------------------------------------------------- smoothing
+def _parts(geometry) -> list:
+    """Every Polygon inside a geometry (Polygon / MultiPolygon / GeometryCollection)."""
+    if geometry is None or geometry.is_empty:
+        return []
+    if geometry.geom_type == "Polygon":
+        return [geometry]
+    out = []
+    for part in getattr(geometry, "geoms", []):
+        out.extend(_parts(part))
+    return out
+
+
+def _polygons_only(geometry):
+    from shapely.geometry import MultiPolygon
+
+    parts = [part for part in _parts(geometry) if part.area > 1e-6]
+    if not parts:
+        return MultiPolygon()
+    return parts[0] if len(parts) == 1 else MultiPolygon(parts)
+
+
+def chaikin_ring(coords, passes: int = CHAIKIN_PASSES,
+                 max_cut: float = CHAIKIN_MAX_CUT_WORLD) -> list[tuple[float, float]]:
+    """Closed-ring Chaikin corner cutting, the cut capped in world units (long walls stay)."""
+    import math
+
+    ring = [tuple(point) for point in coords]
+    if len(ring) > 1 and ring[0] == ring[-1]:
+        ring = ring[:-1]
+    for _ in range(passes):
+        if len(ring) < 3:
+            break
+        out = []
+        for index, (ax, ay) in enumerate(ring):
+            bx, by = ring[(index + 1) % len(ring)]
+            length = math.hypot(bx - ax, by - ay)
+            if length <= 1e-9:
+                continue
+            cut = min(0.25, max_cut / length)
+            out.append((ax + (bx - ax) * cut, ay + (by - ay) * cut))
+            out.append((bx - (bx - ax) * cut, by - (by - ay) * cut))
+        ring = out
+    return ring + ring[:1]
+
+
+def smooth_one(geometry, image_box):
+    """One callout: close -> open -> simplify -> drop small holes / pieces -> Chaikin."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    from shapely.validation import make_valid
+
+    mitre = {"join_style": "mitre", "mitre_limit": 2.0}
+    shape = geometry.buffer(CLOSE_WORLD, **mitre).buffer(-CLOSE_WORLD, **mitre)
+    shape = shape.buffer(-OPEN_WORLD, **mitre).buffer(OPEN_WORLD, **mitre)
+    shape = shape.intersection(image_box)
+    shape = shape.simplify(SIMPLIFY_WORLD, preserve_topology=True)
+    parts = []
+    for part in _parts(shape):
+        if part.area < MIN_PART_WORLD:
+            continue
+        holes = [ring for ring in part.interiors if Polygon(ring).area >= MIN_HOLE_WORLD]
+        rounded = Polygon(chaikin_ring(part.exterior.coords),
+                          [chaikin_ring(ring.coords) for ring in holes])
+        if not rounded.is_valid:
+            rounded = make_valid(rounded)
+        parts.extend(piece for piece in _parts(rounded) if piece.area >= MIN_PART_WORLD)
+    return _polygons_only(unary_union(parts)) if parts else _polygons_only(None)
+
+
+def chaikin_line(coords, passes: int = CHAIKIN_PASSES,
+                 max_cut: float = CHAIKIN_MAX_CUT_WORLD) -> list[tuple[float, float]]:
+    """Open-polyline Chaikin: the two end points (junctions of the coverage) never move."""
+    import math
+
+    line = [tuple(point) for point in coords]
+    for _ in range(passes):
+        if len(line) < 3:
+            break
+        out = [line[0]]
+        last = len(line) - 2
+        for index in range(len(line) - 1):
+            (ax, ay), (bx, by) = line[index], line[index + 1]
+            length = math.hypot(bx - ax, by - ay)
+            if length <= 1e-9:
+                continue
+            cut = min(0.25, max_cut / length)
+            if index > 0:
+                out.append((ax + (bx - ax) * cut, ay + (by - ay) * cut))
+            if index < last:
+                out.append((bx - (bx - ax) * cut, by - (by - ay) * cut))
+        out.append(line[-1])
+        line = out
+    return line
+
+
+def _smooth_domain(walkable, image_box):
+    """The walkable outline once, for every zone together: close -> open -> holes / pieces."""
+    from shapely.geometry import Polygon
+
+    mitre = {"join_style": "mitre", "mitre_limit": 2.0}
+    shape = walkable.buffer(CLOSE_WORLD, **mitre).buffer(-CLOSE_WORLD, **mitre)
+    shape = shape.buffer(-OPEN_WORLD, **mitre).buffer(OPEN_WORLD, **mitre)
+    shape = shape.intersection(image_box)
+    parts = []
+    for part in _parts(shape):
+        if part.area < MIN_PART_WORLD:
+            continue
+        holes = [ring for ring in part.interiors if Polygon(ring).area >= MIN_HOLE_WORLD]
+        parts.append(Polygon(part.exterior.coords, [ring.coords for ring in holes]))
+    from shapely.ops import unary_union
+
+    return _polygons_only(unary_union(parts)) if parts else _polygons_only(None)
+
+
+def _longest_border(piece, zones: dict, exclude: str | None = None) -> str | None:
+    """The zone sharing the longest border with `piece` (ties: name order); else the nearest."""
+    best = None
+    for name in sorted(zones):
+        shape = zones[name]
+        if name == exclude or shape.is_empty or shape.distance(piece) > SEAM_TOUCH_WORLD:
+            continue
+        shared = piece.boundary.intersection(shape.buffer(SEAM_TOUCH_WORLD)).length
+        if shared > 0 and (best is None or shared > best[0]):
+            best = (shared, name)
+    if best is not None:
+        return best[1]
+    near = [(zones[name].distance(piece), name) for name in sorted(zones)
+            if name != exclude and not zones[name].is_empty]
+    return min(near)[1] if near else None
+
+
+def _local_height(heights: dict | None, name: str, face) -> float:
+    """Area-weighted floor height of `name`'s nav areas under `face` (-inf when none touch it)."""
+    total = weight = 0.0
+    for polygon, height in (heights or {}).get(name, []):
+        if not polygon.intersects(face):
+            continue
+        overlap = polygon.intersection(face).area
+        total += height * overlap
+        weight += overlap
+    return total / weight if weight > 0 else float("-inf")
+
+
+def smooth_zones(raw: dict, image_box, heights: dict | None = None) -> dict:
+    """Smooth the callouts as ONE coverage, so neighbours can never overlap or leave a gap.
+
+    1. Domain: the walkable outline of all callouts together, closed (cracks), opened (spikes and
+       strands narrower than 2 x OPEN_WORLD), small holes filled, small pieces dropped.
+    2. Assignment: every callout keeps its own nav areas after an opening (its spikes go away);
+       whatever of the domain is left goes to the callout sharing its longest border, and a
+       callout piece smaller than MIN_PART_WORLD goes to its neighbour the same way.
+    3. Stacked floors: where two callouts overlap on the radar (one above the other), the face goes
+       to the callout whose nav areas under that face are higher - the floor the radar draws.
+    4. Edges: every boundary of the coverage is split into arcs between junctions; each arc is
+       simplified and Chaikin-rounded ONCE with its end points fixed, and the arcs are polygonized
+       back into faces. Two neighbours therefore share the very same smoothed edge.
+    """
+    from shapely.ops import linemerge, polygonize, unary_union
+
+    names = sorted(raw)
+    mitre = {"join_style": "mitre", "mitre_limit": 2.0}
+    walkable = unary_union(list(raw.values())).intersection(image_box)
+    domain = _smooth_domain(walkable, image_box)
+
+    zones = {}
+    for name in names:
+        opened = raw[name].buffer(-OPEN_WORLD, **mitre).buffer(OPEN_WORLD, **mitre)
+        zones[name] = _polygons_only(opened.intersection(raw[name]).intersection(domain))
+    covered = unary_union([shape for shape in zones.values() if not shape.is_empty])
+    leftovers = sorted(_parts(domain.difference(covered)), key=lambda p: (-p.area, p.wkt[:80]))
+    for piece in leftovers:
+        if piece.area <= 1e-6:
+            continue
+        owner = _longest_border(piece, zones)
+        if owner is not None:
+            zones[owner] = _polygons_only(unary_union([zones[owner], piece]))
+    for name in names:
+        for part in sorted(_parts(zones[name]), key=lambda p: p.area):
+            if part.area >= MIN_PART_WORLD or len(_parts(zones[name])) <= 1:
+                continue
+            owner = _longest_border(part, zones, exclude=name)
+            if owner is None:
+                continue
+            zones[name] = _polygons_only(zones[name].difference(part))
+            zones[owner] = _polygons_only(unary_union([zones[owner], part]))
+
+    # 3. one smoothing per shared edge
+    edges = unary_union([shape.boundary for shape in zones.values() if not shape.is_empty])
+    merged = linemerge(edges)
+    lines = list(getattr(merged, "geoms", [merged]))
+    from shapely.geometry import LineString
+
+    smoothed = []
+    for line in lines:
+        simple = line.simplify(SIMPLIFY_WORLD, preserve_topology=False)
+        coords = list(simple.coords)
+        if line.is_ring and len(coords) >= 4:
+            coords = chaikin_ring(coords)
+        else:
+            coords = chaikin_line(coords)
+        if len(coords) >= 2:
+            # Chaikin doubles the points per pass: a light simplify keeps the curve, drops the rest
+            coords = list(LineString(coords).simplify(POST_SIMPLIFY_WORLD,
+                                                      preserve_topology=False).coords)
+            smoothed.append(coords)
+    from shapely.geometry import LineString
+
+    noded = unary_union([LineString(coords) for coords in smoothed])
+    faces = list(polygonize(noded))
+    out: dict[str, list] = {name: [] for name in names}
+    for face in faces:
+        point = face.representative_point()
+        # two floors stacked on the radar (raw callouts overlap in 2D): the upper floor wins
+        inside = [name for name in names if zones[name].contains(point)]
+        owner = (max(inside, key=lambda n: (_local_height(heights, n, face), -names.index(n)))
+                 if len(inside) > 1 else (inside[0] if inside else None))
+        if owner is None:
+            hits = [(zones[name].intersection(face).area, name) for name in names
+                    if not zones[name].is_empty]
+            area, owner = max(hits) if hits else (0.0, None)
+            if owner is None or area < face.area * 0.5:
+                continue                 # a hole of the domain, or outside it
+        out[owner].append(face)
+    return {name: _polygons_only(unary_union(faces)) for name, faces in out.items() if faces}
+
+
+def _angle(a, b, c) -> float:
+    import math
+
+    v1 = (a[0] - b[0], a[1] - b[1])
+    v2 = (c[0] - b[0], c[1] - b[1])
+    l1, l2 = math.hypot(*v1), math.hypot(*v2)
+    if l1 < 1e-12 or l2 < 1e-12:
+        return 180.0                     # a repeated point is not a corner
+    cos = max(-1.0, min(1.0, (v1[0] * v2[0] + v1[1] * v2[1]) / (l1 * l2)))
+    return math.degrees(math.acos(cos))
+
+
+def drop_spikes(rings: list[list[list[float]]], limit: float = MIN_CORNER_DEG,
+                sliver_area: float = 0.0, pixel: float = 0.0) -> int:
+    """Remove needle corners (< `limit` degrees) from closed rings, IN PLACE, keeping the
+    coverage exact. -> vertices fixed.
+
+    - A vertex whose every ring has the same two neighbours (an outline vertex, or a seam vertex
+      shared by two zones) is dropped from all of them together, so a shared edge stays shared.
+    - A junction of 3+ zones cannot be dropped without opening a gap: the point is MOVED towards
+      the midpoint of the needle's neighbours until the corner opens, and because every ring holds
+      the same point it moves in all of them at once (no gap, no overlap). It only moves when no
+      other ring gets a corner sharper than `limit` there.
+    """
+    import math
+
+    def dedupe() -> None:
+        for ring in rings:               # moved / dropped points can repeat: keep one of each
+            body = [p for index, p in enumerate(ring[:-1]) if index == 0 or p != ring[index - 1]]
+            if len(body) > 1 and body[-1] == body[0]:
+                body.pop()
+            # a spur x -> b -> x (out and straight back) is a zero-width needle: fold it away
+            changed = True
+            while changed and len(body) > 4:
+                changed = False
+                for index in range(len(body)):
+                    if body[index - 1] == body[(index + 1) % len(body)]:
+                        drop_at = sorted({index, (index + 1) % len(body)}, reverse=True)
+                        for at in drop_at:
+                            body.pop(at)
+                        changed = True
+                        break
+            ring[:] = body + body[:1]
+
+    fixed = 0
+    for _ in range(12):
+        dedupe()
+        uses: dict[tuple, list] = {}
+        for ring in rings:
+            body = ring[:-1]
+            for index, point in enumerate(body):
+                prev = tuple(body[index - 1])
+                nxt = tuple(body[(index + 1) % len(body)])
+                uses.setdefault(tuple(point), []).append((ring, frozenset((prev, nxt)), prev, nxt))
+        drop, move = set(), {}
+        for point, refs in uses.items():
+            if any(len(ring) <= 5 for ring, *_ in refs):
+                continue
+            sharp = [(prev, nxt) for _, _, prev, nxt in refs if _angle(prev, point, nxt) < limit]
+            if not sharp:
+                continue
+            if len({pair for _, pair, _, _ in refs}) == 1:
+                drop.add(point)
+                continue
+            done = False
+            for prev, nxt in sharp:
+                mid = ((prev[0] + nxt[0]) / 2, (prev[1] + nxt[1]) / 2)
+                for step in (0.25, 0.5, 0.75, 1.0):
+                    cand = (round(point[0] + (mid[0] - point[0]) * step, 5),
+                            round(point[1] + (mid[1] - point[1]) * step, 5))
+                    if cand in uses:
+                        continue
+                    if all(_angle(p0, cand, p1) >= limit for _, _, p0, p1 in refs):
+                        move[point] = cand
+                        done = True
+                        break
+                if done:
+                    break
+            if not done and pixel > 0:
+                # a nudge of 0.5-2 px in any of 8 directions, again for every ring at once
+                for radius in (0.5, 1.0, 1.5, 2.0):
+                    for k in range(8):
+                        angle = k * math.pi / 4
+                        cand = (round(point[0] + math.cos(angle) * radius * pixel, 5),
+                                round(point[1] + math.sin(angle) * radius * pixel, 5))
+                        if cand in uses:
+                            continue
+                        if all(_angle(p0, cand, p1) >= limit for _, _, p0, p1 in refs):
+                            move[point] = cand
+                            done = True
+                            break
+                    if done:
+                        break
+        if not drop and not move:
+            break
+        for ring in rings:
+            body = [list(move.get(tuple(p), tuple(p))) for p in ring[:-1] if tuple(p) not in drop]
+            if len(body) >= 3:
+                ring[:] = body + [body[0]]
+        fixed += len(drop) + len(move)
+    dedupe()
+    # last resort: a needle that runs along a neighbour's edge (it can neither be dropped nor
+    # moved for every ring) is cut from its own ring when its triangle is a sliver (<= sliver_area)
+    for ring in rings:
+        body = ring[:-1]
+        index = 0
+        while index < len(body) and len(body) > 4:
+            a, b, c = tuple(body[index - 1]), tuple(body[index]), tuple(body[(index + 1) % len(body)])
+            twice = abs((a[0] - b[0]) * (c[1] - b[1]) - (c[0] - b[0]) * (a[1] - b[1]))
+            if _angle(a, b, c) < limit and twice / 2 <= sliver_area:
+                body.pop(index)
+                fixed += 1
+                index = max(0, index - 1)
+                continue
+            index += 1
+        ring[:] = body + body[:1]
+    return fixed
 
 
 # --------------------------------------------------------------------------- check

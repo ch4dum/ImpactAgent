@@ -11,7 +11,7 @@ import {
 import type { RadarIndex, RadarView } from "@/lib/replay-map";
 import { condensedFont, ensureCondensedFont } from "@/components/match/replay-view";
 import type { ZoneShape, ZoneStat, ZonesFile, ZonesResponse } from "@/lib/types";
-import { kdColours, loadZones, pickZone, zoneBox, zonePath } from "@/lib/zones";
+import { kdColours, loadZones, pickZone, zoneAnchor, zoneBox, zonePath } from "@/lib/zones";
 
 type Props = {
   matchId: string;
@@ -220,6 +220,8 @@ export function MapZones({ matchId, map, rows, youKey, onReplay }: Props) {
         ctx.fill(path, "evenodd");
       }
       // a canvas cannot read CSS variables: the ink colour is spelled out (review R223)
+      ctx.lineJoin = "round";            // smoothed outlines: no mitred spike at a corner
+      ctx.lineCap = "round";
       ctx.strokeStyle = selected === name ? INK : colours.stroke;
       ctx.lineWidth = selected === name ? 2 : 1;
       ctx.stroke(path);
@@ -255,7 +257,8 @@ export function MapZones({ matchId, map, rows, youKey, onReplay }: Props) {
     for (const [name, zoneShape] of Object.entries(zones?.places ?? {})) {
       const stat = stats.get(name);
       if (!stat || stat.events === 0) continue;
-      const centre = viewUnit(view, zoneShape.centroid[0], zoneShape.centroid[1]);
+      const [anchorX, anchorY] = zoneAnchor(zoneShape);
+      const centre = viewUnit(view, anchorX, anchorY);
       const bounds = zoneBox(zoneShape);
       const topLeft = viewUnit(view, bounds.x, bounds.y);
       const bottomRight = viewUnit(view, bounds.x + bounds.w, bounds.y + bounds.h);

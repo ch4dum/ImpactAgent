@@ -470,8 +470,10 @@ export type ZonePolygon = { outer: [number, number][]; holes: [number, number][]
 
 export type ZoneShape = {
   polygons: ZonePolygon[];
-  /** 0..1 of the full radar image */
+  /** 0..1 of the full radar image (older files; same point as `label` in smoothed files) */
   centroid: [number, number];
+  /** the label anchor: the pole of inaccessibility, the deepest point of the zone (0..1) */
+  label?: [number, number];
   areas: number;
 };
 

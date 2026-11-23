@@ -99,8 +99,8 @@ def _nav_polygon(nav, area_id: int, entry: dict, image):
 
 
 @pytest.mark.parametrize("map_name", sorted(path.stem for path in FILES))
-def test_zone_polygons_are_the_union_of_their_nav_areas(map_name):
-    """Each zone's stored area ids rebuild the same shape (within the simplify tolerance)."""
+def test_zone_polygons_come_from_their_nav_areas(map_name):
+    """Each zone's stored area ids rebuild the shape it was smoothed from."""
     pytest.importorskip("shapely")
     from shapely.geometry import Polygon, box
     from shapely.ops import unary_union
@@ -129,14 +129,12 @@ def test_zone_polygons_are_the_union_of_their_nav_areas(map_name):
                 polygon = polygon.buffer(0)
             stored_parts.append(polygon)
         stored = unary_union(stored_parts)
-        # the stored shape is the simplified, clipped union of those areas
-        overlap = stored.intersection(source).area
-        # a ~20x20 px callout loses a little to the 3-unit simplification; everything bigger has
-        # to reproduce its areas almost exactly
-        tolerance = 0.93 if source.area < 2000 else 0.97
-        assert overlap / max(1e-9, source.area) > tolerance, (map_name, name,
-                                                              round(overlap / source.area, 3))
-        assert stored.area <= source.area * 1.02, (map_name, name)
+        # the stored shape is the SMOOTHED union of those areas (scripts/build_zones.py): most of
+        # it must be its own nav areas. It may lose area where a higher callout is stacked above it
+        # on the radar (the upper floor wins), so only the stored side is bounded here.
+        own = stored.intersection(source).area / max(1e-9, stored.area)
+        floor = 0.90 if source.area >= 1000 else 0.70
+        assert own >= floor, (map_name, name, round(own, 3))
 
 
 @pytest.mark.parametrize("map_name", sorted(path.stem for path in FILES))
@@ -168,12 +166,15 @@ def test_zones_partition_the_nav_mesh(map_name):
                 outer = outer.buffer(0)
             if not outer.is_empty:
                 zones.append(outer)
-    zone_area = unary_union(zones).area
+    covered = unary_union(zones)
+    walk = unary_union(walkable)
 
-    # the zones cover the walkable surface of the radar (simplification and the dropped slivers
-    # account for a small shortfall, never for a whole callout)
-    assert zone_area / nav_area > 0.97, (map_name, round(zone_area / nav_area, 3))
-    assert zone_area / nav_area < 1.02, (map_name, round(zone_area / nav_area, 3))
+    # the smoothed zones still cover the walkable surface (owner: >= 95%) and never spread far
+    # past it (closing the cracks and rounding the corners may add at most 3%)
+    coverage = covered.intersection(walk).area / nav_area
+    spill = covered.difference(walk).area / nav_area
+    assert coverage >= 0.95, (map_name, round(coverage, 4))
+    assert spill <= 0.03, (map_name, round(spill, 4))
 
 
 @pytest.mark.parametrize("map_name", sorted(path.stem for path in FILES))
@@ -193,3 +194,98 @@ def test_zone_areas_carry_the_callout_the_game_reported(map_name):
             assert name in votes[str(area)], (map_name, name, area, votes[str(area)])
             checked += 1
     assert checked >= 8
+
+
+# ---------------------------------------------------------------- smoothing (owner 2026-11-23)
+def _rings(payload):
+    for name, zone in payload["places"].items():
+        for polygon in zone["polygons"]:
+            for ring in [polygon["outer"], *polygon["holes"]]:
+                yield name, ring
+
+
+def _shapes(payload, width, height):
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    out = {}
+    for name, zone in payload["places"].items():
+        parts = [Polygon([(x * width, y * height) for x, y in p["outer"]],
+                         [[(x * width, y * height) for x, y in hole] for hole in p["holes"]])
+                 for p in zone["polygons"]]
+        out[name] = unary_union([part if part.is_valid else part.buffer(0) for part in parts])
+    return out
+
+
+@pytest.mark.parametrize("map_name", sorted(path.stem for path in FILES))
+def test_no_needle_corners(map_name):
+    """No corner sharper than 20 degrees: spikes, strands and folds are gone."""
+    import math
+
+    payload = _payload(ZONES / f"{map_name}.json")
+    entry = MAPS[map_name]
+    width, height = entry["width"], entry["height"]
+    sharp = []
+    for name, ring in _rings(payload):
+        body = ring[:-1]
+        for index, b in enumerate(body):
+            a, c = body[index - 1], body[(index + 1) % len(body)]
+            v1 = ((a[0] - b[0]) * width, (a[1] - b[1]) * height)
+            v2 = ((c[0] - b[0]) * width, (c[1] - b[1]) * height)
+            l1, l2 = math.hypot(*v1), math.hypot(*v2)
+            assert l1 > 0 and l2 > 0, (map_name, name, "repeated point", b)
+            cos = max(-1.0, min(1.0, (v1[0] * v2[0] + v1[1] * v2[1]) / (l1 * l2)))
+            if math.degrees(math.acos(cos)) < 20.0:
+                sharp.append((name, b))
+    assert not sharp, (map_name, sharp[:5])
+
+
+@pytest.mark.parametrize("map_name", sorted(path.stem for path in FILES))
+def test_zones_neither_overlap_nor_leave_gaps(map_name):
+    """Neighbours share one smoothed edge: no overlap and no sliver gap (epsilon 1 px^2)."""
+    pytest.importorskip("shapely")
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    payload = _payload(ZONES / f"{map_name}.json")
+    entry = MAPS[map_name]
+    shapes = _shapes(payload, entry["width"], entry["height"])
+    names = sorted(shapes)
+    overlap = sum(shapes[a].intersection(shapes[b]).area
+                  for index, a in enumerate(names) for b in names[index + 1:])
+    assert overlap <= 1.0, (map_name, round(overlap, 3))
+    union = unary_union(list(shapes.values()))
+    slivers = sum(Polygon(ring).area for part in getattr(union, "geoms", [union])
+                  for ring in part.interiors if Polygon(ring).area < 50.0)
+    assert slivers <= 1.0, (map_name, round(slivers, 3))
+    for name, shape in shapes.items():
+        assert shape.is_valid, (map_name, name)
+
+
+@pytest.mark.parametrize("map_name", sorted(path.stem for path in FILES))
+def test_smoothing_needs_fewer_points(map_name):
+    payload = _payload(ZONES / f"{map_name}.json")
+    counted = sum(len(ring) for _name, ring in _rings(payload))
+    stats = payload["stats"]
+    assert stats["points"] == counted
+    assert stats["points"] < stats["points_unsmoothed"], (map_name, stats)
+
+
+@pytest.mark.parametrize("map_name", sorted(path.stem for path in FILES))
+def test_label_is_inside_its_zone(map_name):
+    """The label anchor is the pole of inaccessibility: inside the zone, away from its edge."""
+    pytest.importorskip("shapely")
+    from shapely.geometry import Point
+
+    payload = _payload(ZONES / f"{map_name}.json")
+    entry = MAPS[map_name]
+    width, height = entry["width"], entry["height"]
+    shapes = _shapes(payload, width, height)
+    for name, zone in payload["places"].items():
+        x, y = zone["label"]
+        point = Point(x * width, y * height)
+        assert shapes[name].contains(point), (map_name, name)
+        biggest = max(getattr(shapes[name], "geoms", [shapes[name]]), key=lambda p: p.area)
+        # at least as deep (from every edge, holes included) as a plain representative point
+        rep = biggest.representative_point()
+        assert biggest.boundary.distance(point) >= biggest.boundary.distance(rep) * 0.9 - 0.5, (map_name, name)
