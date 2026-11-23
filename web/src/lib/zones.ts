@@ -102,7 +102,12 @@ export function zonePath(shape: ZoneShape, width: number, height: number,
 export function pickZone(places: Record<string, ZoneShape> | null | undefined,
                          centres: { name: string; x: number; y: number }[],
                          unit: [number, number], screen: { x: number; y: number },
-                         reach = 16): string | null {
+                         reach = 16,
+                         overlays: Record<string, ZoneShape> = {}): string | null {
+  // a lower-floor overlay is drawn on top, so it is picked first
+  for (const [name, shape] of Object.entries(overlays)) {
+    if (insideZone(shape, unit[0], unit[1])) return name;
+  }
   for (const [name, shape] of Object.entries(places ?? {})) {
     if (insideZone(shape, unit[0], unit[1])) return name;
   }
@@ -117,4 +122,20 @@ export function pickZone(places: Record<string, ZoneShape> | null | undefined,
 /** Where a zone's name goes: the pole of inaccessibility from the build, else the centroid. */
 export function zoneAnchor(shape: ZoneShape): [number, number] {
   return shape.label ?? shape.centroid;
+}
+
+/**
+ * The overlays the page draws (grid style, owner 2026-11-23): a callout under another floor that
+ * HAS events in the current filter, as a ZoneShape of its own blocks. Without events it stays
+ * hidden like any empty zone.
+ */
+export function visibleOverlays(places: Record<string, ZoneShape> | null | undefined,
+                                hasEvents: (name: string) => boolean): Record<string, ZoneShape> {
+  const out: Record<string, ZoneShape> = {};
+  for (const [name, shape] of Object.entries(places ?? {})) {
+    if (!shape.overlay || !hasEvents(name)) continue;
+    out[name] = { polygons: shape.overlay.polygons, centroid: shape.overlay.label,
+      label: shape.overlay.label, areas: shape.areas };
+  }
+  return out;
 }

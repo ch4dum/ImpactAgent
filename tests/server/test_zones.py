@@ -112,6 +112,8 @@ def test_zone_polygons_come_from_their_nav_areas(map_name):
     nav = _nav(map_name)
 
     for name, zone in payload["places"].items():
+        if not zone["polygons"]:
+            continue                       # only an overlay: checked by the overlay test
         ids = zone.get("area_ids") or []
         assert ids, (map_name, name)
         assert len(ids) == zone["areas"], (map_name, name)
@@ -131,9 +133,13 @@ def test_zone_polygons_come_from_their_nav_areas(map_name):
         stored = unary_union(stored_parts)
         # the stored shape is the SMOOTHED union of those areas (scripts/build_zones.py): most of
         # it must be its own nav areas. It may lose area where a higher callout is stacked above it
-        # on the radar (the upper floor wins), so only the stored side is bounded here.
+        # on the radar (the upper floor wins), so only the stored side is bounded here. Grid blocks
+        # also cover walls, so they are only checked to sit on their own areas at all.
         own = stored.intersection(source).area / max(1e-9, stored.area)
-        floor = 0.90 if source.area >= 1000 else 0.70
+        if payload["source"].get("style") == "grid":
+            floor = 0.05                   # a bridge block is mostly air (inferno Bridge: 8%; owner OK)
+        else:
+            floor = 0.90 if source.area >= 1000 else 0.70
         assert own >= floor, (map_name, name, round(own, 3))
 
 
@@ -174,7 +180,10 @@ def test_zones_partition_the_nav_mesh(map_name):
     coverage = covered.intersection(walk).area / nav_area
     spill = covered.difference(walk).area / nav_area
     assert coverage >= 0.95, (map_name, round(coverage, 4))
-    assert spill <= 0.03, (map_name, round(spill, 4))
+    # smooth outlines hug the floor; grid blocks may cover walls by design (Leetify-like)
+    # grid blocks grow to the outer step of the wall (never shrink off the floor): up to ~41%
+    limit = 0.45 if payload["source"].get("style") == "grid" else 0.03
+    assert spill <= limit, (map_name, round(spill, 4))
 
 
 @pytest.mark.parametrize("map_name", sorted(path.stem for path in FILES))
@@ -282,6 +291,8 @@ def test_label_is_inside_its_zone(map_name):
     width, height = entry["width"], entry["height"]
     shapes = _shapes(payload, width, height)
     for name, zone in payload["places"].items():
+        if not zone["polygons"]:
+            continue                       # only an overlay: its label is checked there
         x, y = zone["label"]
         point = Point(x * width, y * height)
         assert shapes[name].contains(point), (map_name, name)
@@ -289,3 +300,60 @@ def test_label_is_inside_its_zone(map_name):
         # at least as deep (from every edge, holes included) as a plain representative point
         rep = biggest.representative_point()
         assert biggest.boundary.distance(point) >= biggest.boundary.distance(rep) * 0.9 - 0.5, (map_name, name)
+
+
+@pytest.mark.parametrize("map_name", sorted(path.stem for path in FILES))
+def test_grid_blocks_are_orthogonal_single_shapes(map_name):
+    """--style grid: one block per callout, no holes, every edge on a grid line."""
+    payload = _payload(ZONES / f"{map_name}.json")
+    if payload["source"].get("style") != "grid":
+        pytest.skip("smooth style")
+    entry = MAPS[map_name]
+    step = payload["source"]["grid_world_units"] / entry["scale"]   # px per cell
+    for name, zone in payload["places"].items():
+        shapes = list(zone["polygons"]) + list((zone.get("overlay") or {}).get("polygons", []))
+        # one block per callout (a callout entirely under another floor only has its overlay)
+        assert len(zone["polygons"]) == 1 or (not zone["polygons"] and zone.get("overlay")),             (map_name, name)
+        for polygon in shapes:
+            assert not polygon["holes"], (map_name, name)
+            _assert_on_grid(polygon["outer"], entry, step, map_name, name)
+
+
+def _assert_on_grid(ring, entry, step, map_name, name):
+    """Every edge horizontal / vertical and every corner on a grid line."""
+    for (ax, ay), (bx, by) in zip(ring, ring[1:]):
+        assert ax == bx or ay == by, (map_name, name, "diagonal edge")
+    for x, y in ring:
+        gx = x * entry["width"] / step
+        gy = y * entry["height"] / step
+        # on a grid line (rounding of the stored 5 decimals only), or on the image border
+        assert min(abs(gx - round(gx)), abs(gy - round(gy))) < 0.02, (map_name, name, x, y)
+
+
+@pytest.mark.parametrize("map_name", sorted(path.stem for path in FILES))
+def test_lower_floor_overlay_is_the_callout_s_own_floor(map_name):
+    """Grid style: an overlay (a callout under another floor) sits on that callout's nav areas."""
+    pytest.importorskip("shapely")
+    from shapely.geometry import Polygon, box
+    from shapely.ops import unary_union
+
+    payload = _payload(ZONES / f"{map_name}.json")
+    overlays = {n: z["overlay"] for n, z in payload["places"].items() if z.get("overlay")}
+    if not overlays:
+        pytest.skip("no stacked callout on this map")
+    entry = MAPS[map_name]
+    width, height = entry["width"], entry["height"]
+    nav = _nav(map_name)
+    image = box(0, 0, width, height)
+    for name, overlay in overlays.items():
+        areas = [polygon for polygon in (_nav_polygon(nav, area, entry, image)
+                                         for area in payload["places"][name]["area_ids"])
+                 if polygon is not None]
+        own = unary_union(areas)
+        shape = unary_union([Polygon([(x * width, y * height) for x, y in p["outer"]])
+                             for p in overlay["polygons"]])
+        assert shape.intersection(own).area / shape.area >= 0.3, (map_name, name)
+        x, y = overlay["label"]
+        from shapely.geometry import Point
+
+        assert shape.buffer(0.5).contains(Point(x * width, y * height)), (map_name, name)

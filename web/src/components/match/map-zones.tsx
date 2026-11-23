@@ -11,7 +11,9 @@ import {
 import type { RadarIndex, RadarView } from "@/lib/replay-map";
 import { condensedFont, ensureCondensedFont } from "@/components/match/replay-view";
 import type { ZoneShape, ZoneStat, ZonesFile, ZonesResponse } from "@/lib/types";
-import { kdColours, loadZones, pickZone, zoneAnchor, zoneBox, zonePath } from "@/lib/zones";
+import {
+  kdColours, loadZones, pickZone, visibleOverlays, zoneAnchor, zoneBox, zonePath,
+} from "@/lib/zones";
 
 type Props = {
   matchId: string;
@@ -207,7 +209,9 @@ export function MapZones({ matchId, map, rows, youKey, onReplay }: Props) {
       const areaB = b[1].areas ?? 0;
       return areaB - areaA;
     });
+    const overlays = visibleOverlays(zones?.places, (name) => (stats.get(name)?.events ?? 0) > 0);
     for (const [name, zoneShape] of ordered) {
+      if (!zoneShape.polygons.length) continue;     // only an overlay (under another floor)
       const stat = stats.get(name);
       const colours = kdColours(stat?.kd ?? null);
       const path = pathFor(zoneShape);
@@ -224,6 +228,22 @@ export function MapZones({ matchId, map, rows, youKey, onReplay }: Props) {
       ctx.lineCap = "round";
       ctx.strokeStyle = selected === name ? INK : colours.stroke;
       ctx.lineWidth = selected === name ? 2 : 1;
+      ctx.stroke(path);
+      ctx.restore();
+    }
+
+    // lower-floor callouts with events: their own blocks on top, thin dashed edge (grid style)
+    for (const [name, overlay] of Object.entries(overlays)) {
+      const stat = stats.get(name);
+      const colours = kdColours(stat?.kd ?? null);
+      const path = pathFor(overlay);
+      ctx.save();
+      ctx.fillStyle = colours.fill;
+      ctx.fill(path, "evenodd");
+      ctx.setLineDash([4, 3]);
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = selected === name ? INK : colours.stroke;
+      ctx.lineWidth = selected === name ? 1.5 : 1;
       ctx.stroke(path);
       ctx.restore();
     }
@@ -254,9 +274,12 @@ export function MapZones({ matchId, map, rows, youKey, onReplay }: Props) {
     }
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    for (const [name, zoneShape] of Object.entries(zones?.places ?? {})) {
+    for (const [name, placeShape] of Object.entries(zones?.places ?? {})) {
       const stat = stats.get(name);
       if (!stat || stat.events === 0) continue;
+      // a lower-floor callout is labelled on its overlay
+      const zoneShape = overlays[name] ?? placeShape;
+      if (!zoneShape.polygons.length) continue;
       const [anchorX, anchorY] = zoneAnchor(zoneShape);
       const centre = viewUnit(view, anchorX, anchorY);
       const bounds = zoneBox(zoneShape);
@@ -339,8 +362,10 @@ export function MapZones({ matchId, map, rows, youKey, onReplay }: Props) {
     const rect = canvasRef.current.getBoundingClientRect();
     const view = radarView(entry, false, box.w, box.h, zoom, pan);
     const screen = { x: clientX - rect.left, y: clientY - rect.top };
-    return pickZone(zones?.places, hits.current, unitFromScreen(view, screen.x, screen.y), screen);
-  }, [box, entry, pan, zoom, zones]);
+    const overlays = visibleOverlays(zones?.places, (name) => (stats.get(name)?.events ?? 0) > 0);
+    return pickZone(zones?.places, hits.current, unitFromScreen(view, screen.x, screen.y), screen,
+      16, overlays);
+  }, [box, entry, pan, stats, zoom, zones]);
 
   const onPointerMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     if (drag.current) {

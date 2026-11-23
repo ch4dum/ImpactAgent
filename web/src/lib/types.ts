@@ -475,6 +475,8 @@ export type ZoneShape = {
   /** the label anchor: the pole of inaccessibility, the deepest point of the zone (0..1) */
   label?: [number, number];
   areas: number;
+  /** grid style: this callout lies under another floor - its own blocks, drawn dashed on top */
+  overlay?: { polygons: ZonePolygon[]; label: [number, number] };
 };
 
 export type ZonesFile = {

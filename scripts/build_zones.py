@@ -83,6 +83,19 @@ MIN_CORNER_DEG = 20.0
 SLIVER_AREA_PX = 3.0
 #: seams: a gap piece within this distance of two zones is a seam left by the smoothing.
 SEAM_TOUCH_WORLD = 0.5
+#: --style grid (Leetify-like blocks): cell size and the walkable share a cell needs to count.
+#: 48 units = 1.5 player hulls (~10 px at scale 5): coarse enough to read as blocks, fine enough
+#: that a corridor still gets its own cells.
+GRID_WORLD = 48.0
+#: a cell with less than 20% walkable surface (a wall corner, a ledge) stays empty.
+GRID_MIN_FILL = 0.20
+#: straightening, in cells: teeth / notches up to 2 cells wide go, a shared boundary that wanders
+#: by at most 2 cells becomes one straight grid line.
+GRID_TOOTH_CELLS = 2
+GRID_STEP_CELLS = 2
+#: a callout that keeps under half of the cells it would fill on its own lies under another floor
+#: and gets an overlay (its own blocks, drawn dashed on top by the page).
+GRID_STACKED_KEEP = 0.5
 #: label anchor: pole of inaccessibility (shapely polylabel), precise to 2 units.
 POLE_TOLERANCE_WORLD = 2.0
 
@@ -187,7 +200,8 @@ def assign_places(nav, votes: dict[int, Counter]) -> dict[int, str]:
     return places
 
 
-def build_map(map_name: str, demos: list[str], verbose: bool = True) -> dict | None:
+def build_map(map_name: str, demos: list[str], verbose: bool = True,
+              style: str = "grid") -> dict | None:
     from awpy import NavMesh
     from shapely.geometry import Polygon, box
     from shapely.ops import polylabel, unary_union
@@ -243,7 +257,8 @@ def build_map(map_name: str, demos: list[str], verbose: bool = True) -> dict | N
     raw = {place: unary_union(polygons) for place, polygons in sorted(grouped.items())}
     # where two floors overlap on the radar, the upper one is the floor the radar image shows: every
     # nav area keeps its height so a face can be given to the callout that is on top THERE
-    smooth = smooth_zones(raw, image_box, heights)
+    smooth, overlays = (grid_zones(raw, image_box, heights) if style == "grid"
+                        else (smooth_zones(raw, image_box, heights), {}))
     # the point count the unsmoothed outline needs (the pre-2026-11-23 output: union simplified at
     # 3 units), so the test can show that the smoothing also made the files lighter
     unsmoothed_points = sum(
@@ -300,6 +315,21 @@ def build_map(map_name: str, demos: list[str], verbose: bool = True) -> dict | N
             "areas": len(area_ids[place]),
             "area_ids": sorted(area_ids[place]),
         }
+    for place, shape in sorted(overlays.items()):
+        pole = polylabel(shape, tolerance=POLE_TOLERANCE_WORLD)
+        if not shape.contains(pole):
+            pole = shape.representative_point()
+        overlay = {
+            "polygons": [{"outer": project(shape.exterior.coords), "holes": []}],
+            "label": project([(pole.x, pole.y)])[0],
+        }
+        if place in out_places:
+            out_places[place]["overlay"] = overlay
+        else:
+            # entirely under another floor: the overlay is the only shape it has
+            out_places[place] = {"polygons": [], "label": overlay["label"],
+                                 "centroid": overlay["label"], "areas": len(area_ids[place]),
+                                 "area_ids": sorted(area_ids[place]), "overlay": overlay}
 
     payload = {
         "map": map_name,
@@ -307,6 +337,8 @@ def build_map(map_name: str, demos: list[str], verbose: bool = True) -> dict | N
             "built_by": "scripts/build_zones.py",
             "geometry": f"awpy NavMesh (awpy-data release {NAV_RELEASE}, .nav version 36, hull 0)",
             "places": "measured from demo frames: last_place_name x NavMesh.find_area",
+            "style": style,
+            "grid_world_units": GRID_WORLD if style == "grid" else None,
             "smoothing_world_units": {
                 "close": CLOSE_WORLD, "open": OPEN_WORLD, "simplify": SIMPLIFY_WORLD,
                 "min_hole_area": MIN_HOLE_WORLD, "min_part_area": MIN_PART_WORLD,
@@ -679,6 +711,274 @@ def drop_spikes(rings: list[list[list[float]]], limit: float = MIN_CORNER_DEG,
     return fixed
 
 
+# --------------------------------------------------------------------------- grid style
+def _straighten(owner: dict, names: list[str], rows: tuple[int, int],
+                cols: tuple[int, int]) -> dict:
+    """Big calm blocks out of the raw cell map (owner 2026-11-23: "jigsaw edges"). In cell units:
+
+    1. teeth and notches: per callout an opening then a closing with a 3x3 block, i.e. a tooth or a
+       notch up to GRID_TOOTH_CELLS (2) cells wide goes. A callout that would lose more than 40% of
+       its cells (a corridor two cells wide) keeps its cells - it must not vanish;
+    2. staircases: where two callouts (or a callout and the empty outside) meet along a boundary
+       that wanders by at most GRID_STEP_CELLS (2) cells, the boundary becomes ONE straight grid
+       line - at the median between two callouts, at the outer step against the outside (a block
+       never shrinks off the floor, it may cover a wall) - rows for a vertical boundary, columns
+       for a horizontal one.
+    Everything happens on one label grid, so neighbours still meet exactly (no overlap, no gap).
+    """
+    import numpy as np
+    from scipy import ndimage
+
+    r0, r1 = rows
+    c0, c1 = cols
+    index = {name: i for i, name in enumerate(names)}
+    grid = np.full((r1 - r0, c1 - c0), -1, dtype=int)
+    for (row, col), name in owner.items():
+        grid[row - r0, col - c0] = index[name]
+    block = np.ones((GRID_TOOTH_CELLS + 1, GRID_TOOTH_CELLS + 1), dtype=bool)
+
+    # 1. teeth / notches
+    opened = {}
+    for k in range(len(names)):
+        mask = grid == k
+        if not mask.any():
+            continue
+        cleaned = ndimage.binary_opening(mask, structure=block)
+        opened[k] = cleaned if cleaned.sum() >= 0.6 * mask.sum() else mask
+    base = np.full_like(grid, -1)
+    for k, mask in opened.items():
+        base[mask] = k
+    closed = {k: ndimage.binary_closing(mask, structure=block, iterations=1) & ~mask
+              for k, mask in opened.items()}
+    result = base.copy()
+    free = np.argwhere(base < 0)
+    for row, col in free:
+        claims = [k for k, add in closed.items() if add[row, col]]
+        if not claims and grid[row, col] >= 0:
+            # a removed tooth: the neighbour around it takes it, else it stays where it was
+            window = base[max(0, row - 1):row + 2, max(0, col - 1):col + 2]
+            around = [int(v) for v in window.ravel() if v >= 0]
+            claims = [max(set(around), key=lambda v: (around.count(v), -v))] if around \
+                else [int(grid[row, col])]
+        if claims:
+            window = base[max(0, row - 1):row + 2, max(0, col - 1):col + 2]
+            result[row, col] = max(claims, key=lambda k: (int((window == k).sum()), -k))
+
+    # 2. shared staircases -> straight lines (both orientations)
+    def straighten(lab: np.ndarray) -> np.ndarray:
+        out = lab.copy()
+        height, width = out.shape
+        runs: dict[tuple[int, int], list[tuple[int, int]]] = {}
+        for row in range(height):
+            for col in range(1, width):
+                a, b = int(out[row, col - 1]), int(out[row, col])
+                # zone | zone and zone | empty (the outline) are both straightened
+                if a != b and (a >= 0 or b >= 0):
+                    runs.setdefault((a, b), []).append((row, col))
+        for (a, b), points in runs.items():
+            points.sort()
+            group: list[tuple[int, int]] = []
+
+            def flush(group=group, a=a, b=b):
+                if len(group) >= 2:
+                    cols_at = [c for _r, c in group]
+                    if b < 0:                 # zone | outside: the zone grows to the outer step
+                        target = max(cols_at)
+                    elif a < 0:               # outside | zone: same, mirrored
+                        target = min(cols_at)
+                    else:                     # zone | zone: the median, one straight seam
+                        target = int(round(float(np.median(cols_at))))
+                    for row, col in group:
+                        if col < target:          # b reaches too far left: those cells become a
+                            span = out[row, col:target]
+                            if (span == b).all():
+                                out[row, col:target] = a
+                        elif col > target:        # a reaches too far right: those cells become b
+                            span = out[row, target:col]
+                            if (span == a).all():
+                                out[row, target:col] = b
+                group.clear()
+
+            for row, col in points:
+                if group and (row != group[-1][0] + 1
+                              or max(c for _r, c in group + [(row, col)])
+                              - min(c for _r, c in group + [(row, col)]) > GRID_STEP_CELLS):
+                    flush()
+                group.append((row, col))
+            flush()
+        return out
+
+    result = straighten(result)
+    result = straighten(result.T).T
+    out = {}
+    for (row, col), value in np.ndenumerate(result):
+        if value >= 0:
+            out[(row + r0, col + c0)] = names[int(value)]
+    return out
+
+
+def grid_zones(raw: dict, image_box, heights: dict) -> tuple[dict, dict]:
+    """Leetify-style blocks: one orthogonal shape per callout on a coarse grid.
+
+    Every GRID_WORLD x GRID_WORLD cell (aligned to the radar image's top-left corner) belongs to the
+    callout with the most nav-area surface in it; a cell with less walkable surface than
+    GRID_MIN_FILL of the cell is empty. Edges follow the grid lines, so neighbours meet exactly and
+    a block may cover a wall - the shape is a reading aid, not a floor plan. Then:
+    - one shape per callout: every block but the biggest goes to the neighbour sharing the most
+      cell edges with it (or becomes empty when it touches no callout);
+    - no holes: an empty cell enclosed by one callout is filled by it.
+    -> (shapes, overlays): overlays are the own blocks of callouts that lie under another floor.
+    """
+    import math
+    from collections import Counter, deque
+
+    import numpy as np
+    import shapely
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+
+    names = sorted(raw)
+    minx, _miny, _maxx, maxy = image_box.bounds
+    walk = unary_union(list(raw.values()))
+    wx0, wy0, wx1, wy1 = walk.bounds
+    col0 = int(math.floor((wx0 - minx) / GRID_WORLD))
+    col1 = int(math.ceil((wx1 - minx) / GRID_WORLD))
+    row0 = int(math.floor((maxy - wy1) / GRID_WORLD))
+    row1 = int(math.ceil((maxy - wy0) / GRID_WORLD))
+
+    polys, owners, zs = [], [], []
+    for name in names:
+        for polygon, height in heights.get(name, []):
+            polys.append(polygon)
+            owners.append(name)
+            zs.append(height)
+    tree = shapely.STRtree(polys)
+    polys_arr = np.array(polys, dtype=object)
+
+    def cell_box(row: int, col: int):
+        x = minx + col * GRID_WORLD
+        y = maxy - row * GRID_WORLD
+        return box(x, y - GRID_WORLD, x + GRID_WORLD, y)
+
+    cell_area = GRID_WORLD * GRID_WORLD
+    owner: dict[tuple[int, int], str] = {}
+    alone: dict[str, set[tuple[int, int]]] = {}     # cells each callout would fill on its own
+    for row in range(row0, row1):
+        for col in range(col0, col1):
+            cell = cell_box(row, col)
+            hits = tree.query(cell, predicate="intersects")
+            if not len(hits):
+                continue
+            pieces = shapely.intersection(polys_arr[hits], cell)
+            areas = shapely.area(pieces)
+            if shapely.area(shapely.union_all(pieces)) < GRID_MIN_FILL * cell_area:
+                continue
+            score: dict[str, list[float]] = {}
+            for index, area in zip(hits, areas):
+                if area <= 0:
+                    continue
+                entry = score.setdefault(owners[index], [0.0, 0.0])
+                entry[0] += area
+                entry[1] += area * zs[index]
+            if not score:
+                continue
+            for name_here, (area_here, _z) in score.items():
+                if area_here >= GRID_MIN_FILL * cell_area:
+                    alone.setdefault(name_here, set()).add((row, col))
+            # most surface; a tie goes to the upper floor (the one the radar draws), then the name
+            owner[(row, col)] = max(score, key=lambda n: (round(score[n][0], 3),
+                                                          score[n][1] / score[n][0], n))
+
+    owner = _straighten(owner, names, (row0, row1), (col0, col1))
+
+    steps = ((1, 0), (-1, 0), (0, 1), (0, -1))
+
+    def components(name: str) -> list[list[tuple[int, int]]]:
+        cells = {cell for cell, who in owner.items() if who == name}
+        out = []
+        while cells:
+            start = cells.pop()
+            block, queue = [start], deque([start])
+            while queue:
+                r, c = queue.popleft()
+                for dr, dc in steps:
+                    nxt = (r + dr, c + dc)
+                    if nxt in cells:
+                        cells.remove(nxt)
+                        block.append(nxt)
+                        queue.append(nxt)
+            out.append(sorted(block))
+        return sorted(out, key=lambda block: (-len(block), block[0]))
+
+    # one shape per callout: stray blocks join the neighbour they share the most edges with
+    for _ in range(6):
+        changed = False
+        for name in names:
+            for block in components(name)[1:]:
+                votes = Counter(owner.get((r + dr, c + dc)) for r, c in block for dr, dc in steps)
+                votes.pop(name, None)
+                votes.pop(None, None)
+                new = max(votes, key=lambda n: (votes[n], n)) if votes else None
+                for cell in block:
+                    if new is None:
+                        owner.pop(cell, None)
+                    else:
+                        owner[cell] = new
+                changed = True
+        if not changed:
+            break
+
+    # no holes: empty cells enclosed by a single callout are filled by it
+    empty_seen: set[tuple[int, int]] = set()
+    for row in range(row0, row1):
+        for col in range(col0, col1):
+            if (row, col) in owner or (row, col) in empty_seen:
+                continue
+            region, queue, around, open_edge = [(row, col)], deque([(row, col)]), set(), False
+            empty_seen.add((row, col))
+            while queue:
+                r, c = queue.popleft()
+                for dr, dc in steps:
+                    nxt = (r + dr, c + dc)
+                    if not (row0 <= nxt[0] < row1 and col0 <= nxt[1] < col1):
+                        open_edge = True
+                        continue
+                    if nxt in owner:
+                        around.add(owner[nxt])
+                    elif nxt not in empty_seen:
+                        empty_seen.add(nxt)
+                        region.append(nxt)
+                        queue.append(nxt)
+            if not open_edge and len(around) == 1:
+                fill = around.pop()
+                for cell in region:
+                    owner[cell] = fill
+
+    out = {}
+    for name in names:
+        cells = [cell for cell, who in owner.items() if who == name]
+        if not cells:
+            continue
+        shape = unary_union([cell_box(r, c) for r, c in cells]).simplify(0.0)
+        out[name] = _polygons_only(shape)
+
+    # stacked floors (owner: a lower callout with events must stay visible and clickable): a
+    # callout that kept less than GRID_STACKED_KEEP of the cells it fills on its own lies under
+    # another floor; its own blocks are returned as an overlay the page draws on top, dashed
+    from shapely.geometry import Polygon
+
+    overlays = {}
+    for name in names:
+        own = alone.get(name) or set()
+        kept = sum(1 for who in owner.values() if who == name)
+        if len(own) < 2 or kept >= GRID_STACKED_KEEP * len(own):
+            continue
+        blocks = _parts(unary_union([cell_box(r, c) for r, c in own]).simplify(0.0))
+        biggest = max(blocks, key=lambda part: part.area)
+        overlays[name] = Polygon(biggest.exterior.coords).simplify(0.0)
+    return out, overlays
+
+
 # --------------------------------------------------------------------------- check
 def check() -> int:
     problems: list[str] = []
@@ -698,7 +998,7 @@ def check() -> int:
             if abs(float(projection[key]) - float(entry[key])) > 1e-6:
                 problems.append(f"{map_name}: projection.{key} does not match the radar index")
         for place, zone in payload["places"].items():
-            if not zone["polygons"]:
+            if not zone["polygons"] and not zone.get("overlay"):
                 problems.append(f"{map_name}/{place}: no polygon")
             for polygon in zone["polygons"]:
                 ring = polygon["outer"]
@@ -721,13 +1021,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--map", action="append", help="only this map (repeatable)")
     parser.add_argument("--check", action="store_true", help="verify the committed files")
+    parser.add_argument("--style", choices=("grid", "smooth"), default="grid",
+                        help="Leetify-like grid blocks (default) or smooth outlines")
     args = parser.parse_args(argv)
     if args.check:
         return check()
     wanted = args.map or list(DEMOS)
     built = 0
     for map_name in wanted:
-        if build_map(map_name, DEMOS.get(map_name, [])) is not None:
+        if build_map(map_name, DEMOS.get(map_name, []), style=args.style) is not None:
             built += 1
     print(f"built {built} zone file(s)")
     return 0 if built else 1

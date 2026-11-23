@@ -126,3 +126,27 @@ describe("zone label anchor", () => {
     }
   });
 });
+
+describe("lower-floor overlays (grid style)", () => {
+  const square = (x: number, y: number, s: number) => ({
+    outer: [[x, y], [x + s, y], [x + s, y + s], [x, y + s], [x, y]] as [number, number][], holes: [],
+  });
+  const places = {
+    Middle: { polygons: [square(0.1, 0.1, 0.4)], centroid: [0.3, 0.3] as [number, number], areas: 9 },
+    Underpass: {
+      polygons: [], centroid: [0.3, 0.3] as [number, number], areas: 3,
+      overlay: { polygons: [square(0.25, 0.25, 0.1)], label: [0.3, 0.3] as [number, number] },
+    },
+  };
+  it("is shown and clickable only when the callout has events", async () => {
+    const { pickZone, visibleOverlays } = await import("./zones");
+    const none = visibleOverlays(places, () => false);
+    expect(Object.keys(none)).toEqual([]);
+    expect(pickZone(places, [], [0.3, 0.3], { x: 0, y: 0 }, 16, none)).toBe("Middle");
+    const shown = visibleOverlays(places, (name) => name === "Underpass");
+    expect(Object.keys(shown)).toEqual(["Underpass"]);
+    // drawn on top, so it wins the click inside its blocks; outside them Middle still answers
+    expect(pickZone(places, [], [0.3, 0.3], { x: 0, y: 0 }, 16, shown)).toBe("Underpass");
+    expect(pickZone(places, [], [0.15, 0.15], { x: 0, y: 0 }, 16, shown)).toBe("Middle");
+  });
+});
