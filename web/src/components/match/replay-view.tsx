@@ -266,8 +266,6 @@ type StageProps = {
   onFocus: (label: string | null) => void;
   onHover: (spot: { label: string; x: number; y: number } | null) => void;
   onToggleLevel: (next: "upper" | "lower") => void;
-  onToggleFullscreen: () => void;
-  fullscreen: boolean;
   hasLower: boolean;
   yourTeam: "a" | "b" | null;
   tickrate: number;
@@ -279,7 +277,7 @@ type StageProps = {
 
 function ReplayStage(props: StageProps) {
   const { data, tick, radars, zoom, pan, level, focus, onFocus, onHover, onToggleLevel,
-    onToggleFullscreen, fullscreen, hasLower, yourTeam, tickrate, iconRev, onZoom,
+    hasLower, yourTeam, tickrate, iconRev, onZoom,
     colour } = props;
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -568,13 +566,15 @@ function ReplayStage(props: StageProps) {
       const alpha = player.dim ? 0.28 : 1;
       ctx.globalAlpha = alpha;
       if (player.dead) {
+        // small, dim X at the death spot for the rest of the round (§8.3)
         ctx.strokeStyle = sideHex(player.side);
-        ctx.lineWidth = 2.2;
+        ctx.lineWidth = 1.6;
+        ctx.globalAlpha = alpha * 0.55;
         ctx.beginPath();
-        ctx.moveTo(screen.x - 4.5, screen.y - 4.5);
-        ctx.lineTo(screen.x + 4.5, screen.y + 4.5);
-        ctx.moveTo(screen.x + 4.5, screen.y - 4.5);
-        ctx.lineTo(screen.x - 4.5, screen.y + 4.5);
+        ctx.moveTo(screen.x - 3, screen.y - 3);
+        ctx.lineTo(screen.x + 3, screen.y + 3);
+        ctx.moveTo(screen.x + 3, screen.y - 3);
+        ctx.lineTo(screen.x - 3, screen.y + 3);
         ctx.stroke();
         ctx.globalAlpha = 1;
         continue;
@@ -627,27 +627,37 @@ function ReplayStage(props: StageProps) {
         const bombIcon = cachedImage("/killicons/c4.svg");
         if (bombIcon) ctx.drawImage(bombIcon, screen.x + width / 2 + 2, top + 1, 12, 12);
       }
-      // pin: filled circle with a pointed tip in the facing direction (§8.3)
+      // marker (§8.3): filled side-colour circle with a white ring and a small triangular nub
+      // on the edge that points where the player looks - the nub sticks out ~1/3 of the radius
       const yaw = columnAt(data.frames, player.label, "yaw", tick) ?? 0;
       const radians = (yaw * Math.PI) / 180;
       const dx = Math.cos(radians);
       const dy = -Math.sin(radians);
-      const radius = player.label === focus ? 6.5 : 5.5;
-      const tip = radius * 2.5;
-      const halfBase = radius * 0.8;
-      const pin = new Path2D();
-      pin.arc(screen.x, screen.y, radius, 0, Math.PI * 2);
-      pin.moveTo(screen.x + dx * radius * 0.2 - dy * halfBase,
-        screen.y + dy * radius * 0.2 + dx * halfBase);
-      pin.lineTo(screen.x + dx * tip, screen.y + dy * tip);
-      pin.lineTo(screen.x + dx * radius * 0.2 + dy * halfBase,
-        screen.y + dy * radius * 0.2 - dx * halfBase);
-      pin.closePath();
-      ctx.strokeStyle = "#ffffff";
-      ctx.lineWidth = 3;
-      ctx.stroke(pin);
+      const radius = player.label === focus ? 7 : 6;
+      const ring = 1.8;
+      const nubLength = radius * 0.34;
+      const nubHalf = radius * 0.58;
+      // nub first, so the circle covers its base and the outline stays a single clean ring
+      ctx.beginPath();
+      ctx.moveTo(screen.x + dx * radius * 0.72 - dy * nubHalf,
+        screen.y + dy * radius * 0.72 + dx * nubHalf);
+      ctx.lineTo(screen.x + dx * (radius + nubLength), screen.y + dy * (radius + nubLength));
+      ctx.lineTo(screen.x + dx * radius * 0.72 + dy * nubHalf,
+        screen.y + dy * radius * 0.72 - dx * nubHalf);
+      ctx.closePath();
       ctx.fillStyle = sideHex(player.side);
-      ctx.fill(pin);
+      ctx.fill();
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = ring;
+      ctx.stroke();
+      // the dot
+      ctx.beginPath();
+      ctx.fillStyle = sideHex(player.side);
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = ring;
+      ctx.arc(screen.x, screen.y, radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
       // blind ring
       if (player.blind) {
         ctx.beginPath();
@@ -725,11 +735,6 @@ function ReplayStage(props: StageProps) {
             {shownLevel === "lower" ? "Lower" : "Upper"}
           </button>
         ) : null}
-        <button type="button" onClick={onToggleFullscreen}
-          className="absolute bottom-1 right-1 border border-line bg-paper/85 px-1.5 py-0.5 text-micro text-muted hover:text-ink"
-          title="Fullscreen (F) · Esc leaves">
-          {fullscreen ? "Exit" : "⛶"}
-        </button>
         <span className="pointer-events-none absolute bottom-1 left-1 text-micro text-faint">
           {data.map_name}
           {yourTeam ? " · your team's replay" : ""}
@@ -994,13 +999,13 @@ function RoundStrip({ rounds, current, onPick, compact = false }: {
 }
 
 function PlaybackBar({ tick, from, to, tickrate, freezeEnd, playing, speed, kills, plant, defuse,
-  onSeek, onPlay, onSpeed, onStep, onFullscreen, fullscreen, onAsk, roundNo }: {
+  onSeek, onPlay, onSpeed, onStep, onAsk, roundNo, tools }: {
   tick: number; from: number; to: number; tickrate: number; freezeEnd: number | null;
   playing: boolean; speed: number;
   kills: ReplayKill[]; plant: number | null; defuse: number | null;
   onSeek: (tick: number) => void; onPlay: () => void; onSpeed: (speed: number) => void;
-  onStep: (rounds: -1 | 1) => void; onFullscreen: () => void; fullscreen: boolean;
-  onAsk?: () => void; roundNo: number }) {
+  onStep: (rounds: -1 | 1) => void;
+  onAsk?: () => void; roundNo: number; tools?: React.ReactNode }) {
   const marks = [
     ...kills.map((kill) => ({ tick: kill.tick, kind: "kill" as const })),
     ...(plant ? [{ tick: plant, kind: "plant" as const }] : []),
@@ -1039,15 +1044,14 @@ function PlaybackBar({ tick, from, to, tickrate, freezeEnd, playing, speed, kill
             </button>
           ))}
         </div>
-        <button type="button" onClick={onFullscreen} className="border border-line px-1.5 text-micro text-muted hover:text-ink" title="Fullscreen (F)">
-          {fullscreen ? "⤢" : "⛶"}
-        </button>
         {onAsk ? (
           <button type="button" onClick={onAsk} className="btn-line !px-2 !py-0.5 text-micro" title="Ask the coach about this moment">
             Ask
           </button>
         ) : null}
         <span className="num text-micro text-faint">R{roundNo}</span>
+        {/* tools sit at the far right of the bar, cs2lens style (§8.3) */}
+        <span className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">{tools}</span>
       </div>
     </div>
   );
@@ -1102,10 +1106,7 @@ export function ReplayView({ matchId, map, rounds, yourTeam, tickrate, onAsk }: 
   }, []);
 
   useEffect(() => {
-    if (fullscreen || !wide) {
-      setHudHeight(null);
-      return;
-    }
+    if (fullscreen || !wide) return;
     let frame = 0;
     let left = 120;                     // the shell only exists once the round has loaded
     const tick = () => {
@@ -1398,7 +1399,7 @@ export function ReplayView({ matchId, map, rounds, yourTeam, tickrate, onAsk }: 
 
   return (
     <div ref={shellRef}
-      style={fullscreen || hudHeight === null ? undefined : { height: hudHeight }}
+      style={fullscreen || !wide || hudHeight === null ? undefined : { height: hudHeight }}
       className={fullscreen
         ? "fixed inset-0 z-50 flex flex-col bg-paper p-2"
         : "flex flex-col rounded border border-line bg-paper/40 p-2"}>
@@ -1424,7 +1425,6 @@ export function ReplayView({ matchId, map, rounds, yourTeam, tickrate, onAsk }: 
               <ReplayStage data={data} tick={tick} radars={radars} zoom={zoom} pan={pan}
                 level={level} focus={focus} onFocus={setFocus} onHover={setHover}
                 onToggleLevel={(next) => setLevel(next)}
-                onToggleFullscreen={toggleFullscreen} fullscreen={fullscreen}
                 hasLower={Boolean(radarFor(radars, data.map_name)?.lower_image)}
                 yourTeam={yourTeam} tickrate={tickrate} iconRev={iconRev}
                 colour={radarColour}
@@ -1454,20 +1454,38 @@ export function ReplayView({ matchId, map, rounds, yourTeam, tickrate, onAsk }: 
                 );
               })() : null}
               <PaintLayer key={roundNo} active={tool === "paint"} roundNo={roundNo} color={paintColor} />
-              <div className="absolute bottom-2 right-2 z-30 flex items-center gap-1">
+            </div>
+          </div>
+          <div className="order-3 flex h-full min-h-0 flex-col justify-center">
+            <TeamPanel title={teamLabel(ctTeam ?? "b")} side="CT" score={ctTeam ? scores[ctTeam] : 0}
+              winProbability={wpAt(ctTeam ?? "b")} players={panelPlayers(ctTeam ?? "b")}
+              focus={focus} onFocus={setFocus} />
+          </div>
+        </div>
+        {/* bottom bar, full width like cs2lens: round strip, then playback + tools at the right */}
+        <div className="relative mt-1.5 shrink-0 border-t border-line pt-1.5">
+          <RoundStrip rounds={rounds.filter((round) => roundFilter === "all" || round.winner_side === roundFilter)} current={roundNo} compact={compactRounds} onPick={goRound} />
+          <PlaybackBar tick={tick} from={from} to={to} tickrate={tickrate} freezeEnd={data.round.freeze_end_tick} playing={playing}
+            speed={speed} kills={data.kills} plant={data.round.plant_tick}
+            defuse={data.round.defuse_tick} onSeek={seek} onPlay={() => setPlaying((value) => !value)}
+            onSpeed={setSpeed} onStep={(step) => goRound(roundNo + step)}
+            onAsk={onAsk ? () => onAsk(roundNo, Math.round(seconds)) : undefined}
+            roundNo={roundNo}
+            tools={(
+              <>
                 {tool === "paint" ? (
-                  <div className="mr-1 flex items-center gap-1 border border-line bg-paper/90 p-1">
+                  <span className="flex items-center gap-1 border border-line bg-paper/90 px-1 py-0.5">
                     {["#f5d76e", "#e05a5a", "#5b8def", "#d9d9de"].map((colour) => (
                       <button key={colour} type="button" aria-label={`paint ${colour}`}
                         onClick={() => setPaintColor(colour)}
-                        className={`h-4 w-4 border ${paintColor === colour ? "border-ink" : "border-line"}`}
+                        className={`h-3.5 w-3.5 border ${paintColor === colour ? "border-ink" : "border-line"}`}
                         style={{ background: colour }} />
                     ))}
-                    <button type="button" className="px-1 text-micro text-muted hover:text-ink"
+                    <button type="button" className="px-0.5 text-micro text-muted hover:text-ink"
                       onClick={() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true }))}>undo</button>
-                    <button type="button" className="px-1 text-micro text-muted hover:text-ink"
+                    <button type="button" className="px-0.5 text-micro text-muted hover:text-ink"
                       onClick={() => window.dispatchEvent(new CustomEvent("ia-paint-clear"))}>clear</button>
-                  </div>
+                  </span>
                 ) : null}
                 <button type="button" onClick={() => setRadarColour(!radarColour)}
                   className={`border px-1.5 py-0.5 text-micro ${radarColour ? "border-signal text-ink" : "border-line text-muted hover:text-ink"}`}
@@ -1483,56 +1501,45 @@ export function ReplayView({ matchId, map, rounds, yourTeam, tickrate, onAsk }: 
                 <button type="button" onClick={() => setTool(tool === "filter" ? "none" : "filter")}
                   className={`border px-1.5 py-0.5 text-micro ${tool === "filter" ? "border-signal text-ink" : "border-line text-muted hover:text-ink"}`}
                   title="Round filter">⌁</button>
-              </div>
-              {tool === "settings" ? (
-                <div className="absolute bottom-10 right-2 z-30 w-52 border border-line bg-paper/95 p-2 text-micro">
-                  <label className="flex items-center justify-between gap-2">
-                    <span className="text-muted">auto-play on round load</span>
-                    <input type="checkbox" checked={autoPlay} onChange={(event) => { setAutoPlay(event.target.checked); autoPlayRef.current = event.target.checked; }} />
-                  </label>
-                  <label className="mt-1 flex items-center justify-between gap-2">
-                    <span className="text-muted">default speed</span>
-                    <select value={speed} onChange={(event) => setSpeed(Number(event.target.value))}
-                      className="border border-line bg-paper px-1 text-ink">
-                      {SPEEDS.map((value) => <option key={value} value={value}>{value}x</option>)}
-                    </select>
-                  </label>
-                  <label className="mt-1 flex items-center justify-between gap-2">
-                    <span className="text-muted">compact round strip</span>
-                    <input type="checkbox" checked={compactRounds} onChange={(event) => setCompactRounds(event.target.checked)} />
-                  </label>
-                  <p className="mt-1 text-faint">space play · ←→ seek · ↑↓ rounds · L level · C setpos · Z reset · P paint · F fullscreen</p>
-                </div>
-              ) : null}
-              {tool === "filter" ? (
-                <div className="absolute bottom-10 right-2 z-30 w-44 border border-line bg-paper/95 p-2 text-micro">
-                  <p className="mb-1 text-muted">show rounds</p>
-                  {(["all", "CT", "T"] as const).map((value) => (
-                    <button key={value} type="button" onClick={() => setRoundFilter(value)}
-                      className={`mr-1 border px-1.5 py-0.5 ${roundFilter === value ? "border-signal text-ink" : "border-line text-muted"}`}>
-                      {value === "all" ? "all" : `${value} won`}
-                    </button>
-                  ))}
-                </div>
-              ) : null}
+                {/* the only fullscreen control: it becomes the exit button inside fullscreen (§8.3) */}
+                <button type="button" onClick={toggleFullscreen}
+                  className={`border px-1.5 py-0.5 text-micro ${fullscreen ? "border-signal text-ink" : "border-line text-muted hover:text-ink"}`}
+                  title={fullscreen ? "Exit fullscreen (Esc)" : "Fullscreen (F)"}>
+                  {fullscreen ? "Exit" : "⛶"}
+                </button>
+              </>
+            )} />
+          {tool === "settings" ? (
+            <div className="absolute bottom-full right-0 z-30 mb-1 w-56 border border-line bg-paper/95 p-2 text-micro">
+              <label className="flex items-center justify-between gap-2">
+                <span className="text-muted">auto-play on round load</span>
+                <input type="checkbox" checked={autoPlay} onChange={(event) => { setAutoPlay(event.target.checked); autoPlayRef.current = event.target.checked; }} />
+              </label>
+              <label className="mt-1 flex items-center justify-between gap-2">
+                <span className="text-muted">default speed</span>
+                <select value={speed} onChange={(event) => setSpeed(Number(event.target.value))}
+                  className="border border-line bg-paper px-1 text-ink">
+                  {SPEEDS.map((value) => <option key={value} value={value}>{value}x</option>)}
+                </select>
+              </label>
+              <label className="mt-1 flex items-center justify-between gap-2">
+                <span className="text-muted">compact round strip</span>
+                <input type="checkbox" checked={compactRounds} onChange={(event) => setCompactRounds(event.target.checked)} />
+              </label>
+              <p className="mt-1 text-faint">space play · ←→ seek · ↑↓ rounds · L level · C setpos · Z reset · P paint · F fullscreen</p>
             </div>
-          </div>
-          <div className="order-3 flex h-full min-h-0 flex-col justify-center">
-            <TeamPanel title={teamLabel(ctTeam ?? "b")} side="CT" score={ctTeam ? scores[ctTeam] : 0}
-              winProbability={wpAt(ctTeam ?? "b")} players={panelPlayers(ctTeam ?? "b")}
-              focus={focus} onFocus={setFocus} />
-          </div>
-        </div>
-        {/* bottom bar, full width like cs2lens: round strip, then playback */}
-        <div className="mt-1.5 shrink-0 border-t border-line pt-1.5">
-          <RoundStrip rounds={rounds.filter((round) => roundFilter === "all" || round.winner_side === roundFilter)} current={roundNo} compact={compactRounds} onPick={goRound} />
-          <PlaybackBar tick={tick} from={from} to={to} tickrate={tickrate} freezeEnd={data.round.freeze_end_tick} playing={playing}
-            speed={speed} kills={data.kills} plant={data.round.plant_tick}
-            defuse={data.round.defuse_tick} onSeek={seek} onPlay={() => setPlaying((value) => !value)}
-            onSpeed={setSpeed} onStep={(step) => goRound(roundNo + step)}
-            onFullscreen={toggleFullscreen} fullscreen={fullscreen}
-            onAsk={onAsk ? () => onAsk(roundNo, Math.round(seconds)) : undefined}
-            roundNo={roundNo} />
+          ) : null}
+          {tool === "filter" ? (
+            <div className="absolute bottom-full right-0 z-30 mb-1 w-44 border border-line bg-paper/95 p-2 text-micro">
+              <p className="mb-1 text-muted">show rounds</p>
+              {(["all", "CT", "T"] as const).map((value) => (
+                <button key={value} type="button" onClick={() => setRoundFilter(value)}
+                  className={`mr-1 border px-1.5 py-0.5 ${roundFilter === value ? "border-signal text-ink" : "border-line text-muted"}`}>
+                  {value === "all" ? "all" : `${value} won`}
+                </button>
+              ))}
+            </div>
+          ) : null}
         </div>
       </div>
     </div>
