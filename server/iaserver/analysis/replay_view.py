@@ -25,13 +25,47 @@ import pandas as pd
 
 FLAG = {"ducking": 1, "scoped": 2, "defusing": 4, "blind": 8, "has_bomb": 16}
 SMOKE_RADIUS = 144.0            # game units, the radius the visibility model uses (impactagent)
-FIRE_MAX_S = 8.0                # a molotov burns at most this long; the damage ticks say where
-FIRE_BURN_S = 7.0               # CS2 molotov / incendiary burn time (no damage = empty area)
-FIRE_RADIUS = 150.0             # fallback flame radius when there is no damage evidence
-FIRE_NEAR_UNITS = 250.0         # damage inside this distance of a detonation belongs to that fire
+FIRE_BURN_S = 7.0               # CS2 molotov / incendiary burn time (fallback for pre-p3 bundles)
+# §8.9: the fire shape comes from the flames, never from the players it burned. demoparser2 0.42
+# lists CInferno's `Grenade.m_firePositions` in `list_updated_fields()` but cannot return it
+# (`parse_ticks` is player props only, `parse_grenades(extra=...)` keeps its own columns), and
+# awpy's `Demo.fires` is one row per inferno with just the impact point. So the field is rebuilt as
+# a fixed 7-flame pattern around the impact point, inside the spread radius.
+# Radius evidence: across the stored test matches the median distance of a burning victim from the
+# detonation is 162 units (416 damage samples), so the flames cover a 200-unit field.
+FIRE_SPREAD_RADIUS = 200.0      # world units, outer edge of the flame field around the impact
+FIRE_FLAME_RADIUS = 62.0        # world units, one flame blob (the field is covered by 7 of them)
+FIRE_FLAMES = 7
 
 FIRE_WEAPONS = {"molotov", "incgrenade", "inferno", "molotovgrenade"}
 POP_KINDS = {"flash": "flash", "he": "he"}
+
+
+def fire_flames(entity_id: int) -> list[list[float]]:
+    """Flame offsets (dx, dy) of one fire, in world units (§8.9 fallback).
+
+    One ring of `FIRE_FLAMES` flames at ~0.62 of the spread radius around a slightly offset centre,
+    rotated and jittered from the entity id so two mollies never look identical. Deterministic: the
+    same fire draws the same shape on every frame, so the area only grows and shrinks with time.
+    """
+    seed = (int(entity_id) * 2654435761 + 0x9E3779B9) & 0xFFFFFFFF
+
+    def rand() -> float:
+        nonlocal seed
+        seed = (seed * 1664525 + 1013904223) & 0xFFFFFFFF
+        return seed / 0xFFFFFFFF
+
+    ring = (FIRE_SPREAD_RADIUS - FIRE_FLAME_RADIUS) * 0.94
+    spin = rand() * math.tau
+    out: list[list[float]] = []
+    for index in range(FIRE_FLAMES):
+        angle = spin + index * math.tau / FIRE_FLAMES + (rand() - 0.5) * 0.35
+        radius = ring * (0.86 + rand() * 0.14)
+        jitter = (rand() - 0.5) * 0.16
+        out.append([round(math.cos(angle + jitter) * radius, 1),
+                    round(math.sin(angle + jitter) * radius, 1)])
+    return out
+
 
 
 def label_map(players: list[dict], pseudonyms: dict[str, str] | None = None) -> dict[str, str]:
@@ -257,7 +291,7 @@ def _utility(paths: pd.DataFrame | None, smokes: pd.DataFrame | None,
     for row in _rows(smokes):
         if int(row.get("round_no") or 0) == round_no:
             smoke_by_entity[int(row.get("entity_id") or 0)] = row
-    fire_rows = _fires(fires, detonations, damages, round_no, tickrate)
+    fire_rows = _fires(fires, detonations, round_no, tickrate)
     pops = _pops(detonations, round_no)
     covered: set[int] = set()
     for (entity, segment), rows in sorted(by_entity.items()):
@@ -312,16 +346,15 @@ def _utility(paths: pd.DataFrame | None, smokes: pd.DataFrame | None,
                         None)
             item["start"], item["end"] = end_tick, end_tick + int(FIRE_BURN_S * tickrate)
             if fire is not None:
-                # the game's own interval: startburn -> inferno_expire (§8.5)
+                # the game's own interval (startburn -> inferno_expire) and the flame field (§8.9)
                 item["start"], item["end"] = int(fire["start"]), max(
                     int(fire["start"]) + 1, int(fire["end"]))
-                item["points"] = [[round(x, 1), round(y, 1)] for x, y in fire["points"]]
-                if len(item["points"]) < 2:
-                    item["r"] = FIRE_RADIUS
+                item["x"], item["y"] = fire["x"], fire["y"]
+                item["flames"] = fire["flames"]
             else:
-                item["points"] = [[round(float(item["x"]), 1), round(float(item["y"]), 1)]]
-                item["r"] = FIRE_RADIUS
+                item["flames"] = fire_flames(0)
                 item["approx"] = True
+            item["flame_r"] = FIRE_FLAME_RADIUS
         covered.add(detonate if kind != "smoke" else int(item["start"]))
         seen.add(entity)
         out.append(item)
@@ -355,67 +388,47 @@ def _utility(paths: pd.DataFrame | None, smokes: pd.DataFrame | None,
             fire = next((f for f in fire_rows if abs(int(f["start"]) - end) <= tickrate * 1.5), None)
             if fire is not None:
                 item["start"], item["end"] = int(fire["start"]), int(fire["end"])
-                item["points"] = [[round(x * scale, 1), round(y * scale, 1)]
-                                  for x, y in fire["points"]]
+                item["x"], item["y"] = fire["x"], fire["y"]
+                item["flames"] = fire["flames"]
+            else:
+                item["flames"] = fire_flames(0)
+            item["flame_r"] = FIRE_FLAME_RADIUS
         out.append(item)
     return sorted(out, key=lambda item: (int(item["start"]), item["kind"]))
 
 
 def _fires(fires: pd.DataFrame | None, detonations: pd.DataFrame | None,
-           damages: pd.DataFrame | None, round_no: int, tickrate: float) -> list[dict]:
-    """Molotov / incendiary footprints with their REAL burn interval (§8.5).
+           round_no: int, tickrate: float) -> list[dict]:
+    """Molotov / incendiary fire fields: real burn interval + flame layout (8.9).
 
     `fires` (`events/fires.parquet`, parsed from `inferno_startburn` + `inferno_expire`) carries the
-    exact start and expire tick per fire entity - CS2 fires last several seconds, and a fire that
-    finds no fuel expires early, which only the game knows. The damage ticks inside that interval
-    give the footprint (where the flames actually were).
+    exact start and expire tick plus the impact point per fire entity. The shape is the flame field
+    around that point (`fire_flames`), never the players who took damage.
 
-    Old bundles have no fires table: then we fall back to the damage-only estimate, which is what
-    made a molly disappear ~2 s after its last damage tick.
+    A bundle parsed before p3 has no fires table: then the detonation tick plus the standard burn
+    time is all we know (documented fallback), still never damage positions.
     """
-    out = []
-    dmg = [row for row in _rows(damages)
-           if int(row.get("round_no") or 0) == round_no
-           and str(row.get("weapon") or "").lower() in FIRE_WEAPONS]
+    out: list[dict] = []
     for row in _rows(fires):
         if int(row.get("round_no") or 0) != round_no:
             continue
+        entity = int(row.get("entity_id") or 0)
         start = int(row["start_tick"])
         end = max(start + 1, int(row.get("expire_tick") or start))
-        dx, dy = float(row["x"]), float(row["y"])
-        inside = [d for d in dmg if start <= int(d["tick"]) <= end
-                  and _num(d.get("victim_x")) is not None
-                  and math.hypot(float(d["victim_x"]) - dx,
-                                 float(d["victim_y"]) - dy) <= FIRE_NEAR_UNITS]
-        points = sorted({(round(float(d["victim_x"]), 1), round(float(d["victim_y"]), 1))
-                         for d in inside})
-        out.append({
-            "entity_id": int(row.get("entity_id") or 0),
-            "start": start,
-            "end": end,
-            "points": [[x, y] for x, y in points[:40]] or [[round(dx, 1), round(dy, 1)]],
-        })
+        out.append({"entity_id": entity, "start": start, "end": end,
+                    "x": round(float(row["x"]), 1), "y": round(float(row["y"]), 1),
+                    "flames": fire_flames(entity), "flame_r": FIRE_FLAME_RADIUS})
     if out:
         return out
     for det in _rows(detonations):
         if int(det.get("round_no") or 0) != round_no or det.get("type") != "molotov":
             continue
+        entity = int(det.get("entity_id") or 0) if det.get("entity_id") is not None else 0
         start = int(det["tick"])
-        last = start + int(FIRE_MAX_S * tickrate)
-        dx, dy = float(det["x"]), float(det["y"])
-        # only damage that is near this detonation: two mollies can burn at the same time
-        inside = [d for d in dmg if start <= int(d["tick"]) <= last
-                  and _num(d.get("victim_x")) is not None
-                  and math.hypot(float(d["victim_x"]) - dx,
-                                 float(d["victim_y"]) - dy) <= FIRE_NEAR_UNITS]
-        points = sorted({(round(float(d["victim_x"]), 1), round(float(d["victim_y"]), 1))
-                         for d in inside})
-        out.append({
-            "entity_id": int(det.get("entity_id") or 0) if det.get("entity_id") is not None else 0,
-            "start": start,
-            "end": max([int(d["tick"]) for d in inside] + [start]),
-            "points": [[x, y] for x, y in points[:40]] or [[round(dx, 1), round(dy, 1)]],
-        })
+        out.append({"entity_id": entity, "start": start,
+                    "end": start + int(FIRE_BURN_S * tickrate),
+                    "x": round(float(det["x"]), 1), "y": round(float(det["y"]), 1),
+                    "flames": fire_flames(entity), "flame_r": FIRE_FLAME_RADIUS})
     return out
 
 

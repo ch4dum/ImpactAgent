@@ -291,8 +291,10 @@ export type ReplayUtility = {
   y: number;
   /** smoke radius (world units) */
   r?: number;
-  /** molotov / incendiary fire footprint (world units) */
-  points?: [number, number][];
+  /** molotov / incendiary: flame offsets from (x, y) in world units, one circle per flame (8.9) */
+  flames?: [number, number][];
+  /** radius of one flame blob (world units) */
+  flame_r?: number;
 };
 
 export type ReplayBombEvent = {

@@ -9,6 +9,7 @@ replay payload against the demo's own events.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import pandas as pd
@@ -82,12 +83,20 @@ def test_every_fire_in_a_real_match_keeps_its_event_duration(map_name):
     assert len(fires), "the parser produced no fires"
     summaries = []
     for round_no, group in fires.groupby("round_no"):
-        built = _fires(fires, detonations, None, int(round_no), float(TICKRATE))
+        built = _fires(fires, detonations, int(round_no), float(TICKRATE))
         for row in group.itertuples():
             match = [f for f in built
                      if f["start"] == int(row.start_tick) and f["entity_id"] == int(row.entity_id)]
             assert match, (round_no, row.entity_id, row.start_tick)
-            assert match[0]["end"] == int(row.expire_tick), (round_no, row.entity_id)
+            fire = match[0]
+            assert fire["end"] == int(row.expire_tick), (round_no, row.entity_id)
+            # 8.9: the drawn area is a flame field around the impact point, not the victims
+            flames = fire["flames"]
+            assert len(flames) > 1, (round_no, row.entity_id)
+            cx = sum(dx for dx, _ in flames) / len(flames)
+            cy = sum(dy for _, dy in flames) / len(flames)
+            assert math.hypot(cx, cy) < 40, (round_no, row.entity_id, cx, cy)
+            assert all(math.hypot(dx, dy) + 62 <= 200 + 1 for dx, dy in flames), (round_no,)
             summaries.append((int(row.expire_tick) - int(row.start_tick)) / TICKRATE)
     # a real burn is seconds long; the old damage-only rule cut most of them to ~2 s
     assert max(summaries) > 3.0, summaries

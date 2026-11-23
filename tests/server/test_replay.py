@@ -160,8 +160,11 @@ def test_utility_layer_uses_real_paths_lifetimes_and_fire_points():
     assert smoke["r"] == 144.0                              # world units
     molly = utility["molotov"]
     assert molly["side"] == "b"
-    assert molly["points"] == [[51.0, 61.0], [53.0, 63.0]]  # real damage footprint
-    assert molly["start"] == 1500 and molly["end"] == 1560
+    # §8.9: the shape is the flame field around the impact point, not the victims' positions
+    assert (molly["x"], molly["y"]) == (50.0, 60.0)
+    assert len(molly["flames"]) > 1 and molly["flame_r"] > 0
+    assert all(51.0 != dx for dx, _ in molly["flames"])
+    assert molly["start"] == 1500 and molly["end"] == 1500 + int(7.0 * 64)
     blind = payload["blinds"][0]
     assert blind["victim"] == "P2" and blind["thrower"] == "P1"
     assert blind["end"] == 1405 + int(1.5 * 64)
@@ -246,6 +249,14 @@ def test_a_molotov_burns_for_the_interval_the_game_reported():
     assert molotov["start"] == 1030
     assert molotov["end"] == 1030 + 64 * 6                  # 6 s of fire, not 2 s of damage
     assert molotov["end"] - molotov["start"] > 64 * 3
+    # 8.9: the shape is the flame field around the impact point, never the victims
+    assert len(molotov["flames"]) > 1
+    assert (molotov["x"], molotov["y"]) == (400.0, 400.0)
+    assert molotov["flame_r"] > 0
+    moved = damages.assign(victim_x=damages["victim_x"] + 900)
+    other = build(grenade_paths=paths, detonations=detonations, fires=fires, damages=moved)
+    again = next(item for item in other["utility"] if item["kind"] == "molotov")
+    assert again["flames"] == molotov["flames"], "the fire shape must not depend on who burned"
 
 
 def test_payload_has_no_steam_ids_and_carries_the_round_and_map():
