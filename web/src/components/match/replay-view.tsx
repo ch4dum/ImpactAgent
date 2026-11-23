@@ -60,6 +60,12 @@ const SIDE_HEX: Record<Side, string> = { T: "#ff9a4d", CT: "#6f9cff" };
 const sideHex = (side: Side) => SIDE_HEX[side];
 /** Team-panel name bars: cs2lens' muted side colours (T brown / CT teal) with light text. */
 const BAR: Record<Side, string> = { T: "#795322", CT: "#195066" };
+/** Bomb carrier: deep red-orange dot and pill (8.5), no C4 icon on the map. */
+const BOMB_CARRIER = "#b4401c";
+/** Name pills: the side colour pulled darker with white text, like cs2lens (8.5). */
+const PILL_HEX: Record<Side, string> = { T: "#a05320", CT: "#2f4d88" };
+/** A tracer is a short screen-space streak from the muzzle (8.5). */
+const MUZZLE_LENGTH = 50;
 
 /** Win-chance badge: red below 40%, amber to 60%, green above (cs2lens scale, §8.2). */
 export function winChanceTone(probability: number | null): "bad" | "even" | "good" | "none" {
@@ -195,19 +201,17 @@ function pointOnPath(item: ReplayUtility, tick: number): [number, number, number
   return null;
 }
 
-/** Dashed throw tracer along the real trajectory up to `tick` (replay-standard §8.4). */
+/** Dashed throw tracer along the real trajectory up to `tick` (replay-standard §8.4, §8.6). */
 function drawTracer(ctx: CanvasRenderingContext2D, item: ReplayUtility, tick: number,
                     toScreen: (x: number, y: number) => { x: number; y: number },
-                    alpha: number): void {
+                    alpha: number, colour: string): void {
   const path = item.path;
   if (path.length < 2 || alpha <= 0.02) return;
   ctx.save();
   ctx.setLineDash([5, 4]);
   ctx.lineWidth = 1.6;
   ctx.lineCap = "butt";
-  ctx.strokeStyle = item.kind === "decoy"
-    ? `rgba(120,230,150,${alpha.toFixed(3)})`
-    : `rgba(240,244,255,${alpha.toFixed(3)})`;
+  ctx.strokeStyle = withAlpha(colour, alpha);
   ctx.beginPath();
   let started = false;
   for (const step of path) {
@@ -222,6 +226,47 @@ function drawTracer(ctx: CanvasRenderingContext2D, item: ReplayUtility, tick: nu
   }
   if (started) ctx.stroke();
   ctx.restore();
+}
+
+/** "#rrggbb" + alpha -> an rgba() string (the canvas strokes use side colours). */
+function withAlpha(hex: string, alpha: number): string {
+  const value = hex.replace("#", "");
+  const r = parseInt(value.slice(0, 2), 16);
+  const g = parseInt(value.slice(2, 4), 16);
+  const b = parseInt(value.slice(4, 6), 16);
+  return `rgba(${r},${g},${b},${Math.max(0, Math.min(1, alpha)).toFixed(3)})`;
+}
+
+/** The grenade icons a player can hold in hand (frames carry the active weapon name). */
+const HELD_GRENADES = new Set(["smokegrenade", "flashbang", "hegrenade", "molotov", "incgrenade",
+  "decoy"]);
+const GRENADE_KIND: Record<string, string> = {
+  smokegrenade: "smoke", flashbang: "flash", hegrenade: "he", molotov: "molotov",
+  incgrenade: "molotov", decoy: "decoy",
+};
+
+const tintCache = new Map<string, HTMLCanvasElement>();
+
+/** A white SVG icon filled with a side colour (throw icons are tinted, §8.6). */
+function tintedIcon(url: string | null, colour: string): HTMLCanvasElement | null {
+  if (!url) return null;
+  const image = cachedImage(url);
+  if (!image) return null;
+  const key = `${url}|${colour}`;
+  const cached = tintCache.get(key);
+  if (cached) return cached;
+  const size = 32;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.drawImage(image, 0, 0, size, size);
+  ctx.globalCompositeOperation = "source-in";
+  ctx.fillStyle = colour;
+  ctx.fillRect(0, 0, size, size);
+  tintCache.set(key, canvas);
+  return canvas;
 }
 
 function blindAt(data: ReplayResponse, label: string, tick: number): boolean {  return data.blinds.some((blind) => blind.victim === label
@@ -374,7 +419,7 @@ function ReplayStage(props: StageProps) {
     const seconds = secondsAt(data.round, tick, tickrate);
     const rate = tickrate;
 
-    // ---- utility (real flight path, then the effect with its real lifetime)
+    // ---- utility (real flight path, then the effect with its real lifetime) §8.6
     for (const item of data.utility) {
       const side = item.side === "a" ? sideOfTeam(data.round, "a") : sideOfTeam(data.round, "b");
       const sideTint = side ? sideHex(side) : "#c9c9d1";
@@ -383,25 +428,25 @@ function ReplayStage(props: StageProps) {
         const point = pointOnPath(item, tick);
         if (!point) continue;
         const screen = toScreen(point[0], point[1]);
-        drawTracer(ctx, item, tick, toScreen, 0.75);
-        const icon = cachedImage(grenadeIcon(item.kind));
-        const iconH = 18;
+        drawTracer(ctx, item, tick, toScreen, 0.85, sideTint);
+        const icon = tintedIcon(grenadeIcon(item.kind), sideTint);
+        const iconH = 16;
         if (icon) {
-          const iconW = iconH * (icon.naturalWidth / Math.max(1, icon.naturalHeight));
-          ctx.drawImage(icon, screen.x - iconW / 2, screen.y - iconH / 2, iconW, iconH);
+          ctx.drawImage(icon, Math.round(screen.x - iconH / 2), Math.round(screen.y - iconH / 2),
+            iconH, iconH);
         } else {
           ctx.beginPath();
-          ctx.fillStyle = "#fff";
+          ctx.fillStyle = sideTint;
           ctx.arc(screen.x, screen.y, 3, 0, Math.PI * 2);
           ctx.fill();
         }
         continue;
       }
-      // after it lands the dashed path fades out (§8.4: "dashed line ... that fades after landing")
+      // the dashed path fades out shortly after the grenade lands (§8.6)
       const landed = item.detonate_tick;
-      if (tick >= landed && tick <= landed + rate * 1.4) {
+      if (tick >= landed && tick <= landed + rate * 1.2) {
         drawTracer(ctx, item, Math.min(tick, item.path[item.path.length - 1]?.[0] ?? tick),
-          toScreen, 0.6 * (1 - (tick - landed) / (rate * 1.4)));
+          toScreen, 0.7 * (1 - (tick - landed) / (rate * 1.2)), sideTint);
       }
       const burst = item.detonate_tick;
       if (item.kind === "flash" || item.kind === "he") {
@@ -412,7 +457,7 @@ function ReplayStage(props: StageProps) {
           ctx.beginPath();
           ctx.fillStyle = item.kind === "flash"
             ? `rgba(255,255,255,${0.5 * (1 - fraction)})`
-            : `rgba(255,150,60,${0.45 * (1 - fraction)})`;
+            : withAlpha(sideTint, 0.35 * (1 - fraction));
           ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);
           ctx.fill();
         }
@@ -420,60 +465,57 @@ function ReplayStage(props: StageProps) {
       }
       if (tick < item.start || tick > item.end) continue;
       const centre = toScreen(item.x, item.y);
-      if (item.kind === "smoke") {
-        const radius = radiusPx(item.r ?? 144);
-        ctx.beginPath();
-        ctx.fillStyle = "rgba(218,222,230,0.55)";
-        ctx.arc(centre.x, centre.y, radius, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = sideTint;
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-        const fraction = (item.end - tick) / Math.max(1, item.end - item.start);
-        ctx.beginPath();
-        ctx.strokeStyle = "rgba(255,255,255,0.85)";
-        ctx.lineWidth = 3;
-        ctx.arc(centre.x, centre.y, Math.max(6, radius * 0.42), -Math.PI / 2,
-          -Math.PI / 2 + Math.PI * 2 * fraction);
-        ctx.stroke();
-        ctx.fillStyle = "#0b0b0c";
-        ctx.font = "600 12px ui-sans-serif, system-ui";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(String(Math.ceil((item.end - tick) / rate)), centre.x, centre.y);
-      } else if (item.kind === "molotov") {
-        for (const [x, y] of item.points ?? []) {
-          const point = toScreen(x, y);
-          const radius = Math.max(8, radiusPx(item.points && item.points.length === 1
-            ? (item.r ?? 150) : 55));
-          const gradient = ctx.createRadialGradient(point.x, point.y, 0, point.x, point.y, radius);
-          gradient.addColorStop(0, "rgba(255,120,40,0.55)");
-          gradient.addColorStop(1, "rgba(255,60,20,0.08)");
-          ctx.fillStyle = gradient;
+      const secondsLeft = Math.max(0, (item.end - tick) / rate);
+      if (item.kind === "smoke" || item.kind === "molotov") {
+        const label = String(Math.ceil(secondsLeft));
+        if (item.kind === "smoke") {
+          const radius = radiusPx(item.r ?? 144);
           ctx.beginPath();
-          ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);
+          ctx.fillStyle = "rgba(218,222,230,0.55)";
+          ctx.arc(centre.x, centre.y, radius, 0, Math.PI * 2);
           ctx.fill();
+          ctx.strokeStyle = sideTint;
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+          const fraction = (item.end - tick) / Math.max(1, item.end - item.start);
+          ctx.beginPath();
+          ctx.strokeStyle = withAlpha(sideTint, 0.9);
+          ctx.lineWidth = 2.4;
+          ctx.arc(centre.x, centre.y, Math.max(6, radius * 0.42), -Math.PI / 2,
+            -Math.PI / 2 + Math.PI * 2 * fraction);
+          ctx.stroke();
+        } else {
+          // the fire: every flame spot filled warm, its edge in the thrower's side colour
+          const spots = (item.points ?? []).length ? item.points! : [[item.x, item.y]];
+          for (const [x, y] of spots) {
+            const point = toScreen(x, y);
+            const radius = Math.max(7, radiusPx(spots.length === 1 ? (item.r ?? 150) : 52));
+            const gradient = ctx.createRadialGradient(point.x, point.y, 0, point.x, point.y, radius);
+            gradient.addColorStop(0, "rgba(255,132,48,0.55)");
+            gradient.addColorStop(1, "rgba(255,60,20,0.10)");
+            ctx.beginPath();
+            ctx.fillStyle = gradient;
+            ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = withAlpha(sideTint, 0.55);
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }
         }
-        const fraction = (item.end - tick) / Math.max(1, item.end - item.start);
-        ctx.beginPath();
-        ctx.strokeStyle = "rgba(255,190,120,0.9)";
-        ctx.lineWidth = 3;
-        ctx.arc(centre.x, centre.y, 16, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * fraction);
-        ctx.stroke();
-        ctx.fillStyle = "#fff3e6";
-        ctx.font = "600 12px ui-sans-serif, system-ui";
+        // countdown: thin, crisp, no glow (§8.5)
+        ctx.font = condensedFont(12, 500);
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(String(Math.ceil((item.end - tick) / rate)), centre.x, centre.y - 22);
-        if (item.approx) {
-          ctx.fillStyle = "rgba(255,220,180,0.7)";
-          ctx.font = "10px ui-sans-serif, system-ui";
-          ctx.fillText("~", centre.x + 12, centre.y + 18);
-        }
+        ctx.fillStyle = "#0b0b0c";
+        const at = Math.round(centre.x);
+        const to = Math.round(centre.y);
+        ctx.fillText(label, at + 1, to + 1);
+        ctx.fillStyle = "#f3efe6";
+        ctx.fillText(label, at, to);
       } else if (item.kind === "decoy") {
         const blink = Math.floor(seconds * 2) % 2 === 0;
         ctx.beginPath();
-        ctx.fillStyle = blink ? "rgba(110,235,150,0.9)" : "rgba(110,235,150,0.25)";
+        ctx.fillStyle = blink ? withAlpha(sideTint, 0.9) : withAlpha(sideTint, 0.25);
         ctx.arc(centre.x, centre.y, 4, 0, Math.PI * 2);
         ctx.fill();
       }
@@ -521,6 +563,33 @@ function ReplayStage(props: StageProps) {
       ctx.stroke();
     }
 
+    // ---- gunfire: one thin dashed tracer per bullet from the muzzle along the aim yaw (§8.5)
+    const shotLife = rate * 0.25;
+    for (const shot of data.shots ?? []) {
+      const age = tick - shot.tick;
+      if (age < 0 || age > shotLife) continue;
+      const origin = { x: columnAt(data.frames, shot.a, "x", shot.tick),
+        y: columnAt(data.frames, shot.a, "y", shot.tick) };
+      if (origin.x === null || origin.y === null) continue;
+      const yaw = columnAt(data.frames, shot.a, "yaw", shot.tick) ?? 0;
+      const radians = (yaw * Math.PI) / 180;
+      const dx = Math.cos(radians);
+      const dy = -Math.sin(radians);
+      const start = toScreen(origin.x, origin.y);
+      const end = { x: start.x + dx * MUZZLE_LENGTH, y: start.y + dy * MUZZLE_LENGTH };
+      const side = sideOfTeam(data.round,
+        data.players.find((row) => row.label === shot.a)?.team ?? null) ?? "T";
+      ctx.save();
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = withAlpha(sideHex(side), 0.95 * (1 - age / shotLife));
+      ctx.beginPath();
+      ctx.moveTo(start.x + dx * 6, start.y + dy * 6);
+      ctx.lineTo(end.x, end.y);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // ---- players
     const labels: { label: string; text: string; x: number; y: number; side: Side;
       dead: boolean; dim: boolean; hp: number; armor: number; money: number; weapon: string;
@@ -556,12 +625,12 @@ function ReplayStage(props: StageProps) {
       hits.current.push({ label: player.label, x: screen.x, y: screen.y });
     }
 
-    // label layout: dead players first, then alive, pushed up so pills do not overlap
-    const sorted = [...labels].sort((a, b) => (a.dead === b.dead ? a.y - b.y : a.dead ? -1 : 1));
-    const boxes: { left: number; right: number; top: number; bottom: number }[] = [];
+    // labels are drawn where the dot is: no collision push-away, no leader lines (§8.5). Dense
+    // clusters overlap exactly like cs2lens - moving pills around read as clutter.
     const zoomedOut = zoom < 1.08 || viewBox < 520;
-    const labelFont = condensedFont(12, 600);
-    for (const player of sorted) {
+    const labelFont = condensedFont(11, 500);
+    const labelHeight = 14;
+    for (const player of labels) {
       const screen = toScreen(player.x, player.y);
       const alpha = player.dim ? 0.28 : 1;
       ctx.globalAlpha = alpha;
@@ -571,10 +640,11 @@ function ReplayStage(props: StageProps) {
         ctx.lineWidth = 1.6;
         ctx.globalAlpha = alpha * 0.55;
         ctx.beginPath();
-        ctx.moveTo(screen.x - 3, screen.y - 3);
-        ctx.lineTo(screen.x + 3, screen.y + 3);
-        ctx.moveTo(screen.x + 3, screen.y - 3);
-        ctx.lineTo(screen.x - 3, screen.y + 3);
+        const arm = 3;
+        ctx.moveTo(screen.x - arm, screen.y - arm);
+        ctx.lineTo(screen.x + arm, screen.y + arm);
+        ctx.moveTo(screen.x + arm, screen.y - arm);
+        ctx.lineTo(screen.x - arm, screen.y + arm);
         ctx.stroke();
         ctx.globalAlpha = 1;
         continue;
@@ -582,62 +652,47 @@ function ReplayStage(props: StageProps) {
       // the frames carry the label; the display name comes from the round payload
       const full = data.players.find((row) => row.label === player.label)?.name ?? player.label;
       const text = zoomedOut ? shortName({ name: full, label: player.label }) : full;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.font = labelFont;
-      const width = ctx.measureText(text).width + 10;
-      const height = 15;
-      const labelY = screen.y - 26;
-      let top = labelY - height / 2;
-      for (let guard = 0; guard < 8; guard += 1) {
-        const collision = boxes.find((box) => Math.abs((box.top + box.bottom) / 2 - (top + height / 2)) < height + 2
-          && screen.x + width / 2 > box.left && screen.x - width / 2 < box.right);
-        if (!collision) break;
-        top = collision.top - height - 2;
-      }
-      boxes.push({ left: screen.x - width / 2, right: screen.x + width / 2, top,
-        bottom: top + height });
-      // leader line when the pill had to move away from its dot
-      const leader = top + height / 2 < labelY - height / 2 - 1;
-      if (leader) {
-        ctx.beginPath();
-        ctx.strokeStyle = "rgba(255,255,255,0.55)";
-        ctx.lineWidth = 1;
-        ctx.moveTo(screen.x, screen.y - 7);
-        ctx.lineTo(screen.x, top + height);
-        ctx.stroke();
-      }
-      // weapon icon above the pill, aspect ratio kept
-      const icon = cachedImage(player.weaponUrl);
-      if (icon) {
-        const iconH = 12;
-        const iconW = iconH * (icon.naturalWidth / Math.max(1, icon.naturalHeight));
-        ctx.drawImage(icon, screen.x - iconW / 2, top - iconH - 1, iconW, iconH);
-      }
-      // name pill: side colour with dark text, condensed face
-      ctx.fillStyle = sideHex(player.side);
-      ctx.beginPath();
-      ctx.roundRect(screen.x - width / 2, top, width, height, 3);
-      ctx.fill();
-      ctx.fillStyle = "#0b0b0c";
-      ctx.font = labelFont;
-      ctx.fillText(text, screen.x, top + height / 2 + 0.5);
-      // bomb icon next to the pill
-      if (player.bomb) {
-        const bombIcon = cachedImage("/killicons/c4.svg");
-        if (bombIcon) ctx.drawImage(bombIcon, screen.x + width / 2 + 2, top + 1, 12, 12);
-      }
-      // marker (§8.3): filled side-colour circle with a white ring and a small triangular nub
-      // on the edge that points where the player looks - the nub sticks out ~1/3 of the radius
       const yaw = columnAt(data.frames, player.label, "yaw", tick) ?? 0;
       const radians = (yaw * Math.PI) / 180;
       const dx = Math.cos(radians);
       const dy = -Math.sin(radians);
-      const radius = player.label === focus ? 7 : 6;
-      const ring = 1.8;
+      const radius = player.label === focus ? 8.5 : 7.5;     // 15-17 px across at 1440 (§8.5)
+      const ring = 2;
+      // a bomb carrier is drawn in a deep red-orange, and its pill turns solid dark (§8.5)
+      const dotColour = player.bomb ? BOMB_CARRIER : sideHex(player.side);
+      const pillColour = player.bomb ? BOMB_CARRIER : PILL_HEX[player.side];
+      const pillText = "#ffffff";
+
+      // name pill above the dot, integer pixels so the text stays crisp
+      ctx.font = labelFont;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const width = Math.round(ctx.measureText(text).width) + 8;
+      const top = Math.round(screen.y - radius - 5 - labelHeight);
+      const left = Math.round(screen.x - width / 2);
+      // weapon icon above the pill: small, muted grey, low contrast
+      const icon = cachedImage(player.weaponUrl);
+      if (icon) {
+        const iconH = 9;
+        const iconW = iconH * (icon.naturalWidth / Math.max(1, icon.naturalHeight));
+        ctx.save();
+        ctx.globalAlpha = alpha * 0.45;
+        ctx.filter = "grayscale(1) brightness(0.85)";
+        ctx.drawImage(icon, Math.round(screen.x - iconW / 2), top - iconH - 2,
+          Math.round(iconW), iconH);
+        ctx.restore();
+      }
+      ctx.fillStyle = pillColour;
+      ctx.beginPath();
+      ctx.roundRect(left, top, width, labelHeight, 2);
+      ctx.fill();
+      ctx.fillStyle = pillText;
+      ctx.font = labelFont;
+      ctx.fillText(text, Math.round(screen.x), Math.round(top + labelHeight / 2) + 0.5);
+
+      // marker (§8.3): filled circle with a white ring and a small triangular nub on the edge
       const nubLength = radius * 0.34;
       const nubHalf = radius * 0.58;
-      // nub first, so the circle covers its base and the outline stays a single clean ring
       ctx.beginPath();
       ctx.moveTo(screen.x + dx * radius * 0.72 - dy * nubHalf,
         screen.y + dy * radius * 0.72 + dx * nubHalf);
@@ -645,25 +700,36 @@ function ReplayStage(props: StageProps) {
       ctx.lineTo(screen.x + dx * radius * 0.72 + dy * nubHalf,
         screen.y + dy * radius * 0.72 - dx * nubHalf);
       ctx.closePath();
-      ctx.fillStyle = sideHex(player.side);
+      ctx.fillStyle = dotColour;
       ctx.fill();
       ctx.strokeStyle = "#ffffff";
       ctx.lineWidth = ring;
       ctx.stroke();
-      // the dot
       ctx.beginPath();
-      ctx.fillStyle = sideHex(player.side);
+      ctx.fillStyle = dotColour;
       ctx.strokeStyle = "#ffffff";
       ctx.lineWidth = ring;
       ctx.arc(screen.x, screen.y, radius, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+      // a grenade in hand sits next to the body, on the dot's side (§8.6)
+      const held = HELD_GRENADES.has(player.weapon ?? "") ? GRENADE_KIND[player.weapon ?? ""] : null;
+      if (held) {
+        const grip = tintedIcon(grenadeIcon(held), sideHex(player.side));
+        if (grip) {
+          const gripH = 12;
+          const px = screen.x - dy * (radius + 4);
+          const py = screen.y + dx * (radius + 4);
+          ctx.drawImage(grip, Math.round(px - gripH / 2), Math.round(py - gripH / 2),
+            gripH, gripH);
+        }
+      }
       // blind ring
       if (player.blind) {
         ctx.beginPath();
         ctx.strokeStyle = "rgba(255,255,255,0.9)";
         ctx.lineWidth = 2;
-        ctx.arc(screen.x, screen.y, 11, 0, Math.PI * 2);
+        ctx.arc(screen.x, screen.y, radius + 4, 0, Math.PI * 2);
         ctx.stroke();
       }
       // plant / defuse progress
@@ -671,14 +737,14 @@ function ReplayStage(props: StageProps) {
         ctx.beginPath();
         ctx.strokeStyle = player.defusing ? SIDE_HEX.CT : SIDE_HEX.T;
         ctx.lineWidth = 3;
-        ctx.arc(screen.x, screen.y, 10, -Math.PI / 2,
+        ctx.arc(screen.x, screen.y, radius + 3, -Math.PI / 2,
           -Math.PI / 2 + Math.PI * 2 * Math.max(0, Math.min(1, player.progress)));
         ctx.stroke();
       }
       if (player.scoped) {
         ctx.beginPath();
         ctx.fillStyle = "rgba(255,255,255,0.7)";
-        ctx.arc(screen.x + 8, screen.y - 8, 2, 0, Math.PI * 2);
+        ctx.arc(screen.x + 9, screen.y - 9, 2, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.globalAlpha = 1;

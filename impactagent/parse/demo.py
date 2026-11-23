@@ -36,6 +36,7 @@ from impactagent.constants import (
 )
 from impactagent.parse.aim import ENGAGEMENT_COLUMNS, build_aim_tables
 from impactagent.parse.trades import COLUMNS as TRADE_COLUMNS, build_trade_windows
+from impactagent.parse.fires import FIRE_COLUMNS, pair_fires
 from impactagent.visibility.smoke import SMOKE_COLUMNS, pair_smokes
 
 POS_PROPS = ["team_num", "last_place_name", "X", "Y", "Z"]
@@ -73,6 +74,7 @@ class ParsedDemo:
     death_inventory: pd.DataFrame
     trade_windows: pd.DataFrame = field(default_factory=pd.DataFrame)
     smokes: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=SMOKE_COLUMNS))
+    fires: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=FIRE_COLUMNS))
     engagements: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=ENGAGEMENT_COLUMNS))
     player_zones: pd.DataFrame = field(default_factory=pd.DataFrame)
     grenade_paths: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(
@@ -97,6 +99,7 @@ class ParsedDemo:
             "death_inventory": self.death_inventory,
             "trade_windows": self.trade_windows,
             "smokes": self.smokes,
+            "fires": self.fires,
             "engagements": self.engagements,
             "player_zones": self.player_zones,
             "grenade_paths": self.grenade_paths,
@@ -617,6 +620,20 @@ def _parse(dem_path: Path, path: Path, sha256: str, fast: bool = False) -> Parse
         sexp = pd.DataFrame({"entity_id": se["entityid"], "tick": se["tick"]}) if not se.empty else pd.DataFrame()
         smokes = pair_smokes(sdet, sexp, tickrate)
 
+    # ---- fires (molotov / incendiary): startburn -> expire, the real burn interval per entity
+    fs, fe = _event(parser, "inferno_startburn"), _event(parser, "inferno_expire")
+    fires = pd.DataFrame(columns=FIRE_COLUMNS)
+    if not fs.empty:
+        fs = _assign_round(fs, rounds)
+        start_rows = pd.DataFrame({
+            "round_no": fs["round_no"], "entity_id": fs.get("entityid"),
+            "thrower_id": _sid(fs["user_steamid"]) if "user_steamid" in fs else None,
+            "start_tick": fs["tick"], "x": fs.get("x"), "y": fs.get("y"), "z": fs.get("z"),
+        })
+        expire_rows = (pd.DataFrame({"entity_id": fe["entityid"], "tick": fe["tick"]})
+                       if not fe.empty else pd.DataFrame(columns=["entity_id", "tick"]))
+        fires = pair_fires(start_rows, expire_rows, tickrate)
+
     # ---- blinds
     b = _event(parser, "player_blind", ["team_num"])
     b = _assign_round(b, rounds)
@@ -752,6 +769,7 @@ def _parse(dem_path: Path, path: Path, sha256: str, fast: bool = False) -> Parse
         death_inventory=death_inventory,
         trade_windows=trade_windows,
         smokes=smokes,
+        fires=fires,
         engagements=engagements,
         player_zones=player_zones,
         grenade_paths=grenade_paths,

@@ -206,6 +206,48 @@ def test_kills_carry_the_deathnotice_flags():
     assert kill["headshot"] and kill["wallbang"] and kill["through_smoke"]
     assert kill["attacker_blind"] and not kill["noscope"]
 
+def test_shots_carry_the_shooter_label_and_the_weapon():
+    """§8.5: one entry per bullet of the round, label only (no steam id), inside the frame window."""
+    shots = pd.DataFrame([
+        {"round_no": 2, "tick": 1008, "shooter_id": "111", "weapon": "ak47"},
+        {"round_no": 2, "tick": 1010, "shooter_id": "222", "weapon": "usp"},
+        {"round_no": 2, "tick": 5000, "shooter_id": "111", "weapon": "ak47"},   # outside the window
+        {"round_no": 3, "tick": 1009, "shooter_id": "111", "weapon": "ak47"},   # other round
+        {"round_no": 2, "tick": 1012, "shooter_id": "999", "weapon": "ak47"},   # unknown id
+    ])
+    payload = build(shots=shots)
+    assert [(shot["tick"], shot["a"], shot["w"]) for shot in payload["shots"]] == [
+        (1008, "P1", "ak47"), (1010, "P2", "usp")]
+    assert all("steam_id" not in shot for shot in payload["shots"])
+
+
+def test_a_molotov_burns_for_the_interval_the_game_reported():
+    """§8.5: start/end come from `fires` (startburn -> inferno_expire), not from the last damage."""
+    paths = pd.DataFrame([
+        {"round_no": 2, "tick": 1000, "entity_id": 7, "segment": 0, "type": "molotov",
+         "thrower_id": "111", "x": 100.0, "y": 100.0, "z": 0.0},
+        {"round_no": 2, "tick": 1030, "entity_id": 7, "segment": 0, "type": "molotov",
+         "thrower_id": "111", "x": 400.0, "y": 400.0, "z": 0.0},
+    ])
+    detonations = pd.DataFrame([
+        {"round_no": 2, "tick": 1030, "type": "molotov", "entity_id": 7,
+         "thrower_id": "111", "x": 400.0, "y": 400.0, "z": 0.0},
+    ])
+    fires = pd.DataFrame([
+        {"round_no": 2, "entity_id": 7, "thrower_id": "111", "start_tick": 1030,
+         "expire_tick": 1030 + 64 * 6, "x": 400.0, "y": 400.0, "z": 0.0},
+    ])
+    damages = pd.DataFrame([
+        {"round_no": 2, "tick": 1100, "weapon": "inferno", "victim_x": 420.0, "victim_y": 410.0},
+        {"round_no": 2, "tick": 1230, "weapon": "inferno", "victim_x": 430.0, "victim_y": 415.0},
+    ])
+    payload = build(grenade_paths=paths, detonations=detonations, fires=fires, damages=damages)
+    molotov = next(item for item in payload["utility"] if item["kind"] == "molotov")
+    assert molotov["start"] == 1030
+    assert molotov["end"] == 1030 + 64 * 6                  # 6 s of fire, not 2 s of damage
+    assert molotov["end"] - molotov["start"] > 64 * 3
+
+
 def test_payload_has_no_steam_ids_and_carries_the_round_and_map():
     payload = build()
     text = json.dumps(payload)

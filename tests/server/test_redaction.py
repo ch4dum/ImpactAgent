@@ -56,8 +56,22 @@ def _restore_redaction(pg, steam_id: str, snapshot) -> None:
                     row["created_at"], row["applied_at"]))
 
 
+def _version(bundle_dir) -> str:
+    """The bundle's own parse version (p3 today): the tests must not pin a moving version."""
+    manifest = json.loads((bundle_dir / "manifest.json").read_text(encoding="utf-8"))
+    return manifest["versions"]["parse_version"]
+
+
+def _events(bundle_dir, table: str):
+    return bundle_dir / "events" / _version(bundle_dir) / f"{table}.parquet"
+
+
+def _snapshot(bundle_dir, table: str):
+    return bundle_dir / "snapshot" / _version(bundle_dir) / f"{table}.parquet"
+
+
 def _ids_and_names(bundle_dir):
-    players = pd.read_parquet(bundle_dir / "events" / "p2" / "players.parquet")
+    players = pd.read_parquet(_events(bundle_dir, "players"))
     return {str(r.steam_id): str(r.name) for r in players.itertuples(index=False)}
 
 
@@ -79,13 +93,13 @@ def test_redact_table_keeps_dtype_and_nulls(bundle_dir, tmp_path):
     changed = redact_bundle(copy, [steam_id], "test-salt", players)
     assert changed
 
-    kills = pd.read_parquet(copy / "events" / "p2" / "kills.parquet")
+    kills = pd.read_parquet(_events(copy, "kills"))
     assert steam_id not in set(kills["attacker_id"].astype(str))
     assert pseudonym(steam_id, "test-salt") in set(kills["attacker_id"].astype(str))
     # a null assister stays null, not the string "None"/"nan"
     assert kills["assister_id"].isna().sum() > 0
 
-    ticks = pd.read_parquet(copy / "snapshot" / "p2" / "state_ticks.parquet")
+    ticks = pd.read_parquet(_snapshot(copy, "state_ticks"))
     assert steam_id not in set(ticks["steamid"].astype(str))
     # only the redacted player's rows carry the pseudonym; the rest are untouched strings
     assert ticks["steamid"].astype(str).str.startswith("7656119").sum() > 0
@@ -108,7 +122,7 @@ def test_redact_bundle_does_not_touch_other_names(bundle_dir, tmp_path):
     players = _ids_and_names(copy)
     steam_id = next(iter(players))
     redact_bundle(copy, [steam_id], "salt", players)
-    kills = pd.read_parquet(copy / "events" / "p2" / "kills.parquet")
+    kills = pd.read_parquet(_events(copy, "kills"))
     assert PLAYER not in set(kills["weapon"].astype(str))  # weapon values are untouched
     assert set(kills["attacker_side"].astype(str)) <= {"CT", "T", "nan", "None", "<NA>"}
 
@@ -144,7 +158,7 @@ def test_redact_job_rewrites_the_bundle_in_storage(settings, pg, bundle_dir):
     try:
         assert worker.process(job) == "done"
         kills = pd.read_parquet(io.BytesIO(
-            store.get_bytes(f"{store.bundle_prefix(dem_sha)}/events/p2/kills.parquet")))
+            store.get_bytes(f"{store.bundle_prefix(dem_sha)}/events/{_version(bundle_dir)}/kills.parquet")))
         assert steam_id not in set(kills["attacker_id"].astype(str))
         assert not store.list(f"{store.bundle_prefix(dem_sha)}/derived/{old_version}/")
         meta = store.get_json(
@@ -207,13 +221,13 @@ def test_ingest_after_redaction_redacts_before_upload(settings, pg, bundle_dir):
         row = pg.execute("select * from jobs where job_id = %s", (job_id,)).fetchone()
         match_dem = row["dem_sha256"]
         prefix = store.bundle_prefix(match_dem)
-        kills = pd.read_parquet(io.BytesIO(store.get_bytes(f"{prefix}/events/p2/kills.parquet")))
+        kills = pd.read_parquet(io.BytesIO(store.get_bytes(f"{prefix}/events/{_version(bundle_dir)}/kills.parquet")))
         assert steam_id not in set(kills["attacker_id"].astype(str))
         assert pseudonym(steam_id, settings.require_redaction_salt()) in \
             set(kills["attacker_id"].astype(str))
 
         ticks = pd.read_parquet(io.BytesIO(
-            store.get_bytes(f"{prefix}/snapshot/p2/state_ticks.parquet")))
+            store.get_bytes(f"{prefix}/snapshot/{_version(bundle_dir)}/state_ticks.parquet")))
         assert steam_id not in set(ticks["steamid"].astype(str))
         assert name not in set(ticks["name"].astype(str))
 
@@ -273,7 +287,7 @@ def test_redacted_bundle_keeps_dtype_and_recomputes(bundle_dir, tmp_path):
     shutil.copytree(bundle_dir, copy)
     players = _ids_and_names(copy)
     steam_id = next(iter(players))
-    ticks_path = copy / "snapshot" / "p2" / "state_ticks.parquet"
+    ticks_path = _snapshot(copy, "state_ticks")
     before_dtype = pd.read_parquet(ticks_path)["steamid"].dtype
     redact_bundle(copy, [steam_id], "salt", players)
     ticks = pd.read_parquet(ticks_path)

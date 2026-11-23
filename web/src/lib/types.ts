@@ -250,6 +250,9 @@ export type ReplayRoundInfo = {
   step_ticks: number;
 };
 
+/** One bullet of the round (replay-standard §8.5): the tracer is drawn from these. */
+export type ReplayShot = { tick: number; a: string; w: string | null };
+
 export type ReplayKill = {
   tick: number;
   time_s: number | null;
@@ -309,6 +312,8 @@ export type ReplayResponse = {
   /** [tick, x, y, kind] with kind 0 dropped / 1 carried / 2 planted */
   bomb: number[][];
   kills: ReplayKill[];
+  /** every bullet fired in the round:  = shooter label, w = weapon, one tracer per shot */
+  shots?: ReplayShot[];
   utility: ReplayUtility[];
   bomb_events: ReplayBombEvent[];
   blinds: ReplayBlind[];

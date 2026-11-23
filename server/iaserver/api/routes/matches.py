@@ -311,7 +311,7 @@ def get_rounds(match_id: str, db=Depends(get_db), reader: ParquetReader = Depend
 
 # ---------------------------------------------------------------- 2D replay (§C)
 EVENT_TABLES = ("kills", "smokes", "detonations", "grenades", "damages", "blinds",
-                "grenade_paths", "bomb_events")
+                "grenade_paths", "bomb_events", "shots", "fires")
 
 
 def _event_tables(reader: ParquetReader | None, match: dict, arts: dict) -> dict:
@@ -380,7 +380,8 @@ def get_replay_round(match_id: str, round_no: int, db=Depends(get_db),
                        detonations=events.get("detonations"), grenades=events.get("grenades"),
                        damages=events.get("damages"), blinds=events.get("blinds"),
                        grenade_paths=events.get("grenade_paths"),
-                       bomb_events=events.get("bomb_events"))
+                       bomb_events=events.get("bomb_events"),
+                       shots=events.get("shots"), fires=events.get("fires"))
     return body
 
 

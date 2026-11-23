@@ -7,12 +7,14 @@ The app fixtures live in conftest.py; shared helpers in apibase.py.
 
 from __future__ import annotations
 
+import json
 import uuid
 
 import pytest
 from psycopg.types.json import Jsonb
 
 from iaserver.api import steam, supabase_admin
+from iaserver.pipeline.versions import PARSE_VERSION
 
 from . import dbutil
 from .apibase import ADMIN_STEAM, CSRF, ORIGIN, STEAM, login as _login, \
@@ -24,7 +26,7 @@ pytestmark = pytest.mark.integration
 def test_meta_endpoints(app_env):
     assert app_env.client.get("/health").json()["ok"] is True
     version = app_env.client.get("/version").json()
-    assert version["pipeline_version"].startswith("p2-")
+    assert version["pipeline_version"].startswith(f"{PARSE_VERSION}-")
     registry = app_env.client.get("/registry").json()["metrics"]
     # the endpoint serves the registry itself: compare with the registry, not a hand-kept count
     from impactagent.metrics.registry import load_registry
@@ -520,7 +522,8 @@ def test_artifacts_pinned_response_matches_the_current_bundle(app_env, pg, bundl
                                                    files)
                       values (%s, 'events', 'p1', 'events/p1', 1, '{}'::jsonb)""",
                    (match_id,))
-        local = pd.read_parquet(bundle_dir / "events" / "p2" / "kills.parquet")
+        version = json.loads((bundle_dir / "manifest.json").read_text(encoding="utf-8"))["versions"]["parse_version"]
+        local = pd.read_parquet(bundle_dir / "events" / version / "kills.parquet")
         got = app_env.client.get(f"/matches/{match_id}/kills").json()["kills"]
         assert len(got) == len(local)
     finally:

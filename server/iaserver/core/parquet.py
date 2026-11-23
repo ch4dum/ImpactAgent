@@ -41,6 +41,8 @@ KNOWN_TABLES = frozenset({
     "player_round_ratings", "player_rounds", "clutches", "metrics", "metric_values",
     # replay-standard §7.3: real grenade flight paths and plant / defuse start ticks
     "grenade_paths", "bomb_events",
+    # replay-standard §8.5: inferno_startburn -> inferno_expire per fire entity (real burn time)
+    "fires",
     # precomputed analysis (pipeline/analysis.py): findings / team analysis / zone overlay / h2h
     "findings", "teams", "zones", "h2h",
 })

@@ -17,9 +17,13 @@ from impactagent.ratings.wp_model import _MODEL_PATH
 # Bump by hand when the parser's tables / rules or the state snapshot change (events/, snapshot/).
 # p2 (2026-11-06): bool + None columns kept as nullable bool (p1 wrote them as strings), and
 # header.json gained match_end_tick / visibility_backend / parse_warnings.
+# p3 (2026-11-23): `fires.parquet` (inferno_startburn -> inferno_expire per fire entity) joins the
+# event tables, so the replay can burn a molotov for its real lifetime instead of guessing it from
+# the last damage tick (§8.5). Old bundles keep working: the replay falls back when the table is
+# absent.
 # The 8 Hz replay layer (replay/r{N}/) has its own version (pipeline/replay.py) and does NOT
 # bump this: it is not part of the event tables or the state snapshot (backend.md §3).
-PARSE_VERSION = "p2"
+PARSE_VERSION = "p3"
 # Bump by hand when impact-spec credit rules change in code without a credit.yaml change.
 IMPACT_SPEC_REV = "is1"
 # Bundle layout (manifest format).
