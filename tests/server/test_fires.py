@@ -101,3 +101,17 @@ def test_every_fire_in_a_real_match_keeps_its_event_duration(map_name):
     # a real burn is seconds long; the old damage-only rule cut most of them to ~2 s
     assert max(summaries) > 3.0, summaries
     assert sum(summaries) / len(summaries) > 1.5, summaries
+
+
+def test_two_mollies_thrown_together_get_their_own_fire():
+    """R233: matching by time alone gave the second bottle the first fire (time AND place)."""
+    from iaserver.analysis.replay_view import _claim_fire
+
+    fires = [{"start": 1000, "end": 1400, "x": 0.0, "y": 0.0},
+             {"start": 1060, "end": 1460, "x": 1500.0, "y": 200.0}]
+    used: set[int] = set()
+    # the bottle that landed far away is matched first: it must still get ITS fire
+    far = _claim_fire(fires, used, 1050, (1490.0, 210.0), 128)
+    near = _claim_fire(fires, used, 1000, (5.0, -5.0), 128)
+    assert far is fires[1] and near is fires[0]
+    assert _claim_fire(fires, used, 1000, (0.0, 0.0), 128) is None      # each fire used once

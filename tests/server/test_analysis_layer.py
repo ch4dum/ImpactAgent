@@ -97,3 +97,25 @@ def test_analysis_prefix_carries_the_pipeline_version(tmp_path, bundle_dir):
     assert layer["prefix"] == "analysis/a1-p9-test"
     assert layer["version"] == "a1-p9-test"
     assert (tmp_path / "analysis" / "a1-p9-test" / "findings.parquet").is_file()
+
+
+def test_stored_team_analysis_sees_resolved_sites(bundle_dir):
+    """R196: build_team_analysis gets the rounds with A/B sites (never the raw entity id), the
+    same rounds the coach's MatchData uses."""
+    from iaserver.pipeline.analysis import _match_data
+    from iaserver.pipeline.bundle import read_bundle
+    from iaserver.pipeline.replay import read_replay
+
+    data = read_bundle(bundle_dir, layers=("events", "derived"))
+    try:
+        replay = read_replay(bundle_dir)
+    except Exception:  # noqa: BLE001 - an old bundle without a replay layer
+        replay = None
+    match_data, _players, rounds = _match_data(data["manifest"], data["events"], data["derived"],
+                                               replay)
+    planted = [r for r in rounds if r.get("plant_tick") is not None]
+    assert planted, "the test bundle has plants"
+    assert all(str(r.get("plant_site")) in {"A", "B"} for r in planted
+               if r.get("plant_site") is not None)
+    by_round = {int(r["round_no"]): r.get("plant_site") for r in match_data.rounds}
+    assert all(by_round.get(int(r["round_no"])) == r.get("plant_site") for r in planted)

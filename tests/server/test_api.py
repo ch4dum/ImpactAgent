@@ -167,25 +167,27 @@ def test_redaction_hides_the_name_immediately(app_env, pg, bundle_dir):
     pg.execute("insert into user_matches (user_id, match_id) values (%s, %s) on conflict do nothing",
                (user["user_id"], match_id))
     player = payload["players"][0]["steam_id"]
-    pg.execute("delete from profiles where steam_id = %s", (player,))
-    pg.execute("update profiles set steam_id = %s where user_id = %s", (player, user["user_id"]))
-    _login(app_env, dict(pg.execute("select * from profiles where user_id = %s",
-                                    (user["user_id"],)).fetchone()))
-    before = app_env.client.get(f"/matches/{match_id}").json()["players"]
-    assert any(p["steam_id"] == player for p in before)
+    try:
+        pg.execute("delete from profiles where steam_id = %s", (player,))
+        pg.execute("update profiles set steam_id = %s where user_id = %s", (player, user["user_id"]))
+        _login(app_env, dict(pg.execute("select * from profiles where user_id = %s",
+                                        (user["user_id"],)).fetchone()))
+        before = app_env.client.get(f"/matches/{match_id}").json()["players"]
+        assert any(p["steam_id"] == player for p in before)
 
-    result = app_env.client.post("/me/redact", headers=CSRF).json()
-    assert result["ok"] and match_id in result["matches"]
-    after = app_env.client.get(f"/matches/{match_id}").json()["players"]
-    assert all(p["steam_id"] != player for p in after)
-    assert any(p["name"].startswith("Player ") for p in after)
-
-    pg.execute("delete from redactions where steam_id = %s", (player,))
-    pg.execute("delete from jobs where kind = 'redact' and progress ->> 'steam_ids' like %s",
-               (f"%{player}%",))
-    pg.execute("update profiles set steam_id = %s where user_id = %s", (STEAM, user["user_id"]))
-    pg.execute("delete from matches where match_id = %s", (match_id,))
-    dbutil.drop_user(pg, user["user_id"])
+        result = app_env.client.post("/me/redact", headers=CSRF).json()
+        assert result["ok"] and match_id in result["matches"]
+        after = app_env.client.get(f"/matches/{match_id}").json()["players"]
+        assert all(p["steam_id"] != player for p in after)
+        assert any(p["name"].startswith("Player ") for p in after)
+    finally:
+        # always: a failed assertion must not leave the match / user behind (review R192)
+        pg.execute("delete from redactions where steam_id = %s", (player,))
+        pg.execute("delete from jobs where kind = 'redact' and progress ->> 'steam_ids' like %s",
+                   (f"%{player}%",))
+        pg.execute("update profiles set steam_id = %s where user_id = %s", (STEAM, user["user_id"]))
+        pg.execute("delete from matches where match_id = %s", (match_id,))
+        dbutil.drop_user(pg, user["user_id"])
 
 
 def test_admin_routes_need_is_admin(app_env, pg):

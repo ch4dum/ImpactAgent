@@ -393,3 +393,25 @@ def test_gemini_config_keeps_the_thinking_budget_separate():
     assert both.max_output_tokens == 1536 and both.thinking_config.thinking_budget == 512
     plain = build_config(types, system="s", tools=[], max_output_tokens=1024)
     assert plain.max_output_tokens == 1024 and plain.thinking_config is None
+
+
+def test_labels_survive_ties_row_order_and_redaction():
+    """R197: the stored analysis (bundle ids) and the API (Postgres ids) label the same player."""
+    from iaserver.coach.data import MatchData
+
+    players = [
+        {"steam_id": "765611980000000002", "team": "a", "kills": 20, "deaths": 15, "assists": 3, "adr": 81.2},
+        {"steam_id": "765611980000000001", "team": "a", "kills": 20, "deaths": 12, "assists": 3, "adr": 80.0},
+        {"steam_id": "765611980000000003", "team": "b", "kills": 9, "deaths": 18, "assists": 1, "adr": 55.0},
+    ]
+    real = MatchData.label_map(players)
+    assert real == {"765611980000000001": "P1", "765611980000000002": "P2", "765611980000000003": "P3"}
+    # same rows, another order (Postgres gives no order for equal kills)
+    assert MatchData.label_map(list(reversed(players))) == real
+    # after a redact job the bundle carries a pseudonym that sorts the other way
+    pseudo = [{**p, "steam_id": "zz-pseudonym"} if p["steam_id"].endswith("1") else p for p in players]
+    relabel = MatchData.label_map(pseudo)
+    assert relabel["zz-pseudonym"] == real["765611980000000001"]
+    assert relabel["765611980000000002"] == real["765611980000000002"]
+    # ADR from Postgres (numeric, 1 decimal) and from the bundle (float) agree
+    assert MatchData.label_map([{**p, "adr": str(p["adr"])} for p in players]) == real

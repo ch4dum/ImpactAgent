@@ -45,6 +45,9 @@ def pg(settings):
         pytest.skip(f"local Supabase not available: {why}")
     conn = psycopg.connect(settings.database_url_api.get_secret_value(), autocommit=True,
                            row_factory=dict_row)
+    from tests.testdb import assert_test_db
+
+    assert_test_db(conn)            # never the dev database (tests/testdb.py)
     yield conn
     conn.close()
 
@@ -147,6 +150,9 @@ def pytest_sessionfinish(session, exitstatus):
 
     settings = get_settings()
     ok, _reason = db_available(settings)
+    from tests.testdb import STATE
+    if not STATE.get("name"):          # only ever clean the fresh test database
+        return
     if not ok:                         # never touch a non-local / unreachable database
         return
     url = settings.database_url_api.get_secret_value()

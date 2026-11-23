@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import type { PlayerRow } from "@/lib/match";
 import type { RatingBreakdown, Round } from "@/lib/types";
+import { consistencyVerdict } from "@/lib/ratings";
 
 type Props = {
   matchId: string;
@@ -46,12 +47,9 @@ function Gauge({ label, value, reference, unit = "pp / round" }: {
   });
   const needlePoint = needle === null ? null : point(needle, 38);
   const tickPoint = tick === null ? null : point(tick, 46);
-  const label2 = value === null ? "no rounds" : reference === null ? "no reference"
-    : value - reference > 0.02 ? "OVERPERFORMING"
-      : reference - value > 0.02 ? "UNDERPERFORMING" : "ON PAR";
-  const tone = value === null ? "text-dim"
-    : value - (reference ?? 0) > 0.02 ? "text-good"
-      : (reference ?? 0) - value > 0.02 ? "text-bad" : "text-muted";
+  const verdict = consistencyVerdict(value, reference);
+  const label2 = verdict.label;
+  const tone = verdict.tone;
   return (
     <div>
       <p className="text-caption text-dim">{label}</p>
@@ -166,10 +164,12 @@ export function ImpactView({ matchId, rows, rounds, roundsPlayed, onReplay }: Pr
   // consistency: the mean of the per-round credit (same unit as the bars: a fraction of WP)
   const meanOf = (rowsIn: typeof roundRows) => (rowsIn.length
     ? rowsIn.reduce((sum, row) => sum + row.total, 0) / rowsIn.length : null);
-  const overall = meanOf(roundRows);
+  // every round played counts, also the ones without a credit event, so the mean is the same
+  // Impact / round as the header (review R208)
+  const overall = meanOf(bars);
   const sideMeans = {
-    T: meanOf(roundRows.filter((row) => sideOf(row.round_no) === "T")),
-    CT: meanOf(roundRows.filter((row) => sideOf(row.round_no) === "CT")),
+    T: meanOf(bars.filter((row) => sideOf(row.round_no) === "T")),
+    CT: meanOf(bars.filter((row) => sideOf(row.round_no) === "CT")),
   };
 
   return (

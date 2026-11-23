@@ -76,5 +76,8 @@ describe("comparisons", () => {
     expect(impact.averageText).toBe("+2.10");
     const utility = rows.find((row) => row.id === "utility_score")!;
     expect(utility.averageText).toBe("–");
+    // kills is a cross-match SUM: 20 over 4 matches is 5 per match, never "600 vs 20" (R206)
+    const kills = rows.find((row) => row.id === "kills")!;
+    expect(kills.average).toBe(5);
   });
 });

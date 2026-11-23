@@ -11,7 +11,7 @@ import {
 import type { RadarIndex, RadarView } from "@/lib/replay-map";
 import { condensedFont, ensureCondensedFont } from "@/components/match/replay-view";
 import type { ZoneShape, ZoneStat, ZonesFile, ZonesResponse } from "@/lib/types";
-import { insideZone, kdColours, loadZones, zoneBox, zonePath } from "@/lib/zones";
+import { kdColours, loadZones, pickZone, zoneBox, zonePath } from "@/lib/zones";
 
 type Props = {
   matchId: string;
@@ -28,6 +28,7 @@ const ECONOMIES = [["all", "All buys"], ["pistol", "Pistol"], ["eco", "Eco"],
 
 const GOOD = "#8fd6a0";
 const BAD = "#ff7a7a";
+const INK = "#f3efe6";
 
 function Select({ label, value, onChange, options }: {
   label: string;
@@ -125,7 +126,10 @@ export function MapZones({ matchId, map, rows, youKey, onReplay }: Props) {
     const tick = () => {
       const node = shellRef.current;
       if (node) {
-        const next = Math.max(480, Math.round(window.innerHeight - node.getBoundingClientRect().top - 56));
+        // phones stack and scroll (review R225): the viewport-filling height is for lg+ only
+        const next = window.innerWidth >= 1024
+          ? Math.max(480, Math.round(window.innerHeight - node.getBoundingClientRect().top - 56))
+          : null;
         setHudHeight((current) => (current === next ? current : next));
       }
       left -= 1;
@@ -137,6 +141,22 @@ export function MapZones({ matchId, map, rows, youKey, onReplay }: Props) {
       cancelAnimationFrame(frame);
       window.removeEventListener("resize", tick);
     };
+  }, []);
+
+  // wheel zoom: a native non-passive listener, so the page does not scroll too (review R224)
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      setZoom((current) => {
+        const next = Math.max(1, Math.min(4, current * (event.deltaY < 0 ? 1.15 : 0.87)));
+        if (next === 1) setPan({ x: 0, y: 0 });
+        return next;
+      });
+    };
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", onWheel);
   }, []);
 
   const stats = useMemo(() => {
@@ -192,23 +212,44 @@ export function MapZones({ matchId, map, rows, youKey, onReplay }: Props) {
       const colours = kdColours(stat?.kd ?? null);
       const path = pathFor(zoneShape);
       ctx.save();
-      if (!stat || stat.events === 0) {
-        ctx.strokeStyle = colours.stroke;
-        ctx.lineWidth = 1;
-        ctx.stroke(path);
-      } else {
+      if (stat && stat.events > 0) {
         ctx.fillStyle = colours.fill;
         ctx.fill(path, "evenodd");
-        ctx.strokeStyle = selected === name ? "var(--color-ink)" : colours.stroke;
-        ctx.lineWidth = selected === name ? 2 : 1;
-        ctx.stroke(path);
+      } else if (selected === name) {
+        ctx.fillStyle = "rgba(243,239,230,0.08)";   // a selected zone without events still shows
+        ctx.fill(path, "evenodd");
       }
+      // a canvas cannot read CSS variables: the ink colour is spelled out (review R223)
+      ctx.strokeStyle = selected === name ? INK : colours.stroke;
+      ctx.lineWidth = selected === name ? 2 : 1;
+      ctx.stroke(path);
       ctx.restore();
     }
 
     // labels: only where the pill fits inside the polygon box and nothing overlaps
     const placed: { l: number; r: number; t: number; b: number }[] = [];
     hits.current = [];
+    if (!zones?.places || !Object.keys(zones.places).length) {
+      // no polygon file for this map (review R226): a labelled dot at each callout's centre
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      for (const stat of stats.values()) {
+        if (stat.events === 0 && stat.name !== selected) continue;
+        const centre = toScreen(stat.x, stat.y);
+        hits.current.push({ name: stat.name, x: centre.x, y: centre.y });
+        const colours = kdColours(stat.kd);
+        ctx.beginPath();
+        ctx.fillStyle = colours.fill;
+        ctx.strokeStyle = stat.name === selected ? INK : colours.stroke;
+        ctx.lineWidth = stat.name === selected ? 2 : 1;
+        ctx.arc(centre.x, centre.y, 7 + Math.min(14, stat.events), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#f3efe6";
+        ctx.font = condensedFont(12, 600);
+        ctx.fillText(stat.name, centre.x, centre.y);
+      }
+    }
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     for (const [name, zoneShape] of Object.entries(zones?.places ?? {})) {
@@ -291,20 +332,11 @@ export function MapZones({ matchId, map, rows, youKey, onReplay }: Props) {
   }, [box, zoom, pan, entry, zones, stats, selected, zone, colour, assetRev]);
 
   const pick = useCallback((clientX: number, clientY: number) => {
-    if (!canvasRef.current || !entry || !zones) return null;
+    if (!canvasRef.current || !entry) return null;
     const rect = canvasRef.current.getBoundingClientRect();
     const view = radarView(entry, false, box.w, box.h, zoom, pan);
-    const hit = hits.current
-      .map((row) => ({ row, distance: Math.hypot(row.x - (clientX - rect.left), row.y - (clientY - rect.top)) }))
-      .sort((a, b) => a.distance - b.distance)[0];
-    if (!hit) return null;
-    if (hit.distance < 16) return hit.row.name;
-    // exact polygon test at the pointer position
-    const [ux, uy] = unitFromScreen(view, clientX - rect.left, clientY - rect.top);
-    for (const [name, zoneShape] of Object.entries(zones.places)) {
-      if (insideZone(zoneShape, ux, uy)) return name;
-    }
-    return null;
+    const screen = { x: clientX - rect.left, y: clientY - rect.top };
+    return pickZone(zones?.places, hits.current, unitFromScreen(view, screen.x, screen.y), screen);
   }, [box, entry, pan, zoom, zones]);
 
   const onPointerMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -333,7 +365,9 @@ export function MapZones({ matchId, map, rows, youKey, onReplay }: Props) {
         <div>
           <h2 className="display text-figure text-ink sm:text-display-sm">Map Zones</h2>
           <p className="text-caption text-dim">
-            real callout polygons from the game&apos;s nav mesh · fill = K/D in that zone
+            {zones?.places && Object.keys(zones.places).length
+              ? "real callout polygons from the game’s nav mesh"
+              : "callout centres (no polygon file for this map yet)"} · fill = K/D in that zone
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -348,7 +382,7 @@ export function MapZones({ matchId, map, rows, youKey, onReplay }: Props) {
       </div>
 
       <div className="grid min-h-0 flex-1 gap-3 pt-2 lg:grid-cols-[minmax(0,1fr)_280px]">
-        <div ref={wrapRef} className="relative min-h-[320px] flex-1 overflow-hidden border border-line bg-paper-deep">
+        <div ref={wrapRef} className="relative aspect-square min-h-[320px] flex-1 overflow-hidden border border-line bg-paper-deep lg:aspect-auto">
           <canvas ref={canvasRef} className="block h-full w-full touch-none"
             style={{ cursor: hover ? "pointer" : "grab" }}
             aria-label={`${map} callouts`}
@@ -370,12 +404,6 @@ export function MapZones({ matchId, map, rows, youKey, onReplay }: Props) {
             onPointerLeave={() => {
               drag.current = null;
               setHover(null);
-            }}
-            onWheel={(event) => {
-              event.preventDefault();
-              const next = Math.max(1, Math.min(4, zoom * (event.deltaY < 0 ? 1.15 : 0.87)));
-              if (next === 1) setPan({ x: 0, y: 0 });
-              setZoom(next);
             }} />
           <div className="absolute bottom-1.5 right-1.5 flex items-center gap-1">
             <button type="button" onClick={() => setColour(!colour)}
@@ -403,7 +431,7 @@ export function MapZones({ matchId, map, rows, youKey, onReplay }: Props) {
           ) : null}
         </div>
 
-        <aside className="min-w-0 overflow-y-auto text-caption">
+        <aside className="min-w-0 text-caption lg:overflow-y-auto">
           <p className="text-dim">
             {data ? `${data.events} events · ${data.kills} kills · ${data.deaths} deaths` : "loading…"}
           </p>

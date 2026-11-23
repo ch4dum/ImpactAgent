@@ -113,7 +113,8 @@ export function UploadPanel() {
           setError(request.error ? "The demo could not be parsed. Try another file." : `The upload ${request.status}.`);
           return;
         }
-        if (request.stage) setStage(String(request.stage).split(" ")[0]);
+        // a queued job has no stage yet: show that, never the last file's stage (review R229)
+        setStage(request.stage ? String(request.stage).split(" ")[0] : null);
         setPhase("processing");
       } catch (exc) {
         if (!mounted.current) return;
@@ -138,6 +139,7 @@ export function UploadPanel() {
       }
       setError(null);
       setMatchId(null);
+      setStage(null);
       navigated.current = false;
       setFileName(file.name);
       setSize(file.size);

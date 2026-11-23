@@ -93,3 +93,23 @@ export function zonePath(shape: ZoneShape, width: number, height: number,
   }
   return path;
 }
+
+/**
+ * The zone under the pointer (review R227): the polygon that contains the point wins; only when no
+ * polygon does (a gap between areas, or a map without a polygon file) the nearest centre within
+ * `reach` px is used. A centre never steals a click from the polygon the pointer is really in.
+ */
+export function pickZone(places: Record<string, ZoneShape> | null | undefined,
+                         centres: { name: string; x: number; y: number }[],
+                         unit: [number, number], screen: { x: number; y: number },
+                         reach = 16): string | null {
+  for (const [name, shape] of Object.entries(places ?? {})) {
+    if (insideZone(shape, unit[0], unit[1])) return name;
+  }
+  let best: { name: string; distance: number } | null = null;
+  for (const centre of centres) {
+    const distance = Math.hypot(centre.x - screen.x, centre.y - screen.y);
+    if (distance < reach && (!best || distance < best.distance)) best = { name: centre.name, distance };
+  }
+  return best?.name ?? null;
+}

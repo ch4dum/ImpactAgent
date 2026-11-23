@@ -75,3 +75,28 @@ describe("formatting", () => {
     expect(ratingLabel({ ...delta, value: 0 })).toBe("neutral");
   });
 });
+
+describe("consistency gauge (R208)", () => {
+  it("uses an absolute band for positive, negative and zero references", async () => {
+    const { consistencyVerdict } = await import("@/lib/ratings");
+    expect(consistencyVerdict(-0.05, -0.05).label).toBe("ON PAR");
+    expect(consistencyVerdict(0, 0).label).toBe("ON PAR");
+    expect(consistencyVerdict(0.03, 0).label).toBe("OVERPERFORMING");
+    expect(consistencyVerdict(-0.08, -0.05).label).toBe("UNDERPERFORMING");
+    expect(consistencyVerdict(0.06, 0.05).label).toBe("ON PAR");
+    expect(consistencyVerdict(null, 0.1).label).toBe("no rounds");
+  });
+});
+
+describe("cross-match rating cards (R209)", () => {
+  it("each card says how many matches fed ITS mean", async () => {
+    const { matchesCount, ratingLabel, ratingValuesFrom } = await import("@/lib/ratings");
+    const body: Record<string, number | null> = { clutch_rating: 0.12, clutch_rating_matches: 2, utility_score: 64,
+      utility_score_matches: 30, opening_rating: null, opening_rating_matches: 0 };
+    const cards = ratingValuesFrom((id) => body[id] ?? null, (id) => matchesCount(body, id));
+    const label = (id: string) => ratingLabel(cards.find((card) => card.id === id)!);
+    expect(label("clutch_rating")).toBe("mean of 2 matches");
+    expect(label("utility_score")).toBe("mean of 30 matches");
+    expect(label("opening_rating")).toBe("no match with a value yet");
+  });
+});

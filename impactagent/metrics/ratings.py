@@ -154,6 +154,8 @@ def opening_rating(row: dict) -> float | None:
     if attempts is None:
         return None
     wins = _num(row.get("opening_wins"))
+    if wins is None and attempts == 0:
+        wins = 0.0                       # no duel: nothing to win (review R220)
     if wins is None:
         success = _num(row.get("opening_success_pct"))
         if success is None:
@@ -163,6 +165,8 @@ def opening_rating(row: dict) -> float | None:
         return None
     losses = max(0.0, attempts - wins)
     traded = _num(row.get("opening_deaths_traded"))
+    if traded is None and losses == 0:
+        traded = 0.0                     # no opening death: nothing to trade (review R220)
     if traded is None:
         traded_pct = _num(row.get("opening_traded_pct"))
         if traded_pct is None:
@@ -202,27 +206,30 @@ def backfill(matches_jsonb: dict, rounds: int | None = None) -> dict[str, float 
     table has it), so it is not guessed: it comes back from a recompute of that match.
     """
     values: dict[str, float | None] = {}
+    nums: dict[str, float] = {}
     dens: dict[str, float] = {}
     for metric_id, triple in (matches_jsonb or {}).items():
         value = triple[0] if isinstance(triple, (list, tuple)) and triple else triple
         values[metric_id] = float(value) if isinstance(value, (int, float)) else None
-        if isinstance(triple, (list, tuple)) and len(triple) == 3 and isinstance(triple[2], (int, float)):
-            dens[metric_id] = float(triple[2])
+        if isinstance(triple, (list, tuple)) and len(triple) == 3:
+            if isinstance(triple[1], (int, float)):
+                nums[metric_id] = float(triple[1])
+            if isinstance(triple[2], (int, float)):
+                dens[metric_id] = float(triple[2])
     if values.get("rounds") is None and rounds:
         values["rounds"] = float(rounds)
-    # rebuild the opening counts from their percentages and the stored denominators
-    if values.get("opening_attempts") is None:
-        value, den = values.get("opening_attempt_pct"), dens.get("opening_attempt_pct")
-        if value is not None and den:
-            values["opening_attempts"] = value * den
-    if values.get("opening_wins") is None:
-        value, den = values.get("opening_success_pct"), dens.get("opening_success_pct")
-        if value is not None and den:
-            values["opening_wins"] = value * den
-    if values.get("opening_deaths_traded") is None:
-        value, den = values.get("opening_traded_pct"), dens.get("opening_traded_pct")
-        if value is not None and den:
-            values["opening_deaths_traded"] = value * den
+    # rebuild the opening counts: the pct's numerator IS the count, also when its denominator is 0
+    # (no duel / no opening death stores [null, 0, 0] - review R220); old rows without num fall
+    # back to value x den
+    for count, pct in (("opening_attempts", "opening_attempt_pct"),
+                       ("opening_wins", "opening_success_pct"),
+                       ("opening_deaths_traded", "opening_traded_pct")):
+        if values.get(count) is not None:
+            continue
+        if pct in nums:
+            values[count] = nums[pct]
+        elif values.get(pct) is not None and dens.get(pct):
+            values[count] = values[pct] * dens[pct]
     out: dict[str, float | None] = {}
     if values.get("utility_score") is None:
         out["utility_score"] = utility_score(values)

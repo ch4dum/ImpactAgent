@@ -136,10 +136,20 @@ export type Kill = {
   headshot?: boolean;
   /** A kill after the match was decided: not part of a round on the page. */
   post_match?: boolean;
+  /** The field `/kills` really sends (a `team_kill` key never existed - review R212). */
+  is_team_kill?: boolean;
+  is_suicide?: boolean;
   attacker_place?: string | null;
   victim_place?: string | null;
   [key: string]: unknown;
 };
+
+/** The kills a round shows on the Timeline: its own kills by tick, never the post-match ones. */
+export function roundKills<K extends Pick<Kill, "round_no" | "tick" | "post_match">>(
+  kills: K[], roundNo: number): K[] {
+  return kills.filter((kill) => Number(kill.round_no) === roundNo && !kill.post_match)
+    .sort((a, b) => a.tick - b.tick);
+}
 
 export type CoachUsage = { used: number; limit: number; resets_at: string | null };
 

@@ -473,13 +473,15 @@ def test_ingest_lock_then_redaction_sees_the_match(settings, pg, bundle_dir):
         ingest_waiting = first.is_alive() and "ingest" not in results
         waiting_before = pg.execute(
             "select count(*) as n from pg_locks where locktype = 'advisory' "
-            "and not granted").fetchone()["n"]
+            "and not granted and database = (select oid from pg_database "
+            "where datname = current_database())").fetchone()["n"]
         second.start()
         time.sleep(0.3)
         redact_waiting = second.is_alive() and "redact" not in results
         waiting_after = pg.execute(
             "select count(*) as n from pg_locks where locktype = 'advisory' "
-            "and not granted").fetchone()["n"]
+            "and not granted and database = (select oid from pg_database "
+            "where datname = current_database())").fetchone()["n"]
     finally:
         # always release the lock, otherwise the threads (and pytest) would hang
         conn_a.commit()

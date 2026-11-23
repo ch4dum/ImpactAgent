@@ -103,13 +103,23 @@ class MatchData:
     def label_map(players: list[dict]) -> dict[str, str]:
         """steam_id -> label: team a then team b, each by kills desc (stable and readable).
 
-        `steam_id` breaks a kills tie: without it the label of two players on the same kills
-        depended on the query's row order, so a stored analysis could name a different player than
-        the API does (review R197).
+        Ties on kills are broken by deaths, assists and ADR - numbers a redaction never changes -
+        and only then by the id. The id alone (review R197) differs between the API (real steam id
+        from Postgres) and a bundle rewritten by a redact job (pseudonym), so two players on the
+        same kills could swap labels between the stored analysis and the API.
         """
+        def num(value) -> float:
+            try:
+                return float(value) if value is not None else 0.0
+            except (TypeError, ValueError):
+                return 0.0
+
         order = sorted(range(len(players)),
                        key=lambda i: (str(players[i].get("team") or "z"),
-                                      -(players[i].get("kills") or 0),
+                                      -num(players[i].get("kills")),
+                                      num(players[i].get("deaths")),
+                                      -num(players[i].get("assists")),
+                                      -round(num(players[i].get("adr")), 1),
                                       str(players[i].get("steam_id") or "")))
         return {str(players[i].get("steam_id")): f"P{n + 1}" for n, i in enumerate(order)}
 

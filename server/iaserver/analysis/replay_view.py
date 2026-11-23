@@ -292,6 +292,7 @@ def _utility(paths: pd.DataFrame | None, smokes: pd.DataFrame | None,
         if int(row.get("round_no") or 0) == round_no:
             smoke_by_entity[int(row.get("entity_id") or 0)] = row
     fire_rows = _fires(fires, detonations, round_no, tickrate)
+    used_fires: set[int] = set()
     pops = _pops(detonations, round_no)
     covered: set[int] = set()
     for (entity, segment), rows in sorted(by_entity.items()):
@@ -312,14 +313,16 @@ def _utility(paths: pd.DataFrame | None, smokes: pd.DataFrame | None,
         path = [[int(r["tick"]), round(float(r["x"]), 1),
                  round(float(r["y"]), 1), round(float(r.get("z") or 0), 1)]
                 for r in rows if int(r["tick"]) <= detonate]
+        fire = None
         if kind == "smoke":
             smoke = smoke_by_entity.get(entity)
             if smoke is not None:
                 detonate = int(smoke.get("detonate_tick") or detonate)
                 path = [point for point in path if point[0] <= detonate] or path
         elif kind == "molotov":
-            fire = next((f for f in fire_rows if abs(int(f["start"]) - detonate) <= tickrate * 2),
-                        None)
+            # one fire per molly: nearest unused fire to where THIS bottle landed (review R233)
+            land = (path[-1][1], path[-1][2]) if path else None
+            fire = _claim_fire(fire_rows, used_fires, detonate, land, tickrate * 2)
             if fire is not None:
                 detonate = int(fire["start"])
                 path = [point for point in path if point[0] <= detonate] or path
@@ -342,8 +345,6 @@ def _utility(paths: pd.DataFrame | None, smokes: pd.DataFrame | None,
                 item["y"] = round(float(smoke["y"]), 1)
             item["r"] = SMOKE_RADIUS
         elif kind == "molotov":
-            fire = next((f for f in fire_rows if abs(int(f["start"]) - end_tick) <= tickrate * 2),
-                        None)
             item["start"], item["end"] = end_tick, end_tick + int(FIRE_BURN_S * tickrate)
             if fire is not None:
                 # the game's own interval (startburn -> inferno_expire) and the flame field (§8.9)
@@ -385,7 +386,8 @@ def _utility(paths: pd.DataFrame | None, smokes: pd.DataFrame | None,
             if smoke is not None:
                 item["end"] = max(end, int(smoke.get("expire_tick") or end))
         elif kind == "molotov":
-            fire = next((f for f in fire_rows if abs(int(f["start"]) - end) <= tickrate * 1.5), None)
+            fire = _claim_fire(fire_rows, used_fires, end, (throw["to"][0], throw["to"][1]),
+                               tickrate * 1.5)
             if fire is not None:
                 item["start"], item["end"] = int(fire["start"]), int(fire["end"])
                 item["x"], item["y"] = fire["x"], fire["y"]
@@ -395,6 +397,26 @@ def _utility(paths: pd.DataFrame | None, smokes: pd.DataFrame | None,
             item["flame_r"] = FIRE_FLAME_RADIUS
         out.append(item)
     return sorted(out, key=lambda item: (int(item["start"]), item["kind"]))
+
+
+def _claim_fire(fire_rows: list[dict], used: set[int], tick: int,
+                landed: tuple[float, float] | None, window: float) -> dict | None:
+    """The fire of ONE molotov: an unused fire that started within `window` ticks of `tick`,
+    nearest to where the bottle landed (then nearest in time). Two mollies thrown together each get
+    their own fire - matching by time alone gave both the first one (review R233)."""
+    best: tuple[float, float, int] | None = None
+    for index, fire in enumerate(fire_rows):
+        if index in used or abs(int(fire["start"]) - tick) > window:
+            continue
+        distance = (math.hypot(fire["x"] - landed[0], fire["y"] - landed[1])
+                    if landed is not None else 0.0)
+        key = (distance, abs(int(fire["start"]) - tick), index)
+        if best is None or key < best:
+            best = key
+    if best is None:
+        return None
+    used.add(best[2])
+    return fire_rows[best[2]]
 
 
 def _fires(fires: pd.DataFrame | None, detonations: pd.DataFrame | None,

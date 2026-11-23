@@ -54,6 +54,18 @@ describe("api GET cache", () => {
     expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
+  it("a finished write empties the GET cache (R205)", async () => {
+    const fetchMock = vi.fn(async () => json({ ok: true }));
+    vi.stubGlobal("fetch", fetchMock);
+    await api("/me/privacy");
+    expect(apiCacheSize()).toBe(1);
+    await api("/me/privacy", { method: "PATCH", body: "{}" });
+    await Promise.resolve();
+    expect(apiCacheSize()).toBe(0);
+    await api("/me/privacy");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
   it("keys on the path", async () => {
     const fetchMock = vi.fn(async (url: string) => json({ url }));
     vi.stubGlobal("fetch", fetchMock);

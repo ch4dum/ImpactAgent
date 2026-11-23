@@ -10,7 +10,7 @@ import { RatingBars } from "@/components/ratings";
 import { api, ApiError } from "@/lib/api";
 import { countLabel } from "@/lib/format";
 import { useMatchInsight } from "@/lib/insight";
-import { ratingValuesFrom } from "@/lib/ratings";
+import { matchesCount, ratingValuesFrom } from "@/lib/ratings";
 import type { PlayerMatch } from "@/lib/types";
 
 type Teammate = {
@@ -114,7 +114,7 @@ export function ProfileView({ steamId }: Props) {
   const ratings = useMemo(() => ratingValuesFrom((id) => {
     const value = metrics?.metrics[id];
     return typeof value === "number" ? value : null;
-  }), [metrics]);
+  }, (id) => matchesCount(metrics?.metrics, id)), [metrics]);
 
   const byMap = useMemo(() => {
     const groups = new Map<string, PlayerMatch[]>();

@@ -38,6 +38,11 @@ INFO = ROOT / "docs" / "cs2-radars"
 CACHE = Path.home() / ".awpy"
 NAV_RELEASE = 2000940
 ANCHORS_PER_MAP = 24
+#: RadGen renders whose pinned PNG is smaller than the render the overview `scale` refers to.
+#: de_eldorado v20: a 1024 px PNG of a 2048 px render - pos + 1024 x scale is the render's centre
+#: only for 2048 px, and with that factor 90.7% of the nav-area centroids land on opaque pixels
+#: (0% with the per-PNG-pixel reading). Measured 2026-11-23 with awpy nav release 2000940.
+RADGEN_RENDER_PX = {"de_eldorado": 2048}
 SAMPLE_STRIDE = 37          # nav corners are ordered by area; a prime stride spreads them
 
 
@@ -264,8 +269,9 @@ def build() -> int:
         width, height, rgba = read_png(radar)
         generated = manifest["files"].get(f"{stem}.png", {}).get("generated") == "RadGen"
         raw_scale = float(info["scale"])
-        # Valve textures are 1024 px wide; RadGen writes its own size and its scale is per pixel.
-        factor = 1.0 if generated else width / 1024.0
+        # Valve textures are 1024 px wide; RadGen's scale is per pixel of ITS render, which the
+        # pinned PNG may have been downsized from (RADGEN_RENDER_PX, review R222).
+        factor = width / RADGEN_RENDER_PX.get(stem, width) if generated else width / 1024.0
         entry = {
             "pos_x": float(info["pos_x"]),
             "pos_y": float(info["pos_y"]),

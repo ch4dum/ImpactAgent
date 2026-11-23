@@ -2,7 +2,7 @@
 
 import { useTeamLabel } from "@/components/team-names";
 import { clock, secondsAt } from "@/lib/replay";
-import type { Kill, Player, Round } from "@/lib/types";
+import { roundKills, type Kill, type Player, type Round } from "@/lib/types";
 import { deathNotices, weaponIcon, weaponName } from "@/lib/weapon-icons";
 
 type Props = {
@@ -47,9 +47,7 @@ export function Timeline({ rounds, kills, players, tickrate, onReplay }: Props) 
       </div>
       <div className="mt-3 flex gap-2 overflow-x-auto pb-2" aria-label="Rounds and their kills">
         {rounds.map((round, index) => {
-          const roundKills = kills
-            .filter((kill) => Number(kill.round_no) === round.round_no && !kill.post_match)
-            .sort((a, b) => a.tick - b.tick);
+          const shown = roundKills(kills, round.round_no);
           const color = sideColor(round.winner_side);
           return (
             <div key={round.round_no} className="w-[196px] shrink-0">
@@ -65,9 +63,9 @@ export function Timeline({ rounds, kills, players, tickrate, onReplay }: Props) 
                 </span>
               </button>
               <ul className="mt-1 space-y-1 px-2">
-                {roundKills.length === 0 ? (
+                {shown.length === 0 ? (
                   <li className="text-micro text-dim">no kills</li>
-                ) : roundKills.map((kill) => {
+                ) : shown.map((kill) => {
                   const icon = weaponIcon(kill.weapon);
                   const notices = deathNotices(kill);
                   return (
@@ -85,7 +83,7 @@ export function Timeline({ rounds, kills, players, tickrate, onReplay }: Props) 
                       <span className="min-w-0 flex-1 truncate">
                         <span className="text-ink">{nameOf(kill.attacker_id)}</span>
                         <span className="text-dim"> → </span>
-                        <span className={kill.team_kill ? "text-bad" : "text-muted"}>
+                        <span className={kill.is_team_kill ? "text-bad" : "text-muted"}>
                           {nameOf(kill.victim_id)}
                         </span>
                       </span>

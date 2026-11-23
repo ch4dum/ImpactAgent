@@ -87,3 +87,20 @@ describe("zone helpers", () => {
     expect(zoneBox(square)).toEqual({ x: 0.1, y: 0.1, w: expect.closeTo(0.2, 6), h: expect.closeTo(0.2, 6) });
   });
 });
+
+describe("zone picking (R227)", () => {
+  it("the polygon under the pointer beats a nearer centre; centres only fill the gaps", async () => {
+    const { pickZone } = await import("./zones");
+    const big = { polygons: [{ outer: [[0.1, 0.1], [0.5, 0.1], [0.5, 0.5], [0.1, 0.5], [0.1, 0.1]] as [number, number][], holes: [] }], centroid: [0.3, 0.3] as [number, number], areas: 10 };
+    const small = { polygons: [{ outer: [[0.5, 0.1], [0.55, 0.1], [0.55, 0.15], [0.5, 0.15], [0.5, 0.1]] as [number, number][], holes: [] }], centroid: [0.525, 0.125] as [number, number], areas: 1 };
+    const places = { Big: big, Small: small };
+    const centres = [{ name: "Small", x: 105, y: 25 }, { name: "Big", x: 60, y: 60 }];
+    // pointer inside Big, 5 px from Small's centre: Big
+    expect(pickZone(places, centres, [0.49, 0.12], { x: 100, y: 25 })).toBe("Big");
+    // outside every polygon: the nearest centre within reach
+    expect(pickZone(places, centres, [0.9, 0.9], { x: 108, y: 25 })).toBe("Small");
+    expect(pickZone(places, centres, [0.9, 0.9], { x: 300, y: 300 })).toBeNull();
+    // a map without a polygon file: centres only
+    expect(pickZone(null, centres, [0, 0], { x: 61, y: 59 })).toBe("Big");
+  });
+});

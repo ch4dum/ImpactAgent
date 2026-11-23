@@ -357,7 +357,7 @@ def get_replay_round(match_id: str, round_no: int, db=Depends(get_db),
         raise HTTPException(status_code=404, detail=f"round {round_no} is not in this match")
 
     rows = [dict(p) for p in db.execute(
-        """select steam_id, name, team, kills, redacted from match_players
+        """select steam_id, name, team, kills, deaths, assists, adr, redacted from match_players
             where match_id = %s order by kills desc nulls last, steam_id""",
         (match["match_id"],)).fetchall()]
     label_of = label_map(rows, _pseudonyms(db, rows))
@@ -398,7 +398,7 @@ def get_team(match_id: str, team: str | None = Query(default=None, pattern="^[ab
 
     match = _match_or_404(db, parse_uuid(match_id, "match_id"))
     rows = [dict(p) for p in db.execute(
-        """select steam_id, name, team, kills, redacted from match_players
+        """select steam_id, name, team, kills, deaths, assists, adr, redacted from match_players
             where match_id = %s order by kills desc nulls last, steam_id""",
         (match["match_id"],)).fetchall()]
     chosen = team or _team_for(db, match, rows, user)
@@ -490,7 +490,7 @@ def get_findings(match_id: str, db=Depends(get_db),
 
     match = _match_or_404(db, parse_uuid(match_id, "match_id"))
     rows = [dict(p) for p in db.execute(
-        """select steam_id, name, team, kills, redacted from match_players
+        """select steam_id, name, team, kills, deaths, assists, adr, redacted from match_players
             where match_id = %s order by kills desc nulls last, steam_id""",
         (match["match_id"],)).fetchall()]
     label_of = MatchData.label_map(rows)
@@ -533,7 +533,7 @@ def get_head_to_head(match_id: str, db=Depends(get_db),
 
     match = _match_or_404(db, parse_uuid(match_id, "match_id"))
     rows = [dict(p) for p in db.execute(
-        """select steam_id, name, team, kills, redacted from match_players
+        """select steam_id, name, team, kills, deaths, assists, adr, redacted from match_players
             where match_id = %s order by kills desc nulls last, steam_id""",
         (match["match_id"],)).fetchall()]
     label_of = label_map(rows, _pseudonyms(db, rows))
@@ -565,7 +565,7 @@ def get_activity(match_id: str, db=Depends(get_db)) -> dict:
 
     match = _match_or_404(db, parse_uuid(match_id, "match_id"))
     rows = [dict(p) for p in db.execute(
-        """select steam_id, name, team, kills, redacted from match_players
+        """select steam_id, name, team, kills, deaths, assists, adr, redacted from match_players
             where match_id = %s order by kills desc nulls last, steam_id""",
         (match["match_id"],)).fetchall()]
     label_of = MatchData.label_map(rows)
@@ -620,7 +620,7 @@ def get_zones(match_id: str, db=Depends(get_db),
 
     match = _match_or_404(db, parse_uuid(match_id, "match_id"))
     rows = [dict(p) for p in db.execute(
-        """select steam_id, name, team, kills, redacted from match_players
+        """select steam_id, name, team, kills, deaths, assists, adr, redacted from match_players
             where match_id = %s order by kills desc nulls last, steam_id""",
         (match["match_id"],)).fetchall()]
     label_of = label_map(rows, _pseudonyms(db, rows))

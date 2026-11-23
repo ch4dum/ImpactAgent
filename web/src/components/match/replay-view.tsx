@@ -8,7 +8,7 @@ import { useTeamLabel } from "@/components/team-names";
 import { useQueryParam } from "@/lib/use-query";
 import { api } from "@/lib/api";
 import {
-  clock, firstTick, interpolate, interpolateAngle, lastTick, sampleAt, secondsAt,
+  clock, firstTick, interpolate, interpolateAngle, lastTick, replayHotkeyAllowed, roundClock, sampleAt, secondsAt,
   secondsFromTick, tickFromSeconds, weaponName as weaponById,
 } from "@/lib/replay";
 import {
@@ -47,8 +47,6 @@ type Level = "auto" | "upper" | "lower";
 const SPEEDS = [0.25, 0.5, 1, 2, 4, 8];
 const FLAG = { ducking: 1, scoped: 2, defusing: 4, blind: 8, has_bomb: 16, helmet: 32,
   defuser: 64, airborne: 128, spotted: 256 };
-const C4_SECONDS = 40;
-const ROUND_SECONDS = 115;
 /** Kill-feed lifetime, measured on cs2lens: 30 s of replay time, then a 1.5 s fade, last 4 rows. */
 const FEED_SECONDS = 30;
 const FEED_FADE = 1.5;
@@ -90,20 +88,6 @@ export function winChanceBackground(probability: number | null): string {
   return `hsl(${Math.round(120 * p)}, 70%, 20%)`;
 }
 
-
-// --------------------------------------------------------------------------- images
-const imageCache = new Map<string, HTMLImageElement>();
-
-function cachedImage(url: string | null): HTMLImageElement | null {
-  if (!url) return null;
-  let image = imageCache.get(url);
-  if (!image) {
-    image = new Image();
-    image.src = url;
-    imageCache.set(url, image);
-  }
-  return image.complete && image.naturalWidth > 0 ? image : null;
-}
 
 // --------------------------------------------------------------------------- condensed text
 let familyCache: string | null = null;
@@ -174,36 +158,6 @@ function abbrev(name: string): string {
 
 
 
-function blindAt(data: ReplayResponse, label: string, tick: number): boolean {  return data.blinds.some((blind) => blind.victim === label
-    && tick >= blind.tick && tick <= blind.end);
-}
-
-/** The plant / defuse progress ring of a player, 0..1, or null when not planting / defusing. */
-function progressAt(data: ReplayResponse, label: string, tick: number,
-                    tickrate: number): { kind: "plant" | "defuse"; fraction: number } | null {
-  const events: ReplayBombEvent[] = data.bomb_events ?? [];
-  const round = data.round;
-  const plantStart = [...events].reverse().find((event) => event.type === "plant_start"
-    && event.label === label);
-  if (plantStart && round.plant_tick && round.plant_tick > plantStart.tick
-      && tick >= plantStart.tick && tick <= round.plant_tick) {
-    return { kind: "plant",
-      fraction: (tick - plantStart.tick) / (round.plant_tick - plantStart.tick) };
-  }
-  const defuseStart = [...events].reverse().find((event) => event.type === "defuse_start"
-    && event.label === label);
-  const abort = [...events].reverse().find((event) => event.type === "defuse_abort");
-  if (defuseStart && tick >= defuseStart.tick
-      && (!abort || abort.tick > defuseStart.tick)) {
-    const seconds = defuseStart.has_kit ? 5 : 10;
-    const end = round.defuse_tick ?? (defuseStart.tick + seconds * tickrate);
-    if (tick <= end && end > defuseStart.tick) {
-      return { kind: "defuse", fraction: (tick - defuseStart.tick) / (end - defuseStart.tick) };
-    }
-  }
-  return null;
-}
-
 // --------------------------------------------------------------------------- stage
 type StageProps = {
   data: ReplayResponse;
@@ -260,14 +214,6 @@ function ReplayStage(props: StageProps) {
   const shownLevel = lowerMap ? levelNow : ("upper" as const);
 
   const radarSrc = entry ? `/${levelImage(entry, shownLevel === "lower")}` : null;
-  const radarImage = cachedImage(radarSrc);
-  const [assetRev, setAssetRev] = useState(0);
-  useEffect(() => {
-    if (!radarSrc) return;
-    const image = new Image();
-    image.src = radarSrc;
-    image.onload = () => setAssetRev((value) => value + 1);
-  }, [radarSrc]);
 
   useEffect(() => {
     const node = wrapRef.current;
@@ -302,11 +248,8 @@ function ReplayStage(props: StageProps) {
           hits={hits} paint={paint} onFocus={onFocus} onHover={onHover} />
         {/* clock, top-centre over the map */}
         <div className="pointer-events-none absolute left-1/2 top-1 -translate-x-1/2 rounded border border-line bg-paper/85 px-2.5 py-1">
-          <span className={`num text-body-lg font-semibold ${data.round.plant_tick !== null && tick >= data.round.plant_tick ? "text-bad" : "text-ink"}`}>
-            {clock(data.round.plant_tick !== null && tick >= data.round.plant_tick
-              ? Math.max(0, C4_SECONDS - (tick - data.round.plant_tick) / tickrate)
-              : (tick >= (data.round.end_tick ?? Infinity) ? 0
-                : Math.max(0, ROUND_SECONDS - (tick - (data.round.freeze_end_tick ?? tick)) / tickrate)))}
+          <span className={`num text-body-lg font-semibold ${roundClock(data.round, tick, tickrate).bomb ? "text-bad" : "text-ink"}`}>
+            {clock(roundClock(data.round, tick, tickrate).seconds)}
           </span>
         </div>
         {/* kill feed, top-right over the map (no background) */}
@@ -516,11 +459,11 @@ function PlaybackBar({ tick, from, to, tickrate, freezeEnd, playing, speed, kill
   return (
     <div className="mt-1 space-y-1">
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" onClick={() => onStep(-1)} className="border border-line px-1.5 text-micro text-muted hover:text-ink" title="Previous round (↑)">↑</button>
-        <button type="button" onClick={onPlay} className="border border-line px-2 text-caption text-ink" title="Play / pause (Space)">
+        <button type="button" onClick={() => onStep(-1)} className="border border-line px-1.5 text-micro text-muted hover:text-ink" title="Previous round (↑ or [)" aria-label="Previous round">⏮</button>
+        <button type="button" onClick={onPlay} className="border border-line px-2 text-caption text-ink" title="Play / pause (Space) · ← → jump 5 s" aria-label={playing ? "Pause" : "Play"}>
           {playing ? "❚❚" : "▶"}
         </button>
-        <button type="button" onClick={() => onStep(1)} className="border border-line px-1.5 text-micro text-muted hover:text-ink" title="Next round (↓)">↓</button>
+        <button type="button" onClick={() => onStep(1)} className="border border-line px-1.5 text-micro text-muted hover:text-ink" title="Next round (↓ or ])" aria-label="Next round">⏭</button>
         <div className="relative min-w-0 flex-1">
           <input type="range" min={from} max={to} step={1} value={Math.round(tick)}
             onChange={(event) => onSeek(Number(event.target.value))}
@@ -769,7 +712,7 @@ export function ReplayView({ matchId, map, rounds, yourTeam, tickrate, onAsk }: 
         return;
       }
       if (event.ctrlKey || event.metaKey || event.altKey) return;
-      if (target?.closest("input, textarea, select, button, a, [contenteditable=true]")) return;
+      if (!replayHotkeyAllowed(target, key)) return;
       if (key === " ") {
         event.preventDefault();
         setPlaying((value) => !value);
@@ -803,33 +746,6 @@ export function ReplayView({ matchId, map, rounds, yourTeam, tickrate, onAsk }: 
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [data, roundNo, tick, tickrate, goRound, seek, copySetpos, toggleFullscreen]);
-
-  // preload weapon / notice icons so the first draw has them
-  useEffect(() => {
-    if (!data) return;
-    const urls = new Set<string>(["/killicons/c4.svg"]);
-    for (const player of data.frames.players) {
-      for (const id of player.weapon) {
-        const url = weaponIcon(weaponById(data.weapons, id));
-        if (url) urls.add(url);
-      }
-    }
-    for (const kill of data.kills) {
-      const url = weaponIcon(kill.weapon);
-      if (url) urls.add(url);
-    }
-    let alive = true;
-    for (const url of urls) {
-      const image = new Image();
-      image.src = url;
-      image.onload = () => {
-        if (alive) setIconRev((value) => value + 1);
-      };
-    }
-    return () => {
-      alive = false;
-    };
-  }, [data]);
 
   if (error) {
     return <div className="border border-line bg-raise/40 px-5 py-8 text-body text-muted">{error}</div>;

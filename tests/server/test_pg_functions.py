@@ -225,3 +225,36 @@ def test_redact_job_drops_derived_versions_per_match(pg):
         for mid in matches:
             pg.execute("delete from matches where match_id = %s", (mid,))
         dbutil.drop_user(pg, user)
+
+
+def test_worker_stamps_the_match_source(pg, bundle_dir):
+    """R195: the worker's `_record_source` really writes `matches.source` (not just the default)."""
+    from iaserver.core.db import set_role
+    from iaserver.worker.main import Worker
+    from tests.server.apibase import seed_match
+
+    _payload, match_id = seed_match(pg, bundle_dir)
+    try:
+        sha = pg.execute("select dem_sha256 from matches where match_id = %s",
+                         (match_id,)).fetchone()["dem_sha256"]
+        assert pg.execute("select source from matches where match_id = %s",
+                          (match_id,)).fetchone()["source"] == "upload"
+
+        class _Conn:
+            def __enter__(self):
+                pg.execute("reset role")
+                set_role(pg, "worker_role")
+                return pg
+
+            def __exit__(self, *exc):
+                pg.execute("reset role")
+
+        worker = Worker.__new__(Worker)
+        worker.conn = lambda: _Conn()
+        worker.log = lambda *_a: None
+        Worker._record_source(worker, sha, "mm")
+        assert pg.execute("select source from matches where match_id = %s",
+                          (match_id,)).fetchone()["source"] == "mm"
+    finally:
+        pg.execute("reset role")
+        pg.execute("delete from matches where match_id = %s", (match_id,))

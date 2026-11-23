@@ -14,7 +14,7 @@ import { RatingBars } from "@/components/ratings";
 import { api } from "@/lib/api";
 import { countLabel } from "@/lib/format";
 import { useMatchInsight } from "@/lib/insight";
-import { ratingValuesFrom } from "@/lib/ratings";
+import { matchesCount, ratingValuesFrom } from "@/lib/ratings";
 import type { PlayerMatch, UploadRequest } from "@/lib/types";
 
 /**
@@ -63,7 +63,7 @@ export function HomeFeed() {
   const ratings = useMemo(() => ratingValuesFrom((id) => {
     const value = cross?.metrics?.[id];
     return typeof value === "number" ? value : null;
-  }), [cross]);
+  }, (id) => matchesCount(cross?.metrics, id)), [cross]);
 
   const pending = uploads.filter((upload) => ["processing", "queued", "uploading", "created"].includes(upload.status));
   const failed = uploads.filter((upload) => upload.status === "failed");
@@ -98,7 +98,7 @@ export function HomeFeed() {
         <section className="mt-stack border-t border-line pt-4" aria-label="Your ratings">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h2 className="text-caption text-dim">
-              Your ratings{cross ? ` · last ${countLabel(cross.matches, "match", "matches")}` : ""}
+              Your ratings{cross ? ` · up to the last ${countLabel(cross.matches, "match", "matches")}` : ""}
             </h2>
             <p className="text-micro text-dim">0–100 · ± points per round · our own formulas</p>
           </div>

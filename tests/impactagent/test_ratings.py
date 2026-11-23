@@ -236,3 +236,39 @@ def test_backfill_uses_the_metric_denominator_for_opening_counts():
     # the same stored match read with the match's round count would be wrong, which is why the
     # denominator travels with the metric
     assert backfill(jsonb, rounds=24)["opening_rating"] != filled["opening_rating"]
+
+
+def test_backfill_no_duel_and_no_opening_death_are_not_null():
+    """R220: the stored triple of a division by zero is [null, 0, 0] - counts come from num."""
+    no_duel = {"opening_attempt_pct": [0.0, 0, 24], "opening_success_pct": [None, 0, 0],
+               "opening_traded_pct": [None, 0, 0]}
+    assert backfill(no_duel, rounds=24)["opening_rating"] == 0.0
+    all_won = {"opening_attempt_pct": [2 / 24, 2, 24], "opening_success_pct": [1.0, 2, 2],
+               "opening_traded_pct": [None, 0, 0]}
+    assert backfill(all_won, rounds=24)["opening_rating"] == pytest.approx(round(2 / 24, 2))
+    # a column that is really missing is still missing data
+    assert backfill({"opening_attempt_pct": [0.1, 2, 20]}, rounds=20)["opening_rating"] is None
+
+
+def test_backfill_equals_the_pipeline_for_every_player():
+    """R220 / R190: the jsonb the pipeline stores, read back, gives the pipeline's own rating."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2] / "data" / "bundles"
+    bundles = sorted(p for p in root.glob("*") if (p / "manifest.json").is_file()) if root.is_dir() else []
+    if not bundles:
+        pytest.skip("no local bundle")
+    from iaserver.pipeline import rows
+    from iaserver.pipeline.bundle import read_bundle
+
+    checked = 0
+    for bundle in bundles[:3]:
+        data = read_bundle(bundle, layers=("events", "derived"))
+        payload = rows.bundle_payload(data["manifest"], data["events"], data["derived"],
+                                      versions=data["manifest"]["versions"])
+        for player in payload["players"]:
+            stored = dict(player["metrics"]["all"])
+            want = stored.pop("opening_rating")[0]
+            assert backfill(stored, player["rounds_played"])["opening_rating"] == want, player["name"]
+            checked += 1
+    assert checked >= 20

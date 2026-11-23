@@ -22,8 +22,8 @@ function errorDetail(body: unknown): unknown {
 /**
  * GET responses are cached for the session, so switching a match tab (Overview → Replay → Team)
  * does not refetch the scoreboard / findings / registry, and one in-flight request is shared by
- * two components asking for the same URL. Writes never read or fill the cache; a failed GET is
- * dropped immediately; `clearApiCache()` (sign-in / sign-out) empties it.
+ * two components asking for the same URL. Writes never read or fill the cache and empty it once
+ * they finish (R205); a failed GET is dropped immediately; `clearApiCache()` (sign-in / sign-out) empties it.
  */
 const TTL_MS = 5 * 60_000;
 const MAX_ENTRIES = 80;
@@ -81,6 +81,13 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
   const cacheable = method === "GET" && init.signal === undefined
     && init.cache !== "reload" && cacheablePath(path);
+  if (method !== "GET" && method !== "HEAD") {
+    // a write (privacy, upload, settings, redaction…) can change any page's data: the cached GETs
+    // must not keep showing the old answer for up to TTL_MS (review R205)
+    const result = request<T>(path, init);
+    void result.then(() => cache.clear(), () => cache.clear());
+    return result;
+  }
   if (!cacheable) return request<T>(path, init);
 
   const hit = cache.get(path);

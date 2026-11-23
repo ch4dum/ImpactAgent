@@ -5,7 +5,7 @@ import { useMemo, useState } from "react";
 
 import { useTeamLabel } from "@/components/team-names";
 import { formatMetric } from "@/lib/metrics";
-import type { PlayerRow } from "@/lib/match";
+import { teamAggregate, teamOrder, type PlayerRow } from "@/lib/match";
 import type { RegistryMetric, Round } from "@/lib/types";
 
 type Props = {
@@ -151,17 +151,11 @@ export function Scoreboard({ rows, rounds, winner, activeKey, youSteam, onSelect
     });
   };
 
-  // "by team": the two blocks ordered by their *mean* of the sorted column, in the column's own
-  // direction (a sum would favour the team that simply played more rounds; review R207)
-  const teamMean = (team: "a" | "b") => {
-    const values = rows.filter((row) => row.player.team === team)
-      .map((row) => sortColumn.value(row))
-      .filter((value): value is number => value !== null);
-    return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0;
-  };
+  // "by team": the two blocks ordered by the team's own aggregate of the sorted column, in the
+  // header's direction (↓ = best first); ratios are Σnum/Σden, never a sum of percentages (R207)
   const teams: ("a" | "b")[] = sortMode === "by-team"
-    ? [...(["a", "b"] as const)].sort((left, right) =>
-      (teamMean(right) - teamMean(left)) * (sortColumn.higher ? 1 : -1))
+    ? teamOrder(teamAggregate(rows, "a", sortColumn.id, sortColumn.value),
+      teamAggregate(rows, "b", sortColumn.id, sortColumn.value), sort.dir)
     : ["a", "b"];
 
   return (

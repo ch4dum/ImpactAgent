@@ -98,3 +98,78 @@ export function weaponName(weapons: { id: number; name: string | null }[], id: n
 export function weaponLabel(name: string): string {
   return weaponText(name);
 }
+
+export const ROUND_SECONDS = 115;
+export const C4_SECONDS = 40;
+
+type ClockRound = {
+  freeze_end_tick: number | null;
+  end_tick?: number | null;
+  plant_tick: number | null;
+  defuse_tick: number | null;
+};
+
+/**
+ * The HUD clock (review R213): the round timer (1:55 from freeze end) until the plant, then the
+ * C4 timer (0:40). Both stop at the defuse / the round end - a defused bomb does not keep counting.
+ */
+export function roundClock(round: ClockRound, tick: number, tickrate: number):
+  { seconds: number; bomb: boolean } {
+  const rate = tickrate || 64;
+  const stop = Math.min(round.defuse_tick ?? Infinity, round.end_tick ?? Infinity);
+  const at = Math.min(tick, stop);
+  if (round.plant_tick !== null && tick >= round.plant_tick) {
+    return { seconds: Math.max(0, C4_SECONDS - (at - round.plant_tick) / rate), bomb: true };
+  }
+  const start = round.freeze_end_tick ?? tick;
+  return { seconds: Math.max(0, ROUND_SECONDS - (at - start) / rate), bomb: false };
+}
+
+type ProgressEvent = { tick: number; type: string; label: string | null; has_kit: boolean | null };
+
+/**
+ * The plant / defuse ring of ONE player, 0..1, or null (review R236): plant = that player's last
+ * `plant_start` up to `plant_tick`; defuse = that player's last `defuse_start` (not aborted) up to
+ * `defuse_tick`, or 5 / 10 s when the defuse never finished. Nobody else gets a ring, and it is
+ * gone after the plant / defuse.
+ */
+export function bombProgress(events: ProgressEvent[], round: ClockRound, label: string,
+                             tick: number, tickrate: number):
+  { kind: "plant" | "defuse"; fraction: number } | null {
+  const rate = tickrate || 64;
+  const lastOf = (type: string) => events
+    .filter((event) => event.type === type && event.label === label && event.tick <= tick)
+    .sort((a, b) => b.tick - a.tick)[0];
+  const plantStart = lastOf("plant_start");
+  if (plantStart && round.plant_tick !== null && round.plant_tick > plantStart.tick
+      && tick <= round.plant_tick) {
+    return { kind: "plant", fraction: (tick - plantStart.tick) / (round.plant_tick - plantStart.tick) };
+  }
+  const defuseStart = lastOf("defuse_start");
+  if (defuseStart) {
+    const aborted = events.some((event) => event.type === "defuse_abort"
+      && event.tick > defuseStart.tick && event.tick <= tick);
+    const seconds = defuseStart.has_kit ? 5 : 10;
+    const end = round.defuse_tick !== null && round.defuse_tick >= defuseStart.tick
+      ? round.defuse_tick : defuseStart.tick + seconds * rate;
+    if (!aborted && tick <= end && end > defuseStart.tick) {
+      return { kind: "defuse", fraction: (tick - defuseStart.tick) / (end - defuseStart.tick) };
+    }
+  }
+  return null;
+}
+
+/**
+ * May a replay hotkey act on this keydown (review R221)? Never inside a text field (typing must
+ * work); on a focused button / link only Space and Enter belong to that control - after clicking
+ * Play or a player row, ← → [ ] − + L C Z must keep working.
+ */
+export function replayHotkeyAllowed(target: { closest: (selector: string) => unknown } | null,
+                                    key: string): boolean {
+  if (!target) return true;
+  if (target.closest("input, textarea, select, [contenteditable=''], [contenteditable='true']")) {
+    return false;
+  }
+  if (target.closest("button, a, [role='button']")) return key !== " " && key !== "Enter";
+  return true;
+}

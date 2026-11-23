@@ -19,11 +19,15 @@ import type { ReplayResponse, ReplayUtility } from "@/lib/types";
 import { iconBox, iconPaths, loadIconPaths, type IconPath } from "@/lib/icon-paths";
 import { condensedFamily } from "@/components/match/replay-view";
 import {
-  isLowerLevel, levelImage, radarView, viewRadius, viewWorld,
+  isLowerLevel, radarView, viewImageRect, viewPixels, viewRadius, viewWorld,
   type RadarEntry, type RadarView,
 } from "@/lib/replay-map";
-import { weaponIcon, iconStem } from "@/lib/weapon-icons";
-import { weaponName as weaponById } from "@/lib/replay";
+import { iconStem } from "@/lib/weapon-icons";
+import { C4_SECONDS, bombProgress, roundClock, weaponName as weaponById } from "@/lib/replay";
+import {
+  FIRE_RADIUS, RELEASE_SECONDS, fireScale, gripHeight, gripOffset, gripPlacement, grenadeStem,
+  gunTrack, mapLabel, markerLayers, playerPose,
+} from "@/lib/replay-marker";
 
 type Side = "T" | "CT";
 
@@ -36,10 +40,6 @@ const WEAPON_ICON_H = 11;
 const WEAPON_ICON_FILL = "#9a9a9a";
 const PILL_H = 14;
 const PILL_FONT = 11;
-const GRENADE_KIND: Record<string, string> = {
-  smokegrenade: "smoke", flashbang: "flash", hegrenade: "he", molotov: "molotov",
-  incgrenade: "molotov", decoy: "decoy",
-};
 const GRENADE_ICON: Record<string, string> = {
   smoke: "smokegrenade", flash: "flashbang", he: "hegrenade", molotov: "molotov", decoy: "decoy",
 };
@@ -93,28 +93,10 @@ function pointOnPath(item: ReplayUtility, tick: number): [number, number, number
 const blindAt = (data: ReplayResponse, label: string, tick: number): boolean =>
   data.blinds.some((blind) => blind.victim === label && tick >= blind.tick && tick <= blind.end);
 
-function progressAt(data: ReplayResponse, label: string, tick: number, tickrate: number):
-  { fraction: number } | null {
-  const plant = data.round.plant_tick;
-  const defuse = data.round.defuse_tick;
-  const start = plant !== null && tick >= plant && (defuse === null || tick < defuse)
-    ? plant
-    : defuse !== null && tick >= defuse ? defuse : null;
-  if (start === null) return null;
-  const event = data.bomb_events?.find((row) => (row.type === "plant_start"
-    || row.type === "defuse_start") && Math.abs(row.tick - start) <= 2);
-  if (event?.label && event.label !== label) return null;
-  const seconds = 3.2;
-  return { fraction: Math.min(1, (tick - start) / (seconds * tickrate)) };
-}
 
-/** Circle with a pointed tip, pointing +x; rotated by the yaw. One shape, three layers. */
-function markerPath(radius: number): string {
-  const base = radius * 0.62;
-  const half = radius * 0.32;
-  const tip = radius * 1.32;
-  return `M ${f(base)} ${f(-half)} L ${f(tip)} 0 L ${f(base)} ${f(half)} `
-    + `A ${f(radius)} ${f(radius)} 0 1 1 ${f(base)} ${f(-half)} Z`;
+/** Screen point -> radar image pixel of the current view (the inverse of `viewPixels`). */
+function toImage(view: RadarView, spot: { x: number; y: number }): { x: number; y: number } {
+  return { x: (spot.x - view.x) / view.scale + view.crop[0], y: (spot.y - view.y) / view.scale + view.crop[1] };
 }
 
 /** Inline SVG icon markup: width always follows the file's own aspect ratio (§8.7). */
@@ -153,6 +135,7 @@ type Slot = {
   weaponBody: SVGGElement;
   pill: SVGRectElement;
   text: SVGTextElement;
+  gripHolder: SVGGElement;
   grip: SVGSVGElement;
   gripBody: SVGGElement;
   blind: SVGCircleElement;
@@ -179,8 +162,14 @@ export function ReplayMap(props: ReplayMapProps) {
   const paintRef = useRef<SVGGElement>(null);
   const slots = useRef(new Map<string, Slot>());
   const [icons, setIcons] = useState<Record<string, IconPath>>(iconPaths());
+  // paint strokes are stored in RADAR IMAGE PIXELS, so zoom / pan keep them on the map (R239)
   const [strokes, setStrokes] = useState<{ color: string; points: { x: number; y: number }[] }[]>([]);
+  const [live, setLive] = useState<{ color: string; points: { x: number; y: number }[] } | null>(null);
   const drawing = useRef<{ color: string; points: { x: number; y: number }[] } | null>(null);
+  const paintActive = useRef(paint.active);
+  useEffect(() => {
+    paintActive.current = paint.active;
+  }, [paint.active]);
 
   // the frame loop reads the latest view state without re-subscribing (a ref written in an effect)
   const state = useRef({ zoom, pan, colour, focus, lower, box });
@@ -216,29 +205,37 @@ export function ReplayMap(props: ReplayMapProps) {
       const dead = make("path", {
         d: "M-3.2 -3.2 L3.2 3.2 M3.2 -3.2 L-3.2 3.2", fill: "none",
         stroke: SIDE_HEX[side], "stroke-width": "1.6", "stroke-linecap": "round",
-        opacity: "0.55", visibility: "hidden" });
+        opacity: "0.55", display: "none" });
       const alive = make("g", {});
-      const shadow = make("path", { d: markerPath(9), fill: "rgba(0,0,0,0.45)", opacity: "0.9" });
-      const ring = make("path", { d: markerPath(8), fill: "#ffffff" });
+      const start = markerLayers(0, 8);
+      const shadow = make("path", {
+        d: start.shadow.d, transform: start.shadow.transform, fill: "rgba(0,0,0,0.38)",
+        filter: "url(#ia-marker-shadow)" });
+      const ring = make("path", { d: start.ring.d, transform: start.ring.transform, fill: "#ffffff" });
       const fill = make("path", {
-        d: markerPath(8), fill: SIDE_HEX[side], transform: "scale(0.72)" });
+        d: start.fill.d, transform: start.fill.transform, fill: SIDE_HEX[side] });
       const weapon = make("svg", {
         width: "0", height: "0", viewBox: "0 0 1 1", preserveAspectRatio: "xMidYMid meet",
         fill: WEAPON_ICON_FILL, opacity: "0.75" });
       const weaponBody = make("g", {});
       weapon.append(weaponBody);
+      // the hand: a group rotated by the yaw holding a side-coloured, white-outlined icon (§8.8)
+      const gripHolder = make("g", { visibility: "hidden", filter: "url(#ia-grip-shadow)" });
       const grip = make("svg", {
         width: "0", height: "0", viewBox: "0 0 1 1", preserveAspectRatio: "xMidYMid meet",
-        fill: SIDE_HEX[side], stroke: "#ffffff", "stroke-width": "0.5",
-        "paint-order": "stroke", visibility: "hidden" });
+        fill: SIDE_HEX[side], stroke: "#ffffff", "stroke-linejoin": "round",
+        "paint-order": "stroke", overflow: "visible" });
       const gripBody = make("g", {});
       grip.append(gripBody);
+      gripHolder.append(grip);
       const pill = make("rect", {
         height: String(PILL_H), rx: "2", fill: PILL_HEX[side], width: "0" });
       const text = make("text", {
         fill: "#ffffff", "font-size": String(PILL_FONT), "font-weight": "500",
         "font-family": condensedFamily(), "text-anchor": "middle", "dominant-baseline": "central" });
-      text.textContent = label;
+      // the same name the team panels show, never the P# label (§8.10)
+      text.textContent = mapLabel(data.players.find((row) => row.label === label), label);
+      text.dataset.label = label;
       const blind = make("circle", {
         r: "12", fill: "none", stroke: "rgba(255,255,255,0.9)", "stroke-width": "2",
         visibility: "hidden" });
@@ -246,14 +243,14 @@ export function ReplayMap(props: ReplayMapProps) {
         fill: "none", stroke: SIDE_HEX.CT, "stroke-width": "3", visibility: "hidden" });
       const scoped = make("circle", {
         r: "2", fill: "rgba(255,255,255,0.7)", visibility: "hidden" });
-      alive.append(shadow, ring, fill, pill, text, weapon, grip, blind, progress, scoped);
+      alive.append(shadow, ring, fill, gripHolder, pill, text, weapon, blind, progress, scoped);
       group.append(dead, alive);
       host.append(group);
       slots.current.set(label, {
         group, dead, alive, layers: [shadow, ring, fill], weapon, weaponBody, pill, text,
-        grip, gripBody, blind, progress, scoped });
+        gripHolder, grip, gripBody, blind, progress, scoped });
     }
-  }, [players, data.round]);
+  }, [players, data.round, data.players]);
 
   // pill width from the rendered text (once per round / font load, not per frame)
   const measure = useCallback(() => {
@@ -276,23 +273,34 @@ export function ReplayMap(props: ReplayMapProps) {
   }, [measure, icons, players]);
 
   // --------------------------------------------------------------------------- paint layer
+  const view = useMemo(() => (entry ? radarView(entry, lower, box.w, box.h, zoom, pan) : null),
+    [entry, lower, box.w, box.h, zoom, pan]);
   useLayoutEffect(() => {
     const host = paintRef.current;
     if (!host) return;
     host.innerHTML = "";
-    for (const stroke of strokes) {
+    if (!view) return;
+    for (const stroke of live ? [...strokes, live] : strokes) {
       if (stroke.points.length < 2) continue;
-      const d = stroke.points
-        .map((point, index) => `${index ? "L" : "M"} ${f(point.x)} ${f(point.y)}`).join(" ");
+      const d = stroke.points.map((point, index) => {
+        const spot = viewPixels(view, point.x, point.y);
+        return `${index ? "L" : "M"} ${f(spot.x)} ${f(spot.y)}`;
+      }).join(" ");
       host.append(make("path", {
         d, fill: "none", stroke: stroke.color, "stroke-width": "2.5",
         "stroke-linecap": "round", "stroke-linejoin": "round" }));
     }
-  }, [strokes]);
+  }, [strokes, live, view]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+      // undo a stroke only while painting, and never inside a text field (review R234)
+      if (!paintActive.current) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input, textarea, select, [contenteditable=''], [contenteditable='true']")) {
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "z") {
         event.preventDefault();
         setStrokes((current) => current.slice(0, -1));
       }
@@ -327,11 +335,13 @@ export function ReplayMap(props: ReplayMapProps) {
       const image = imgRef.current;
       if (image) {
         if (view) {
+          // the whole image, shifted by the crop origin, so its crop lands on the view (§8.10)
+          const rect = viewImageRect(view);
           image.style.display = "block";
-          image.style.left = `${view.x}px`;
-          image.style.top = `${view.y}px`;
-          image.style.width = `${view.width}px`;
-          image.style.height = `${view.height}px`;
+          image.style.left = `${rect.x}px`;
+          image.style.top = `${rect.y}px`;
+          image.style.width = `${rect.width}px`;
+          image.style.height = `${rect.height}px`;
         } else {
           image.style.display = "none";
         }
@@ -344,6 +354,8 @@ export function ReplayMap(props: ReplayMapProps) {
       });
       drawPlayers(playerRef.current, slots.current, {
         data, tick, toScreen, icons: iconsNow, focus: current.focus, hits: hits.current,
+        otherLevel: (z) => Boolean(entry && entry.lower_z !== null && z !== null
+          && isLowerLevel(entry, z) !== current.lower),
       });
     };
     const loop = (now: number) => {
@@ -378,20 +390,21 @@ export function ReplayMap(props: ReplayMapProps) {
       <svg viewBox={`0 0 ${box.w} ${box.h}`} className="absolute inset-0 h-full w-full"
         aria-label={`Top-down replay of round ${data.round.round_no}`}
         onPointerDown={(event) => {
-          if (!paint.active) return;
+          if (!paint.active || !view) return;
           event.currentTarget.setPointerCapture(event.pointerId);
-          drawing.current = { color: paint.colour, points: [point(event)] };
-          setStrokes((current) => [...current]);
+          drawing.current = { color: paint.colour, points: [toImage(view, point(event))] };
+          setLive({ ...drawing.current, points: [...drawing.current.points] });
         }}
         onPointerMove={(event) => {
-          if (!paint.active || !drawing.current) return;
-          drawing.current.points.push(point(event));
-          setStrokes((current) => [...current, ...(drawing.current
-            ? [{ ...drawing.current, points: [...drawing.current.points] }] : [])].slice(0, -1));
+          if (!paint.active || !drawing.current || !view) return;
+          drawing.current.points.push(toImage(view, point(event)));
+          // the stroke being drawn is visible while the pointer moves (R239)
+          setLive({ ...drawing.current, points: [...drawing.current.points] });
         }}
         onPointerUp={() => {
           const stroke = drawing.current;
           drawing.current = null;
+          setLive(null);
           if (stroke && stroke.points.length > 1) setStrokes((current) => [...current, stroke]);
         }}
         onClick={(event) => {
@@ -411,6 +424,14 @@ export function ReplayMap(props: ReplayMapProps) {
             (row) => Math.hypot(row.x - spot.x, row.y - spot.y) < 14);
           onHover(hit ? { label: hit.label, x: spot.x, y: spot.y } : null);
         }}>
+        <defs>
+          <filter id="ia-marker-shadow" x="-50%" y="-50%" width="200%" height="200%">
+            <feGaussianBlur stdDeviation="0.8" />
+          </filter>
+          <filter id="ia-grip-shadow" x="-50%" y="-50%" width="200%" height="200%">
+            <feDropShadow dx="0.6" dy="0.9" stdDeviation="0.6" floodColor="#000" floodOpacity="0.35" />
+          </filter>
+        </defs>
         <g ref={fxRef} />
         <g ref={playerRef} />
         <g ref={paintRef} pointerEvents="none" />
@@ -445,8 +466,30 @@ function drawFx(host: SVGGElement | null, args: FxArgs): void {
       if (point) {
         parts.push(tracerMarkup(item, tick, toScreen, 0.9, tint));
         const screen = toScreen(point[0], point[1]);
-        parts.push(iconMarkup(GRENADE_ICON[item.kind] ?? item.kind, screen.x, screen.y, 15, tint,
-          `stroke="${tint}" stroke-width="0.4"`));
+        // the icon that was in the hand slides onto the real path (§8.8: no jump, no pop)
+        const stem = thrownStem(data, item);
+        const release = Math.min(1, (tick - item.throw_tick) / (rate * RELEASE_SECONDS));
+        const yaw = item.thrower ? columnAt(data.frames, item.thrower, "yaw", item.throw_tick) : null;
+        const origin = item.thrower ? columnAt(data.frames, item.thrower, "x", item.throw_tick) : null;
+        const originY = item.thrower ? columnAt(data.frames, item.thrower, "y", item.throw_tick) : null;
+        let at = screen;
+        let turn = 0;
+        if (release < 1 && yaw !== null && origin !== null && originY !== null) {
+          const dot = toScreen(origin, originY);
+          const hand = gripOffset(yaw, 8);
+          const from = { x: dot.x + hand.x, y: dot.y + hand.y };
+          at = { x: from.x + (screen.x - from.x) * release, y: from.y + (screen.y - from.y) * release };
+          turn = (90 - yaw) * (1 - release);
+        }
+        const height = gripHeight(8);
+        const box = iconBox(stem, height, args.icons);
+        if (box) {
+          const vbH = Number(box.viewBox.split(/\s+/)[3]) || height;
+          parts.push(`<g class="thrown" transform="translate(${f(at.x)} ${f(at.y)}) rotate(${f(turn)})" `
+            + `filter="url(#ia-grip-shadow)">${iconMarkup(stem, 0, 0, height, tint,
+              `stroke="#ffffff" stroke-width="${f((1.4 * vbH) / height)}" paint-order="stroke" `
+              + `stroke-linejoin="round" overflow="visible"`)}</g>`);
+        }
       }
       continue;
     }
@@ -478,25 +521,14 @@ function drawFx(host: SVGGElement | null, args: FxArgs): void {
       parts.push(ringArc(centre.x, centre.y, Math.max(6, radius * 0.42), fraction, tint, 2.4, 0.9));
       parts.push(countdown(centre.x, centre.y, Math.ceil(left)));
     } else if (item.kind === "molotov") {
-      // §8.9: a field of flames around the impact point, growing in then shrinking at the end
-      const flames = item.flames ?? [[0, 0]];
+      // §8.10: ONE disc filled with fire (orange core -> red rim), growing in and shrinking out
       const span = Math.max(1, item.end - item.start);
-      const age = tick - item.start;
-      const growth = Math.min(1, age / (rate * 0.6));
-      const shrink = Math.min(1, Math.max(0, (item.end - tick) / (rate * 0.8)));
-      const scale = Math.max(0.25, Math.min(growth, shrink));
-      const flameR = Math.max(3, radiusPx(item.flame_r ?? 62) * (0.55 + 0.45 * scale));
-      const fieldR = Math.max(6, radiusPx(200) * scale);
-      parts.push(`<circle cx="${f(centre.x)}" cy="${f(centre.y)}" r="${f(fieldR)}" `
-        + `fill="url(#ia-glow)" />`);
-      for (const [dx, dy] of flames) {
-        const spot = toScreen(item.x + dx * scale, item.y + dy * scale);
-        parts.push(`<circle cx="${f(spot.x)}" cy="${f(spot.y)}" r="${f(flameR)}" `
-          + `fill="url(#ia-flame)" />`);
-      }
-      parts.push(`<circle cx="${f(centre.x)}" cy="${f(centre.y)}" r="${f(fieldR)}" `
-        + `fill="none" stroke="${withAlpha(tint, 0.55)}" stroke-width="1.2" />`);
-      parts.push(ringArc(centre.x, centre.y, 16, left / span, tint, 2, 0.9));
+      const scale = fireScale(tick, item.start, item.end, rate);
+      const fieldR = Math.max(6, radiusPx(FIRE_RADIUS) * scale);
+      parts.push(`<circle class="fire" cx="${f(centre.x)}" cy="${f(centre.y)}" r="${f(fieldR)}" `
+        + `fill="url(#ia-fire)" stroke="${withAlpha(tint, 0.6)}" stroke-width="1.4" />`);
+      // ticks over ticks: `left` is in seconds (review R235)
+      parts.push(ringArc(centre.x, centre.y, 16, (item.end - tick) / span, tint, 2, 0.9));
       parts.push(countdown(centre.x, centre.y, Math.ceil(left)));
     } else if (item.kind === "decoy") {
       const blink = Math.floor(seconds * 2) % 2 === 0;
@@ -514,9 +546,9 @@ function drawFx(host: SVGGElement | null, args: FxArgs): void {
     const spot = toScreen(point[1], point[2]);
     parts.push(iconMarkup("c4", spot.x, spot.y, 16, "#ffffff"));
     if (planted && data.round.plant_tick !== null) {
-      const elapsed = (tick - data.round.plant_tick) / rate;
-      const left = Math.max(0, 40 - elapsed);
-      parts.push(ringArc(spot.x, spot.y, 16, left / 40, "#ff5a46", 3, 0.9));
+      // the C4 timer stops at the defuse / round end (review R213)
+      const left = roundClock(data.round, tick, rate).seconds;
+      parts.push(ringArc(spot.x, spot.y, 16, left / C4_SECONDS, "#ff5a46", 3, 0.9));
       parts.push(`<text x="${f(spot.x)}" y="${f(spot.y + 26)}" fill="#ff6b5a" `
         + `font-size="11" font-weight="600" font-family="${condensedFamily()}" `
         + `text-anchor="middle">${clockText(left)}</text>`);
@@ -558,13 +590,36 @@ function drawFx(host: SVGGElement | null, args: FxArgs): void {
   }
 
   host.innerHTML = `<defs>`
-    + `<radialGradient id="ia-flame"><stop offset="0" stop-color="#ffd28a" stop-opacity="0.98" />`
-    + `<stop offset="0.45" stop-color="#ff9a3c" stop-opacity="0.9" />`
-    + `<stop offset="1" stop-color="#e2400c" stop-opacity="0.35" /></radialGradient>`
-    + `<radialGradient id="ia-glow"><stop offset="0" stop-color="#ff7a28" stop-opacity="0.35" />`
-    + `<stop offset="1" stop-color="#ff4a12" stop-opacity="0.02" /></radialGradient>`
+    // owner 2026-11-23: "too glaring" - soft, translucent fire so the radar still reads through
+    + `<radialGradient id="ia-fire"><stop offset="0" stop-color="#f0a25a" stop-opacity="0.42" />`
+    + `<stop offset="0.6" stop-color="#e46a32" stop-opacity="0.34" />`
+    + `<stop offset="1" stop-color="#c4382a" stop-opacity="0.28" /></radialGradient>`
     + `</defs>${parts.join("")}`;
 }
+
+
+/** The icon of a thrown grenade: what the thrower held at the throw (incendiary vs molotov), else
+ * the kind's own icon. */
+function thrownStem(data: ReplayResponse, item: ReplayUtility): string {
+  const fallback = GRENADE_ICON[item.kind] ?? item.kind;
+  if (!item.thrower) return fallback;
+  const player = data.frames.players.find((row) => row.label === item.thrower);
+  if (!player) return fallback;
+  let index = 0;
+  for (let at = 0; at < data.frames.ticks.length; at += 1) {
+    if (data.frames.ticks[at] <= item.throw_tick) index = at;
+  }
+  for (let at = index; at >= Math.max(0, index - 8); at -= 1) {
+    const held = grenadeStem(String(weaponById(data.weapons, player.weapon[at] ?? 0) ?? ""));
+    if (held && GRENADE_FAMILY[held] === item.kind) return held;
+  }
+  return fallback;
+}
+
+const GRENADE_FAMILY: Record<string, string> = {
+  smokegrenade: "smoke", flashbang: "flash", hegrenade: "he", molotov: "molotov",
+  incgrenade: "molotov", decoy: "decoy",
+};
 
 function tracerMarkup(item: ReplayUtility, tick: number,
                       toScreen: (x: number, y: number) => { x: number; y: number },
@@ -614,12 +669,14 @@ type PlayerArgs = {
   icons: Record<string, IconPath>;
   focus: string | null;
   hits: { label: string; x: number; y: number }[];
+  /** true when a z is on the level that is NOT shown */
+  otherLevel: (z: number | null) => boolean;
 };
 
 function drawPlayers(host: SVGGElement | null, slots: Map<string, Slot>, args: PlayerArgs): void {
   if (!host) return;
   const { data, tick, toScreen, icons, focus, hits } = args;
-  const entry = data;
+  const rate = data.round.tickrate || 64;
   hits.length = 0;
   for (const player of data.frames.players) {
     const label = player.label;
@@ -628,40 +685,45 @@ function drawPlayers(host: SVGGElement | null, slots: Map<string, Slot>, args: P
     if (!slot || !player.team) continue;
     const side = sideOfTeam(data.round, player.team);
     if (!side) continue;
-    const index = data.frames.ticks.reduce((best, value, at) => (value <= tick ? at : best), 0);
-    const x = player.x[index];
-    const y = player.y[index];
+    // exact-tick pose: interpolated between the 8 Hz samples (R237)
+    const pose = playerPose(player, data.frames.ticks, tick);
+    const index = pose.index;
+    const x = pose.x;
+    const y = pose.y;
     if (x === null || y === null) {
-      slot.group.setAttribute("visibility", "hidden");
+      slot.group.setAttribute("display", "none");
       continue;
     }
-    slot.group.setAttribute("visibility", "visible");
+    slot.group.removeAttribute("display");
     const alive = Boolean(player.alive[index]);
     const screen = toScreen(x, y);
-    const levelDim = args.data.frames.players.length > 0 ? 1 : 1;
     slot.group.setAttribute("transform", `translate(${f(screen.x)} ${f(screen.y)})`);
-    slot.group.setAttribute("opacity", levelDim === 1 ? "1" : "0.28");
+    // a player on the other level of nuke / vertigo / train is dimmed (replay-standard §2)
+    slot.group.setAttribute("opacity", args.otherLevel(pose.z) ? "0.28" : "1");
     hits.push({ label, x: screen.x, y: screen.y });
     if (!alive) {
-      slot.alive.setAttribute("visibility", "hidden");
-      slot.dead.setAttribute("visibility", "visible");
+      // display (not visibility): an SVG child with visibility="visible" still shows inside a
+      // hidden parent, which left the blind ring of a player killed while flashed on the map
+      slot.alive.setAttribute("display", "none");
+      slot.dead.removeAttribute("display");
       continue;
     }
-    slot.alive.setAttribute("visibility", "visible");
-    slot.dead.setAttribute("visibility", "hidden");
-    const yaw = player.yaw[index] ?? 0;
+    slot.alive.removeAttribute("display");
+    slot.dead.setAttribute("display", "none");
+    const yaw = pose.yaw;
     const flags = player.flags[index] ?? 0;
     const bomb = Boolean(flags & FLAG.has_bomb);
     const colour = bomb ? BOMB_CARRIER : SIDE_HEX[side];
     const radius = label === focus ? 8.5 : 8;
-    const rotation = `rotate(${f(-yaw)})`;
+    // three layers, one rotation, one centre; only the shadow is offset (§8.10)
+    const layers = markerLayers(yaw, radius);
     const [shadow, ring, fill] = slot.layers;
-    shadow.setAttribute("d", markerPath(radius + 1));
-    shadow.setAttribute("transform", `translate(1.2 1.2)`);
-    ring.setAttribute("d", markerPath(radius));
-    ring.setAttribute("transform", rotation);
-    fill.setAttribute("d", markerPath(radius));
-    fill.setAttribute("transform", `${rotation} scale(0.72)`);
+    shadow.setAttribute("d", layers.shadow.d);
+    shadow.setAttribute("transform", layers.shadow.transform);
+    ring.setAttribute("d", layers.ring.d);
+    ring.setAttribute("transform", layers.ring.transform);
+    fill.setAttribute("d", layers.fill.d);
+    fill.setAttribute("transform", layers.fill.transform);
     fill.setAttribute("fill", colour);
     slot.pill.setAttribute("fill", bomb ? BOMB_CARRIER : PILL_HEX[side]);
     const width = Number(slot.pill.dataset.width ?? 40);
@@ -669,55 +731,59 @@ function drawPlayers(host: SVGGElement | null, slots: Map<string, Slot>, args: P
     slot.pill.setAttribute("x", String(-Math.round(width / 2)));
     slot.pill.setAttribute("y", String(Math.round(top)));
     slot.text.setAttribute("y", String(Math.round(top + PILL_H / 2)));
-    // weapon icon above the pill: keeps the gun even while a grenade is in hand (§8.8)
+    // weapon icon above the pill: always the player's gun, never the grenade in hand (§8.8)
     const active = String(weaponById(data.weapons, player.weapon[index] ?? 0) ?? "");
-    const gun = gunFor(data, label, index);
-    const box = iconBox(iconStem(gun || active), WEAPON_ICON_H, icons);
-    if (box) {
+    const gunStem = gunFor(data, label, index);
+    const box = iconBox(gunStem, WEAPON_ICON_H, icons);
+    if (box && gunStem) {
       slot.weapon.setAttribute("visibility", "visible");
       slot.weapon.setAttribute("x", String(f(-box.width / 2)));
       slot.weapon.setAttribute("y", String(f(top - box.height - 2)));
       slot.weapon.setAttribute("width", String(f(box.width)));
       slot.weapon.setAttribute("height", String(f(box.height)));
       slot.weapon.setAttribute("viewBox", box.viewBox);
-      if (slot.weaponBody.dataset.stem !== iconStem(gun || active)) {
+      if (slot.weaponBody.dataset.stem !== gunStem) {
         slot.weaponBody.innerHTML = box.body;
-        slot.weaponBody.dataset.stem = iconStem(gun || active) ?? "";
+        slot.weaponBody.dataset.stem = gunStem;
       }
     } else {
       slot.weapon.setAttribute("visibility", "hidden");
     }
-    // grenade in hand: at the dot's front-side, rotating with the yaw (§8.8)
-    const kind = GRENADE_KIND[active.toLowerCase()] ?? null;
-    const grip = kind ? iconBox(GRENADE_ICON[kind], radius * 2, icons) : null;
-    if (grip) {
-      const radians = (yaw * Math.PI) / 180;
-      const dx = Math.cos(radians);
-      const dy = -Math.sin(radians);
-      const px = dx * (radius + 5);
-      const py = dy * (radius + 5);
-      slot.grip.setAttribute("visibility", "visible");
-      slot.grip.setAttribute("x", String(f(px - grip.width / 2)));
-      slot.grip.setAttribute("y", String(f(py - grip.height / 2)));
+    // grenade in hand: right hand, front-side of the dot, rotating with the yaw (§8.8). Hidden
+    // once the throw left the hand - the flying icon takes over from the same spot.
+    const held = grenadeStem(active);
+    const justThrown = data.utility.some((item) => item.thrower === label
+      && tick >= item.throw_tick && tick < item.throw_tick + rate * 0.6);
+    const grip = held && !justThrown ? iconBox(held, gripHeight(radius), icons) : null;
+    if (grip && held) {
+      slot.gripHolder.setAttribute("visibility", "visible");
+      slot.gripHolder.setAttribute("transform", gripPlacement(yaw, radius));
+      slot.gripHolder.dataset.stem = held;
+      slot.grip.setAttribute("x", String(f(-grip.width / 2)));
+      slot.grip.setAttribute("y", String(f(-grip.height / 2)));
       slot.grip.setAttribute("width", String(f(grip.width)));
       slot.grip.setAttribute("height", String(f(grip.height)));
       slot.grip.setAttribute("viewBox", grip.viewBox);
-      if (slot.gripBody.dataset.stem !== (GRENADE_ICON[kind] ?? "")) {
+      // ~1 px white outline on screen whatever the icon's own viewBox scale is
+      const vbH = Number(grip.viewBox.split(/\s+/)[3]) || grip.height;
+      slot.grip.setAttribute("stroke-width", String(f((1.4 * vbH) / grip.height)));
+      if (slot.gripBody.dataset.stem !== held) {
         slot.gripBody.innerHTML = grip.body;
-        slot.gripBody.dataset.stem = GRENADE_ICON[kind] ?? "";
+        slot.gripBody.dataset.stem = held;
       }
     } else {
-      slot.grip.setAttribute("visibility", "hidden");
+      slot.gripHolder.setAttribute("visibility", "hidden");
+      slot.gripHolder.dataset.stem = "";
     }
     slot.blind.setAttribute("visibility", blindAt(data, label, tick) ? "visible" : "hidden");
-    const progress = progressAt(data, label, tick, data.round.tickrate || 64);
+    const progress = bombProgress(data.bomb_events ?? [], data.round, label, tick, rate);
     if (progress) {
       const angle = Math.max(0, Math.min(1, progress.fraction)) * Math.PI * 2;
       const r = radius + 4;
       slot.progress.setAttribute("d",
         `M 0 ${f(-r)} A ${f(r)} ${f(r)} 0 ${angle > Math.PI ? 1 : 0} 1 `
         + `${f(Math.sin(angle) * r)} ${f(-Math.cos(angle) * r)}`);
-      slot.progress.setAttribute("stroke", (flags & FLAG.defusing) ? SIDE_HEX.CT : SIDE_HEX.T);
+      slot.progress.setAttribute("stroke", progress.kind === "defuse" ? SIDE_HEX.CT : SIDE_HEX.T);
       slot.progress.setAttribute("visibility", "visible");
     } else {
       slot.progress.setAttribute("visibility", "hidden");
@@ -725,14 +791,17 @@ function drawPlayers(host: SVGGElement | null, slots: Map<string, Slot>, args: P
     slot.scoped.setAttribute("visibility", (flags & FLAG.scoped) ? "visible" : "hidden");
     slot.scoped.setAttribute("cx", String(radius + 3));
     slot.scoped.setAttribute("cy", String(-(radius + 3)));
-    void entry;
   }
 }
 
-/** The gun a player is carrying: the active weapon, or the last gun they held (§8.8). */
-const gunCache = new WeakMap<ReplayResponse, Map<string, string[]>>();
+/**
+ * The icon stem of the gun a player carries at each frame (§8.8): the active weapon when it is a
+ * gun, else the last gun held, else the next gun they pick up this round (a round can start with
+ * the knife or a grenade out). Never a grenade, a knife or the bomb; null when no gun is known.
+ */
+const gunCache = new WeakMap<ReplayResponse, Map<string, (string | null)[]>>();
 
-function gunFor(data: ReplayResponse, label: string, index: number): string {
+function gunFor(data: ReplayResponse, label: string, index: number): string | null {
   let perPlayer = gunCache.get(data);
   if (!perPlayer) {
     perPlayer = new Map();
@@ -741,18 +810,10 @@ function gunFor(data: ReplayResponse, label: string, index: number): string {
   let guns = perPlayer.get(label);
   if (!guns) {
     const player = data.frames.players.find((row) => row.label === label);
-    guns = [];
-    if (player) {
-      let last = "";
-      for (const weaponId of player.weapon) {
-        const name = String(weaponById(data.weapons, weaponId ?? 0) ?? "");
-        if (name && !GRENADE_KIND[name.toLowerCase()] && !name.toLowerCase().includes("knife")) {
-          last = name;
-        }
-        guns.push(last);
-      }
-    }
+    const stems = (player?.weapon ?? []).map((weaponId) =>
+      iconStem(String(weaponById(data.weapons, weaponId ?? 0) ?? "")));
+    guns = gunTrack(stems);
     perPlayer.set(label, guns);
   }
-  return guns[index] ?? "";
+  return guns[index] ?? null;
 }

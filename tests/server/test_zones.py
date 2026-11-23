@@ -70,10 +70,15 @@ def _nav(map_name: str):
     pytest.importorskip("awpy")
     from awpy import NavMesh
 
+    # only ever the local cache: NavMesh(map, version=...) would download navs.zip from GitHub
+    # when the cache marker is missing (review R231)
+    local = Path.home() / ".awpy" / str(NAV_RELEASE) / "navs" / f"{map_name}.nav"
+    if not local.is_file():
+        pytest.skip(f"no nav mesh cached for {map_name} ({local})")
     try:
-        return NavMesh(map_name, version=NAV_RELEASE)
-    except (FileNotFoundError, ValueError):     # no nav asset cached for this map
-        pytest.skip(f"no nav mesh cached for {map_name}")
+        return NavMesh(str(local))
+    except (FileNotFoundError, ValueError, OSError):
+        pytest.skip(f"nav mesh for {map_name} cannot be read")
 
 
 def _nav_polygon(nav, area_id: int, entry: dict, image):

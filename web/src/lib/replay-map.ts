@@ -152,6 +152,21 @@ export function radarView(entry: RadarEntry, lower: boolean, boxW: number, boxH:
   };
 }
 
+/**
+ * Where the FULL image element goes so that its crop lands on `view` (§8.10): an `<img>` cannot
+ * crop, so it is drawn at its whole size, shifted by the crop origin. Drawing the whole image into
+ * the crop rectangle (what 2f4e371 did) squeezed every map with transparent padding - de_ancient's
+ * crop is 746 x 859 of 1024, so the players walked off the drawn map.
+ */
+export function viewImageRect(view: RadarView): { x: number; y: number; width: number; height: number } {
+  return {
+    x: view.x - view.crop[0] * view.scale,
+    y: view.y - view.crop[1] * view.scale,
+    width: view.entry.width * view.scale,
+    height: view.entry.height * view.scale,
+  };
+}
+
 /** Image pixel -> screen. */
 export function viewPixels(view: RadarView, px: number, py: number): ScreenPoint {
   return {
@@ -161,7 +176,8 @@ export function viewPixels(view: RadarView, px: number, py: number): ScreenPoint
 }
 
 /** 0..1 of the full image -> screen (zone polygons are stored this way). */
-export function viewUnit(view: RadarView, ux: number, uy: number): ScreenPoint {  return viewPixels(view, ux * view.entry.width, uy * view.entry.height);
+export function viewUnit(view: RadarView, ux: number, uy: number): ScreenPoint {
+  return viewPixels(view, ux * view.entry.width, uy * view.entry.height);
 }
 
 /** Game world -> screen. */

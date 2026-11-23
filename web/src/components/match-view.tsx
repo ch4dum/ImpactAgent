@@ -58,6 +58,13 @@ const TAB_ALIAS: Record<string, TabId> = {
   "2d-replay": "replay",
 };
 
+/** `?tab=` -> the tab shown: an alias of an old link, else the id, else the default (R211). */
+export function resolveTab(param: string | null, available: readonly string[],
+                           fallback: TabId): TabId {
+  const requested = param ? (TAB_ALIAS[param] ?? param) : null;
+  return requested && available.includes(requested) ? (requested as TabId) : fallback;
+}
+
 /** MR12: a 24-round regulation match; more rounds means overtime was played. */
 export function matchFormat(roundsPlayed: number): string {
   return roundsPlayed > 24 ? "MR12 + OT" : "MR12";
@@ -239,10 +246,8 @@ export function MatchView({ matchId }: Props) {
   const rating = youRow?.player.metrics.all?.hltv_rating?.[0] ?? null;
   const impact = youRow?.player.impact ?? null;
   const tabs = MATCH_TABS.filter((item) => !item.playersOnly || Boolean(youRow));
-  const requested = tabParam ? (TAB_ALIAS[tabParam] ?? tabParam) : null;
-  const tab: TabId = tabs.some((item) => item.id === requested)
-    ? (requested as TabId)
-    : (youRow ? "your-match" : "overview");
+  const tab = resolveTab(tabParam, tabs.map((item) => item.id),
+    youRow ? "your-match" : "overview");
   const topThree = [...rows]
     .sort((a, b) => ((b.player.impact ?? -99) - (a.player.impact ?? -99)))
     .slice(0, 3);

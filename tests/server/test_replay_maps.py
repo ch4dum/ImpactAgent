@@ -50,7 +50,7 @@ def test_every_map_has_the_overview_values_and_its_image():
         width, height, _rgba = _image(entry)
         assert (width, height) == (entry["width"], entry["height"]), name
         # de_cbble has no nav mesh in awpy-data, so only the overview anchors apply there
-        assert entry["anchors"] or name in {"de_cbble", "de_eldorado"}, name
+        assert entry["anchors"] or name == "de_cbble", name
 
 
 def test_the_index_was_built_from_the_pinned_assets():
@@ -176,3 +176,104 @@ def test_positions_from_a_real_match_project_inside_the_radar(map_name, bundle_p
                 opaque += 1
     assert inside / len(points) > 0.98
     assert opaque / max(inside, 1) > 0.95
+
+
+# ---------------------------------------------------------------- §8.10: every map with a demo
+def _replay_bundles() -> list[tuple[str, Path]]:
+    out = []
+    if not BUNDLES.is_dir():
+        return out
+    for bundle in sorted(BUNDLES.iterdir()):
+        manifest = bundle / "manifest.json"
+        if not manifest.is_file():
+            continue
+        body = json.loads(manifest.read_text(encoding="utf-8"))
+        if body.get("map") in MAPS and "replay" in (body.get("layers") or {}):
+            out.append((body["map"], bundle))
+    return out
+
+
+def _opaque_near(rgba: np.ndarray, px: np.ndarray, py: np.ndarray, reach: int) -> np.ndarray:
+    """Per point: is any pixel within `reach` px opaque (the radar draws walls as gaps)?"""
+    height, width = rgba.shape[:2]
+    alpha = rgba[:, :, 3] >= 128
+    ok = np.zeros(len(px), dtype=bool)
+    ix = np.floor(px).astype(int)
+    iy = np.floor(py).astype(int)
+    for dy in range(-reach, reach + 1):
+        for dx in range(-reach, reach + 1):
+            x = np.clip(ix + dx, 0, width - 1)
+            y = np.clip(iy + dy, 0, height - 1)
+            ok |= alpha[y, x]
+    inside = (px >= 0) & (px < width) & (py >= 0) & (py < height)
+    return ok & inside
+
+
+@pytest.mark.parametrize("map_name,bundle", _replay_bundles() or [pytest.param(
+    None, None, marks=pytest.mark.skip(reason="no bundle with a replay layer on this machine"))],
+    ids=lambda value: value.name if isinstance(value, Path) else str(value))
+def test_replay_positions_land_on_the_radar(map_name, bundle):
+    """Real 8 Hz positions of a whole match: spawns, the plant spot and every living frame land on
+    the drawn floor (§8.10 - de_ancient walked off the map in 2f4e371; the projection was right,
+    the <img> was not, see web/src/lib/replay-marker.test.ts for that half)."""
+    from iaserver.pipeline.replay import read_replay
+
+    data = read_replay(bundle)
+    scale = float(data["meta"]["scale_xyz"])
+    entry = MAPS[map_name]
+    _w, _h, rgba = _image(entry)
+    lower = _image(entry, lower=True)[2] if entry.get("lower_image") else None
+
+    def project(frame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        x = frame["x"].to_numpy(dtype=float) * scale
+        y = frame["y"].to_numpy(dtype=float) * scale
+        z = frame["z"].to_numpy(dtype=float) * scale
+        return (x - entry["pos_x"]) / entry["scale"], (entry["pos_y"] - y) / entry["scale"], z
+
+    def on_map(px, py, z, reach):
+        ok = _opaque_near(rgba, px, py, reach)
+        if lower is not None and entry.get("lower_z") is not None:
+            under = z < entry["lower_z"]
+            ok = np.where(under, _opaque_near(lower, px, py, reach), ok)
+        return ok
+
+    spawns, frames = [], []
+    for _round_no, frame in sorted(data["rounds"].items()):
+        alive = frame[frame["alive"] == 1]
+        if alive.empty:
+            continue
+        spawns.append(alive[alive["tick"] == alive["tick"].min()])
+        frames.append(alive)
+    import pandas as pd
+
+    spawn = pd.concat(spawns)
+    every = pd.concat(frames)
+    bomb = data["bomb"]
+    planted = bomb[bomb["kind"] == 2].groupby("round_no").head(1) if bomb is not None else None
+
+    px, py, z = project(spawn)
+    assert on_map(px, py, z, 2).all(), (map_name, "spawn off the radar")
+    px, py, z = project(every)
+    share = on_map(px, py, z, 3).mean()
+    assert share > 0.995, (map_name, f"{share:.4f} of living frames on the radar floor")
+    if planted is not None and len(planted):
+        px, py, z = project(planted)
+        assert on_map(px, py, z, 3).all(), (map_name, "plant spot off the radar")
+
+
+def test_radar_overview_bytes_are_pinned():
+    """R230: Valve's overview .txt files are hashed byte for byte, so git must not rewrite their
+    line endings (a Linux checkout would otherwise fail `fetch_radars.py --check`)."""
+    import subprocess
+
+    from scripts.fetch_radars import check
+
+    assert "docs/cs2-radars/*.txt -text" in (ROOT / ".gitattributes").read_text(encoding="utf-8")
+    assert check() == 0
+    try:
+        eol = subprocess.run(["git", "ls-files", "--eol", "docs/cs2-radars/"], cwd=ROOT,
+                             capture_output=True, text=True, timeout=30, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        pytest.skip("git not available")
+    rows = [line for line in eol.splitlines() if line.endswith(".txt")]
+    assert rows and all("attr/-text" in line for line in rows)
