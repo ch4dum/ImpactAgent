@@ -2,7 +2,7 @@
 
 The WP model output is not stored (wp_states holds the *training states*: features + `t_won`), so
 the API runs `impactagent.ratings.wp_model.predict_wp` over the match's states. That is a public
-function of the library (project conventions: the pipeline/server calls those only), and it is cheap: a few
+function of the library (project rule: the pipeline/server calls those only), and it is cheap: a few
 hundred rows per match.
 """
 

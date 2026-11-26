@@ -9,7 +9,7 @@ then projects those real positions through `web/public/radar/maps.json` and chec
 the game's own overview file says the spawn / site icon is - a check of both the radar image and the
 projection that does not depend on either alone.
 
-The demo files are not committed (project conventions), so the fixture is: it holds the derived coordinates
+The demo files are not committed, so the fixture is: it holds the derived coordinates
 only, plus the demo name and the sha256 of the demo file it came from. Re-run this when a demo or
 the radar assets change.
 """

@@ -28,7 +28,7 @@ COUNT_METRICS = {
     "trade_kill_opportunities", "trade_kill_attempts", "trade_kills_succeed",
     "traded_death_opportunities", "traded_death_attempts", "traded_deaths_succeed",
 }
-RATIO_REL_TOL = 0.03  # ~3% target from project conventions
+RATIO_REL_TOL = 0.03  # ~3% target from the metric spec
 # Truth values are copied from a UI that rounds; allow half of the last shown digit
 # (+ epsilon: 0.125 shown as 0.13 is exactly 0.005 off).
 ROUNDING_ABS_TOL = 0.005 + 1e-9

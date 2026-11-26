@@ -55,7 +55,7 @@ def test_every_map_has_the_overview_values_and_its_image():
 
 def test_the_index_was_built_from_the_pinned_assets():
     source = json.loads((RADAR / "maps.json").read_text(encoding="utf-8"))["source"]
-    manifest = json.loads((ROOT / "docs" / "cs2-radars" / "manifest.json")
+    manifest = json.loads((ROOT / "data" / "cs2-radars" / "manifest.json")
                           .read_text(encoding="utf-8"))
     assert source["commit"] == manifest["commit"]
     assert (ROOT / "web" / "public" / "radar" / "SOURCE.md").is_file()
@@ -268,10 +268,10 @@ def test_radar_overview_bytes_are_pinned():
 
     from scripts.fetch_radars import check
 
-    assert "docs/cs2-radars/*.txt -text" in (ROOT / ".gitattributes").read_text(encoding="utf-8")
+    assert "data/cs2-radars/*.txt -text" in (ROOT / ".gitattributes").read_text(encoding="utf-8")
     assert check() == 0
     try:
-        eol = subprocess.run(["git", "ls-files", "--eol", "docs/cs2-radars/"], cwd=ROOT,
+        eol = subprocess.run(["git", "ls-files", "--eol", "data/cs2-radars/"], cwd=ROOT,
                              capture_output=True, text=True, timeout=30, check=True).stdout
     except (OSError, subprocess.SubprocessError):
         pytest.skip("git not available")

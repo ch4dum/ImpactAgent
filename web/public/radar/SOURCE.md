@@ -5,11 +5,11 @@
 
 - `images/radars/<map>_radar_psd.png` → `web/public/radar/<map>.png`
 - `images/radars/<map>_lower_radar_psd.png` → `web/public/radar/<map>_lower.png` (Nuke, Train, Vertigo)
-- `data/radar_info/<map>.txt` → `docs/cs2-radars/<map>.txt` (the game's `resource/overviews/<map>.txt`:
+- `data/radar_info/<map>.txt` → `data/cs2-radars/<map>.txt` (the game's `resource/overviews/<map>.txt`:
   `pos_x`, `pos_y`, `scale`, `verticalsections`, spawn / bombsite positions)
 
 Images and coordinates come from **one build**: the radar texture and the overview values that
-describe it are downloaded from the same commit, and `docs/cs2-radars/manifest.json` pins the commit
+describe it are downloaded from the same commit, and `data/cs2-radars/manifest.json` pins the commit
 plus the sha256 of every file (`python scripts/fetch_radars.py --check`).
 
 **Native resolution, not upscaled:** the PNGs are copied byte for byte (1024×1024 for most maps,

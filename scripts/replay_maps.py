@@ -1,12 +1,12 @@
 """Build the replay / Map Zones radar index (replay-standard §8.1, §9). Not part of the runtime.
 
-    python scripts/replay_maps.py            # web/public/radar + docs/cs2-radars -> maps.json
+    python scripts/replay_maps.py            # web/public/radar + data/cs2-radars -> maps.json
     python scripts/replay_maps.py --check    # verify the committed index against the assets
 
 Input (both from ONE pinned game build, see `scripts/fetch_radars.py`):
 
 - `web/public/radar/<map>.png` (+ `<map>_lower.png`): Valve's overhead textures, native size;
-- `docs/cs2-radars/<map>.txt`: the game's `resource/overviews/<map>.txt` - `pos_x`, `pos_y`,
+- `data/cs2-radars/<map>.txt`: the game's `resource/overviews/<map>.txt` - `pos_x`, `pos_y`,
   `scale`, `verticalsections` and the loading-screen spawn / bombsite positions.
 
 Output: `web/public/radar/maps.json` - one entry per map with the projection, the opaque content box,
@@ -34,7 +34,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "web" / "public" / "radar"
-INFO = ROOT / "docs" / "cs2-radars"
+INFO = ROOT / "data" / "cs2-radars"
 CACHE = Path.home() / ".awpy"
 NAV_RELEASE = 2000940
 ANCHORS_PER_MAP = 24
@@ -254,7 +254,7 @@ def bounds_of(rgba: np.ndarray) -> list[int]:
 def build() -> int:
     manifest_path = INFO / "manifest.json"
     if not manifest_path.is_file():
-        raise SystemExit("docs/cs2-radars/manifest.json missing: run scripts/fetch_radars.py")
+        raise SystemExit("data/cs2-radars/manifest.json missing: run scripts/fetch_radars.py")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     maps: dict[str, dict] = {}
     for map_name, meta in sorted(manifest["files"].items()):

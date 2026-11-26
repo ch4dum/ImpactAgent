@@ -11,7 +11,7 @@ its coordinates are always the same game build. The images are Valve's own overh
 them - SOURCE.md records which is which.
 
 The PNGs are copied byte-for-byte to `web/public/radar/` (no re-encoding: the browser gets the
-native resolution). The radar_info txts are kept in `docs/cs2-radars/` so `scripts/replay_maps.py`
+native resolution). The radar_info txts are kept in `data/cs2-radars/` so `scripts/replay_maps.py`
 can rebuild `maps.json` offline, and `manifest.json` pins the commit + sha256 of every file.
 """
 
@@ -27,7 +27,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "web" / "public" / "radar"
-INFO = ROOT / "docs" / "cs2-radars"
+INFO = ROOT / "data" / "cs2-radars"
 MANIFEST = INFO / "manifest.json"
 
 #: Pinned commit of MurkyYT/cs2-map-icons: `manifest 8225060435969537482`, 2026-11-20.
@@ -150,7 +150,7 @@ def check() -> int:
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     problems = []
     for name, item in manifest["files"].items():
-        # radar_info is stored flat in docs/cs2-radars/, the images in web/public/radar/
+        # radar_info is stored flat in data/cs2-radars/, the images in web/public/radar/
         path = (INFO / name.removeprefix("radar_info/")) if name.startswith("radar_info/") \
             else (OUT / name)
         if not path.is_file():
